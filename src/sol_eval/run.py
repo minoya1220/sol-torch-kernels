@@ -42,6 +42,13 @@ def run_correctness(op, build, cases) -> list[dict]:
 
 
 def run_performance(op, build, case, published_gbps, reference) -> dict:
+    try:
+        return time_case(op, build, case, published_gbps, reference)
+    except Exception as e:  # a crash fails the case, as in run_correctness, and the run goes on
+        return {"case": str(case), "passed": False, "failure": f"{type(e).__name__}: {e}"}
+
+
+def time_case(op, build, case, published_gbps, reference) -> dict:
     """Time one case. SoL is the bandwidth over the card's published bandwidth; `reference`
     gives the measured GB/s of a stream with the op's bytes read and written. An op with a
     FLOP count also gets compute SoL: its FLOP/s over SMs × the card's FLOPs per SM per clock
