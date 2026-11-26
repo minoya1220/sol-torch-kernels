@@ -284,3 +284,14 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
         assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
     assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
+
+
+def test_integer_result_one_off_fails_under_a_relative_rule():
+    # The elementwise ops' rule is "relative", made for floats. An integer result has one
+    # right answer, so it is compared exactly whatever the op's rule.
+    x = torch.randint(-100, 100, (1000,), generator=torch.Generator().manual_seed(0), dtype=torch.int32)
+    t = x.abs()
+    y = t.clone()
+    assert compare(y, t, t, "relative") is None
+    y[0] += 1
+    assert compare(y, t, t, "relative") is not None
