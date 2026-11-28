@@ -22,8 +22,9 @@ from statistics import mean
 
 import torch
 
-from sol_eval.check import as_tuple, check, check_graph
 from sol_eval.cards import this_card
+from sol_eval.cases import case_kind
+from sol_eval.check import as_tuple, check, check_graph
 from sol_eval.gpu_lock import GpuLock, NoLock
 from sol_eval.measure import capture, measure, sampled_sm_clock, time_graph
 from sol_eval.ops import OPS
@@ -36,18 +37,14 @@ def make_inputs(op, case):
     return op.make_inputs(case, torch.Generator("cuda").manual_seed(case.seed))
 
 
-def run_correctness(op, build, cases) -> list[dict]:
-    results = []
-    for case in cases:
-        with LOCK.shared():
-            inputs, options = make_inputs(op, case), op.options(case)
-            try:
-                failure = check(op, build(*inputs, **options), inputs, options)
-            except Exception as e:  # a crash fails the case
-                failure = f"{type(e).__name__}: {e}"
-            del inputs
-        results.append({"case": str(case), "passed": failure is None, "failure": failure})
-    return results
+def run_correctness(op, build, case) -> dict:
+    with LOCK.shared():
+        inputs, options = make_inputs(op, case), op.options(case)
+        try:
+            failure = check(op, build(*inputs, **options), inputs, options)
+        except Exception as e:  # a crash fails the case
+            failure = f"{type(e).__name__}: {e}"
+    return {"case": str(case), "passed": failure is None, "failure": failure}
 
 
 def run_performance(op, build, case, published_gbps, reference) -> dict:
@@ -74,21 +71,25 @@ def time_case(op, build, case, published_gbps, reference) -> dict:
         flops = op.flops(*inputs, **options) if op.flops else None
     try:
         with LOCK.exclusive():  # capture and timing, with the GPU and the CPU to itself
+            start = time.perf_counter()
             g, copies = capture(fn, inputs, op.make_out(*inputs, **options))
             if flops:
                 with sampled_sm_clock() as samples:
                     us = time_graph(g)
             else:
                 us = time_graph(g)
+            timing_s = time.perf_counter() - start
             failure = check_graph(op, g, copies, make_inputs(op, replace(case, seed=case.seed + 1)), options)
             if failure:
                 return {"case": str(case), "passed": False, "failure": failure}
             del g, copies
+            start = time.perf_counter()
             # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
             # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
             torch_us = measure(lambda *xs, out: op.torch_call(*xs, **options), inputs, op.make_out(*inputs, **options))
             compiled = time_compiled(op, inputs, options, compiled)
             reference_gbps = reference(nbytes - written, written)
+            timing_s += time.perf_counter() - start
     finally:
         if not isinstance(LOCK, NoLock):
             # another process cannot use memory this one's allocator keeps cached
@@ -97,7 +98,7 @@ def time_case(op, build, case, published_gbps, reference) -> dict:
     gbps = nbytes / us / 1e3
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
-              "torch_us": torch_us, "speedup": torch_us / us, **compiled}
+              "torch_us": torch_us, "speedup": torch_us / us, **compiled, "timing_s": timing_s}
     if flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
@@ -149,11 +150,23 @@ def run_op(op, heldout, published_gbps) -> dict:
         compile_s += time.perf_counter() - start
         return fn
 
+    def timed(run, case) -> dict:
+        """run's result for the case, with the case's kind and its time: compiling the
+        kernel, torch.compile's first call, and the rest ("s"), which for a speed case
+        includes the timed calls ("timing_s"). With --jobs, "s" includes waits for the lock."""
+        nonlocal compile_s
+        before, start = compile_s, time.perf_counter()
+        r = run(op, build, case) if run is run_correctness else run(op, build, case, published_gbps, stream_bandwidth)
+        r["kind"] = case_kind(case, speed=run is run_performance)
+        r["compile_s"] = compile_s - before
+        r["s"] = time.perf_counter() - start - r["compile_s"] - r.get("compiled_s", 0.0)
+        return r
+
     start = time.perf_counter()
     with LOCK.shared():  # drawing the cases runs torch on the CPU
         cases = correctness_cases(op, heldout)
-    correctness = run_correctness(op, build, cases)
-    performance = [run_performance(op, build, case, published_gbps, stream_bandwidth) for case in op.perf_cases]
+    correctness = [timed(run_correctness, case) for case in cases]
+    performance = [timed(run_performance, case) for case in op.perf_cases]
     torch_compile_s = sum(r.get("compiled_s", 0.0) for r in performance)
     run_s = time.perf_counter() - start - compile_s - torch_compile_s
     return {"op": op.name, "correctness": correctness, "performance": performance,
@@ -228,12 +241,41 @@ def print_summary(reports, wall_s, jobs):
     print(f"{compile_s:.0f} s compiling, {torch_compile_s:.0f} s in torch.compile, {run_s:.0f} s checking and timing")
     # with several jobs, the three above add up the time of every process, waits for the lock included
     print(f"{wall_s:.0f} s from start to end, with {jobs} {'job' if jobs == 1 else 'jobs'}")
+    print_times(reports, compile_s + torch_compile_s + run_s)
     for report in reports:
         for r in report["correctness"] + report["performance"]:
             if not r["passed"]:
                 print(f"FAIL {report['op']} {r['case']}: {r['failure']}")
             elif r.get("compiled_error"):
                 print(f"torch.compile failed on {report['op']} {r['case']}: {r['compiled_error']}")
+
+
+def print_times(reports, total_s, top=15):
+    """Where the time went: by kind of case over every op, then the slowest ops. "check" is
+    everything but compiling and the timed calls: making inputs, references and checks."""
+    def split(results):
+        k = sum(r["compile_s"] for r in results)
+        c = sum(r.get("compiled_s", 0.0) for r in results)
+        t = sum(r.get("timing_s", 0.0) for r in results)
+        return k, c, sum(r["s"] for r in results) - t, t
+
+    def line(name, n, parts):
+        print(f"{name:<36} {n:>6} " + " ".join(f"{x:>9.0f}" for x in parts) +
+              f" {sum(parts):>9.0f} {100 * sum(parts) / total_s:>5.1f}%")
+
+    header = f"{'cases':>6} {'compile':>9} {'t.compile':>9} {'check':>9} {'timing':>9} {'total s':>9} {'share':>6}"
+    kinds = {}
+    for report in reports:
+        for r in report["correctness"] + report["performance"]:
+            kinds.setdefault(r["kind"], []).append(r)
+    print(f"{'time by kind of case':<36} {header}")
+    for kind, results in sorted(kinds.items(), key=lambda kv: -sum(split(kv[1]))):
+        line(kind, len(results), split(results))
+    rows = [(report["op"], report["correctness"] + report["performance"]) for report in reports]
+    rows.sort(key=lambda row: -sum(split(row[1])))
+    print(f"{f'slowest {top} ops':<36} {header}")
+    for name, results in rows[:top]:
+        line(name, len(results), split(results))
 
 
 def main() -> int:
