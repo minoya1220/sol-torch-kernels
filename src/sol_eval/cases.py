@@ -80,6 +80,13 @@ def norm_dev_cases() -> list[Case]:
 def heldout_seed() -> str:
     """The held-out seed: 4, as the owner set it, unless SOL_HELDOUT_SEED gives another."""
     return os.environ.get("SOL_HELDOUT_SEED") or "4"
+def all_contiguous(case) -> bool:
+    """Whether every input of the case is laid out contiguously."""
+    if isinstance(case, ReductionCase):
+        return case.layout == "contiguous"
+    return not case.layouts
+
+
 def case_kind(case: Case, speed: bool = False) -> str:
     """The group a case belongs to, for the report of where the run's time went."""
     if isinstance(case, ReductionCase):
@@ -120,21 +127,33 @@ def norm_heldout_cases(count: int = 100) -> list[Case]:
     """heldout_cases, with about one case in four turned into shifted rows."""
     rng = random.Random(heldout_seed() + "-norm")
     return [replace(case, values=rng.choice((case.values,) * 3 + ("shifted",))) for case in heldout_cases(count)]
+# An elementwise row whose length is a power of two from 128 up is whole vectors with no
+# tail, whatever its length, so of those row lengths the elementwise cases keep two.
+ELEMENTWISE_POW2_ROW_LENGTHS = (128, 131072)
+# Layouts change addressing, which depends on an element's size and not on what it holds,
+# so the layout cases take one dtype of each size (and bool, whose loads convert apart).
+LAYOUT_DTYPES = (torch.uint8, torch.bfloat16, torch.float32, torch.float64, torch.bool)
 
 
 def elementwise_dev_cases(arity: int) -> list[Case]:
-    """The softmax dev cases, with every input contiguous, and the same on fewer row lengths
-    for the dtypes only elementwise ops take; then, for every dtype, each layout and edge
-    values on one odd shape; then some mixed dtypes."""
-    cases = dev_cases()
+    """The softmax dev cases, with every input contiguous, less the power-of-two row lengths
+    between the shortest and the longest, and the same on fewer row lengths for the dtypes
+    only elementwise ops take; then edge values for every dtype and each layout for one
+    dtype of each size, on one odd shape; then some mixed dtypes. A layout is on the first
+    input alone, and on every input: the kernel addresses every input with the same code."""
+    def pow2_dropped(c):  # a contiguous case of plain values on a dropped power-of-two length
+        pow2 = c.cols >= 128 and c.cols & (c.cols - 1) == 0
+        return pow2 and c.cols not in ELEMENTWISE_POW2_ROW_LENGTHS and c.offset == 0 and c.values == "normal"
+
+    cases = [c for c in dev_cases() if not pow2_dropped(c)]
     for d in EXTRA_DTYPES:
         cases += [Case(63, n, d) for n in EXTRA_ROW_LENGTHS]
         cases += [Case(63, 1021, d, offset=1), Case(63, 1021, d, values="wide")]
     for d in DTYPES + EXTRA_DTYPES:
         cases.append(Case(63, 1021, d, values="edge"))
+    for d in LAYOUT_DTYPES:
         for layout in LAYOUTS[1:]:
-            for i in range(arity):  # this input in the layout, the others contiguous
-                cases.append(Case(63, 1021, d, layouts=tuple(layout if j == i else "contiguous" for j in range(arity))))
+            cases.append(Case(63, 1021, d, layouts=(layout,) + ("contiguous",) * (arity - 1)))
             if arity > 1:
                 cases.append(Case(63, 1021, d, layouts=(layout,) * arity))
     if arity > 1:

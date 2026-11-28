@@ -51,3 +51,8 @@ def test_exclusive_holder_is_not_starved(tmp_path):
     out = spans(tmp_path, [("shared", 6), ("shared", 6), ("exclusive", 1)])
     (ex,) = [s for s in out if s[0] == "exclusive"]
     assert ex[1] < max(s[2] for s in out if s[0] == "shared")
+
+
+def test_one_speed_case_at_a_time(tmp_path):
+    a, b = spans(tmp_path, [("one_speed_case", 1), ("one_speed_case", 1)])
+    assert not overlap(a, b)

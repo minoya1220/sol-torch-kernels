@@ -23,7 +23,7 @@ from statistics import mean
 import torch
 
 from sol_eval.cards import this_card
-from sol_eval.cases import case_kind
+from sol_eval.cases import all_contiguous, case_kind
 from sol_eval.check import as_tuple, check, check_graph
 from sol_eval.gpu_lock import GpuLock, NoLock
 from sol_eval.measure import capture, measure, sampled_sm_clock, time_graph
@@ -49,7 +49,8 @@ def run_correctness(op, build, case) -> dict:
 
 def run_performance(op, build, case, published_gbps, reference) -> dict:
     try:
-        return time_case(op, build, case, published_gbps, reference)
+        with LOCK.one_speed_case():
+            return time_case(op, build, case, published_gbps, reference)
     except Exception as e:  # a crash fails the case, as in run_correctness, and the run goes on
         return {"case": str(case), "passed": False, "failure": f"{type(e).__name__}: {e}"}
 
@@ -65,7 +66,8 @@ def time_case(op, build, case, published_gbps, reference) -> dict:
         failure = check(op, fn, inputs, options)
         if failure:
             return {"case": str(case), "passed": False, "failure": failure}
-        compiled = compile_torch(op, inputs, options)
+        # torch.compile is a point of comparison, taken on the contiguous speed cases only
+        compiled = compile_torch(op, inputs, options) if all_contiguous(case) else NOT_COMPILED
         nbytes = op.nbytes(*inputs, **options)
         written = sum(t.nbytes for t in as_tuple(op.make_out(*inputs, **options)))
         flops = op.flops(*inputs, **options) if op.flops else None
@@ -108,6 +110,9 @@ def time_case(op, build, case, published_gbps, reference) -> dict:
     return result
 
 
+NOT_COMPILED = {"fn": None, "compiled_s": 0.0, "compiled_error": None}
+
+
 def compile_torch(op, inputs, options) -> dict:
     """torch.compile of torch's usual call, for comparison only: it never fails a case.
     Compiled for these shapes and strides (dynamic=False) and as one graph (fullgraph=True),
@@ -127,6 +132,7 @@ def compile_torch(op, inputs, options) -> dict:
 def time_compiled(op, inputs, options, compiled) -> dict:
     """The compiled call, timed like torch. An error in timing or capture is reported like
     one in compiling."""
+    compiled = dict(compiled)
     fn = compiled.pop("fn")
     if fn is None:
         return {"compiled_us": None, **compiled}
@@ -206,7 +212,10 @@ def print_op(report):
           f" {'compiled us':>12}" + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8}" if compute else ""))
     for r in report["performance"]:
         if r["passed"]:
-            compiled = f"{r['compiled_us']:>12.1f}" if r["compiled_us"] is not None else f"{'error':>12}"
+            if r["compiled_us"] is not None:
+                compiled = f"{r['compiled_us']:>12.1f}"
+            else:
+                compiled = f"{'error' if r['compiled_error'] else '-':>12}"
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
                   f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f} {compiled}"
                   + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
