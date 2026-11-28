@@ -269,6 +269,15 @@ def layer_norm_torch(x, w, b):
     return torch.native_layer_norm(x, x.shape[-1:], w, b, NORM_EPS)
 
 
+def layer_norm_ref64(x, w, b):
+    """The closed form in float64. torch's own kernels take the mean from Welford's update,
+    which turns NaN at the first inf, and whether it does depends on the order."""
+    x, w, b = x.double(), w.double(), b.double()
+    m = x.mean(-1, keepdim=True)
+    r = ((x - m).square().mean(-1, keepdim=True) + NORM_EPS).rsqrt()
+    return (x - m) * r * w + b, m, r
+
+
 def layer_norm_sum_size(x, w, b):
     """out = (x - m) r w + b for r = (v + eps)^-1/2. An error d in the mean m moves out by
     |w| r d; an error d in the variance v moves r by r d / (2 (v + eps)), and so out - b by
@@ -288,6 +297,14 @@ def rms_norm_torch(x, w):
     return torch.ops.aten._fused_rms_norm(x, x.shape[-1:], w, NORM_EPS)
 
 
+def rms_norm_ref64(x, w):
+    """The closed form in float64, which is 0 for r where mean(x^2) is inf. torch's own
+    kernels need not give that."""
+    x, w = x.double(), w.double()
+    r = (x.square().mean(-1, keepdim=True) + NORM_EPS).rsqrt()
+    return x * r * w, r
+
+
 def rms_norm_sum_size(x, w):
     """out = x r w for r = (s + eps)^-1/2 and s = mean(x^2), whose terms are positive."""
     x, w = x.double(), w.double()
@@ -296,7 +313,7 @@ def rms_norm_sum_size(x, w):
     return (x * r * w).abs() * s / (2 * (s + NORM_EPS)), r * s / (2 * (s + NORM_EPS))
 
 
-def norm(name, fused, torch_call, n_params, sum_size) -> Op:
+def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
     def out_meta(*xs):
         return torch_call(*(x.to("meta") for x in xs))
 
@@ -314,7 +331,7 @@ def norm(name, fused, torch_call, n_params, sum_size) -> Op:
         return tuple(t.nan_to_num(0.0, 0.0, 0.0) for t in sum_size(*xs))
 
     return Op(name, build, lambda case, gen: norm_inputs(case, gen, n_params), torch_fn, torch_call,
-              lambda *xs: torch_call(*(x.double() for x in xs)),
+              ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + sum(t.nbytes for t in out_meta(*xs)), make_out=make_out,
               rule=("sum_scaled",) * len(out_meta(*norm_inputs(Case(2, 2, torch.float32), torch.Generator(), n_params))),
               dev_cases=dev_cases, heldout_cases=heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
@@ -328,6 +345,6 @@ OPS = {
                       nbytes=lambda Y, dY: 3 * Y.nbytes, make_out=lambda Y, dY: torch.empty_like(Y),
                       rule="sum_scaled", dev_cases=dev_cases, heldout_cases=heldout_cases,
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
-    "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, 2, layer_norm_sum_size),
-    "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, 1, rms_norm_sum_size),
+    "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
+    "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}

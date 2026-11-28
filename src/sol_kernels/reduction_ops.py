@@ -208,8 +208,8 @@ def softmax_finish(s, n, params):
     return s[0], 1.0 / s[1]
 
 
-def layer_norm_finish(s, n, params):
-    return s[1], cute.math.rsqrt(s[2] / n + params[0])
+def layer_norm_finish(s, n, params):  # the mean from the plain sum, as in var_mean
+    return s[3] * (1.0 / n), cute.math.rsqrt(s[2] / n + params[0])
 
 
 # The fused ops. Each one's torch call is in sol_eval.ops, since its inputs and options differ.
@@ -219,7 +219,8 @@ SOFTMAX_FWD = ReductionOp("softmax_fwd", (Float32, Float32), lambda: (Float32(-I
 SOFTMAX_BWD = ReductionOp("softmax_bwd", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0] * xs[1],),
                           lambda a, b: (a[0] + b[0],), first, None, reduce_inputs=2,
                           epilogue=lambda xs, v, p: xs[0] * (xs[1] - v[0]))
-LAYER_NORM = ReductionOp("layer_norm", WELFORD, lambda: (Float32(0.0),) * 3, welford_update, welford_combine,
+LAYER_NORM = ReductionOp("layer_norm", WELFORD + (Float32,), lambda: (Float32(0.0),) * 4, welford_sum_update,
+                         welford_sum_combine,
                          layer_norm_finish, None,
                          epilogue=lambda xs, v, p: (xs[0] - v[0]) * v[1] * xs[1] + xs[2])
 RMS_NORM = ReductionOp("rms_norm", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0] * xs[0],),
