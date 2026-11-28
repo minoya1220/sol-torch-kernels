@@ -75,7 +75,7 @@ def run_op(op, heldout, peak) -> dict:
     correctness = run_correctness(op, build, correctness_cases(op, heldout))
     performance = [run_performance(op, build, case, peak) for case in op.perf_cases]
     run_s = time.perf_counter() - start - compile_s
-    return {"op": op.name, "correctness": correctness, "performance": performance,
+    return {"op": op.name, "baseline": op.baseline, "correctness": correctness, "performance": performance,
             "compile_s": compile_s, "run_s": run_s}
 
 
@@ -86,7 +86,8 @@ def print_op(report):
     for r in correctness:
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
-    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'torch us':>9} {'speedup':>8}")
+    baseline_us = f"{report['baseline']} us"  # torch, or fla for KDA
+    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {baseline_us:>9} {'speedup':>8}")
     for r in report["performance"]:
         if r["passed"]:
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}")

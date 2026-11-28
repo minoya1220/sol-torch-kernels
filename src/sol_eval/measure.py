@@ -17,10 +17,15 @@ def copy_view(t):
 
 def make_copies(inputs, out, iters):
     """Copies of the call's tensors, enough that one replay of `iters` calls touches at least
-    1 GiB, so that no call finds its data in L2."""
-    size = sum(t.untyped_storage().nbytes() for t in inputs) + out.nbytes
+    1 GiB, so that no call finds its data in L2. out is one tensor or a tuple of them."""
+    outs = out if isinstance(out, tuple) else (out,)
+    size = sum(t.untyped_storage().nbytes() for t in inputs) + sum(y.nbytes for y in outs)
     n = min(iters, -(-L2_BUFFER_SIZE // size))
-    return [(tuple(copy_view(t) for t in inputs), out.clone()) for _ in range(n)]
+
+    def clone_out():
+        return tuple(y.clone() for y in outs) if isinstance(out, tuple) else out.clone()
+
+    return [(tuple(copy_view(t) for t in inputs), clone_out()) for _ in range(n)]
 
 
 ITERS = 100  # calls per graph replay
