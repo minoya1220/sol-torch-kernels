@@ -52,8 +52,10 @@ def compare(y: torch.Tensor, t: torch.Tensor, ref: torch.Tensor, rule: str,
         return "does not match the reference where it is NaN or inf"
     # Each element against torch's error on the same element: one element where torch's
     # formula underflows must not loosen the bound on all the others.
+    # Where torch gives NaN and the reference is finite, torch's error says nothing: the bound
+    # there is K units.
     e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
-    bound = K[rule] * e_t.clamp_min(1.0)
+    bound = K[rule] * e_t.nan_to_num(nan=1.0, posinf=float("inf")).clamp_min(1.0)
     bad = ~(e_y <= bound)  # also catches NaN
     if bad.any():
         i = (e_y / bound).nan_to_num(float("inf")).argmax()
