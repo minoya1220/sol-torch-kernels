@@ -46,7 +46,8 @@ def run_correctness(op, build, case) -> dict:
 
 def run_performance(op, build, case, peak_gbps) -> dict:
     try:
-        return time_case(op, build, case, peak_gbps)
+        with LOCK.one_speed_case():
+            return time_case(op, build, case, peak_gbps)
     except Exception as e:  # a crash fails the case, as in run_correctness, and the run goes on
         return {"case": str(case), "passed": False, "failure": f"{type(e).__name__}: {e}"}
 
@@ -58,7 +59,8 @@ def time_case(op, build, case, peak_gbps) -> dict:
         failure = check(op, fn, inputs)
         if failure:
             return {"case": str(case), "passed": False, "failure": failure}
-        compiled = compile_torch(op, inputs)
+        # torch.compile is a point of comparison, taken on the contiguous speed cases only
+        compiled = compile_torch(op, inputs) if not case.layouts else NOT_COMPILED
         nbytes = op.nbytes(*inputs)
     try:
         with LOCK.exclusive():  # capture and timing, with the GPU and the CPU to itself
@@ -87,6 +89,9 @@ def time_case(op, build, case, peak_gbps) -> dict:
             "timing_s": timing_s}
 
 
+NOT_COMPILED = {"fn": None, "compiled_s": 0.0, "compiled_error": None}
+
+
 def compile_torch(op, inputs) -> dict:
     """torch.compile of torch's usual call, for comparison only: it never fails a case.
     Compiled for these shapes and strides (dynamic=False) and as one graph (fullgraph=True),
@@ -106,6 +111,7 @@ def compile_torch(op, inputs) -> dict:
 def time_compiled(op, inputs, compiled) -> dict:
     """The compiled call, timed like torch. An error in timing or capture is reported like
     one in compiling."""
+    compiled = dict(compiled)
     fn = compiled.pop("fn")
     if fn is None:
         return {"compiled_us": None, **compiled}
@@ -184,7 +190,10 @@ def print_op(report):
     print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'torch us':>9} {'speedup':>8} {'compiled us':>12}")
     for r in report["performance"]:
         if r["passed"]:
-            compiled = f"{r['compiled_us']:>12.1f}" if r["compiled_us"] is not None else f"{'error':>12}"
+            if r["compiled_us"] is not None:
+                compiled = f"{r['compiled_us']:>12.1f}"
+            else:
+                compiled = f"{'error' if r['compiled_error'] else '-':>12}"
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['torch_us']:>9.1f} "
                   f"{r['speedup']:>8.2f} {compiled}")
         else:
