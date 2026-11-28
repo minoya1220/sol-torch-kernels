@@ -5,6 +5,7 @@ description = "Speed-of-light PyTorch op kernels in CuTe DSL for NVIDIA Blackwel
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fla-core>=0.6.0",
     "nvidia-cutlass-dsl>=4.3.5",
     "nvidia-ml-py>=13.610.43",
     "torch>=2.10.0",
