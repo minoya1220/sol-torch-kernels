@@ -4,8 +4,9 @@
     python -m sol_eval.run --all [--jobs N] [--heldout] [--json report.json]
 
 --heldout runs the held-out cases instead of the dev cases, from seed 4 unless SOL_HELDOUT_SEED gives another.
---jobs runs that many ops at once, in separate processes, under a GpuLock: they compile and
-check together, and each case is timed alone. The default, 1, runs them one after another.
+--jobs N checks the correctness cases of N ops at once, in worker processes; once those have
+exited, this process runs every speed case, with the card to itself. The default, 1, runs
+each op's correctness cases and then its speed cases, one op after another.
 Exits with status 1 if any case fails.
 """
 
@@ -14,7 +15,6 @@ import importlib.metadata
 import json
 import multiprocessing
 import sys
-import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -25,12 +25,9 @@ import torch
 from sol_eval.cards import this_card
 from sol_eval.cases import all_contiguous, case_kind
 from sol_eval.check import as_tuple, check, check_graph
-from sol_eval.gpu_lock import GpuLock, NoLock
 from sol_eval.measure import capture, measure, sampled_sm_clock, time_graph
 from sol_eval.ops import OPS
 from sol_eval.stream import stream_bandwidth
-
-LOCK = NoLock()  # a GpuLock in each worker when --jobs is more than 1
 
 
 def make_inputs(op, case):
@@ -38,19 +35,17 @@ def make_inputs(op, case):
 
 
 def run_correctness(op, build, case) -> dict:
-    with LOCK.shared():
-        inputs, options = make_inputs(op, case), op.options(case)
-        try:
-            failure = check(op, build(*inputs, **options), inputs, options)
-        except Exception as e:  # a crash fails the case
-            failure = f"{type(e).__name__}: {e}"
+    inputs, options = make_inputs(op, case), op.options(case)
+    try:
+        failure = check(op, build(*inputs, **options), inputs, options)
+    except Exception as e:  # a crash fails the case
+        failure = f"{type(e).__name__}: {e}"
     return {"case": str(case), "passed": failure is None, "failure": failure}
 
 
 def run_performance(op, build, case, published_gbps, reference) -> dict:
     try:
-        with LOCK.one_speed_case():
-            return time_case(op, build, case, published_gbps, reference)
+        return time_case(op, build, case, published_gbps, reference)
     except Exception as e:  # a crash fails the case, as in run_correctness, and the run goes on
         return {"case": str(case), "passed": False, "failure": f"{type(e).__name__}: {e}"}
 
@@ -60,52 +55,42 @@ def time_case(op, build, case, published_gbps, reference) -> dict:
     gives the measured GB/s of a stream with the op's bytes read and written. An op with a
     FLOP count also gets compute SoL: its FLOP/s over SMs × the card's FLOPs per SM per clock
     × the SM clock sampled while it was timed."""
-    with LOCK.shared():  # the work before timing: inputs, compiling, the first check, torch.compile
-        inputs, options = make_inputs(op, case), op.options(case)
-        fn = build(*inputs, **options)
-        failure = check(op, fn, inputs, options)
-        if failure:
-            return {"case": str(case), "passed": False, "failure": failure}
-        # torch.compile is a point of comparison, taken on the contiguous speed cases only
-        compiled = compile_torch(op, inputs, options) if all_contiguous(case) else NOT_COMPILED
-        nbytes = op.nbytes(*inputs, **options)
-        written = sum(t.nbytes for t in as_tuple(op.make_out(*inputs, **options)))
-        flops = op.flops(*inputs, **options) if op.flops else None
-    try:
-        with LOCK.exclusive():  # capture and timing, with the GPU and the CPU to itself
-            start = time.perf_counter()
-            g, copies = capture(fn, inputs, op.make_out(*inputs, **options))
-            if flops:
-                with sampled_sm_clock() as samples:
-                    us = time_graph(g)
-            else:
-                us = time_graph(g)
-            timing_s = time.perf_counter() - start
-            failure = check_graph(op, g, copies, make_inputs(op, replace(case, seed=case.seed + 1)), options)
-            if failure:
-                return {"case": str(case), "passed": False, "failure": failure}
-            del g, copies
-            start = time.perf_counter()
-            # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
-            # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
-            torch_us = measure(lambda *xs, out: op.torch_call(*xs, **options), inputs, op.make_out(*inputs, **options))
-            compiled = time_compiled(op, inputs, options, compiled)
-            reference_gbps = reference(nbytes - written, written)
-            timing_s += time.perf_counter() - start
-    finally:
-        if not isinstance(LOCK, NoLock):
-            # another process cannot use memory this one's allocator keeps cached
-            del inputs, fn
-            torch.cuda.empty_cache()
-    gbps = nbytes / us / 1e3
+    inputs, options = make_inputs(op, case), op.options(case)
+    fn = build(*inputs, **options)
+    failure = check(op, fn, inputs, options)
+    if failure:
+        return {"case": str(case), "passed": False, "failure": failure}
+    # torch.compile is a point of comparison, taken on the contiguous speed cases only
+    compiled = compile_torch(op, inputs, options) if all_contiguous(case) else NOT_COMPILED
+    start = time.perf_counter()
+    g, copies = capture(fn, inputs, op.make_out(*inputs, **options))
+    if op.flops:
+        with sampled_sm_clock() as samples:
+            us = time_graph(g)
+    else:
+        us = time_graph(g)
+    timing_s = time.perf_counter() - start
+    failure = check_graph(op, g, copies, make_inputs(op, replace(case, seed=case.seed + 1)), options)
+    if failure:
+        return {"case": str(case), "passed": False, "failure": failure}
+    del g, copies
+    start = time.perf_counter()
+    # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
+    # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
+    torch_us = measure(lambda *xs, out: op.torch_call(*xs, **options), inputs, op.make_out(*inputs, **options))
+    compiled = time_compiled(op, inputs, options, compiled)
+    timing_s += time.perf_counter() - start
+    nbytes = op.nbytes(*inputs, **options)
+    written = sum(t.nbytes for t in as_tuple(op.make_out(*inputs, **options)))
+    gbps, reference_gbps = nbytes / us / 1e3, reference(nbytes - written, written)
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
               "torch_us": torch_us, "speedup": torch_us / us, **compiled, "timing_s": timing_s}
-    if flops:
+    if op.flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
         limit = sms * this_card().flops_per_sm_clock[op.instruction] * sm_mhz * 1e6
-        flop_s = flops / us * 1e6
+        flop_s = op.flops(*inputs, **options) / us * 1e6
         result.update(tflops=flop_s / 1e12, sm_mhz=sm_mhz, compute_sol=flop_s / limit)
     return result
 
@@ -146,7 +131,8 @@ def correctness_cases(op, heldout):
     return op.heldout_cases() if heldout else op.dev_cases()
 
 
-def run_op(op, heldout, published_gbps) -> dict:
+def run_op(op, heldout, published_gbps, *, correctness=True, speed=True) -> dict:
+    """The op's report: its correctness cases, its speed cases, or both."""
     compile_s = 0.0
 
     def build(*inputs, **options):  # a kernel compiles when it is built, so the time spent here is compile time
@@ -159,7 +145,7 @@ def run_op(op, heldout, published_gbps) -> dict:
     def timed(run, case) -> dict:
         """run's result for the case, with the case's kind and its time: compiling the
         kernel, torch.compile's first call, and the rest ("s"), which for a speed case
-        includes the timed calls ("timing_s"). With --jobs, "s" includes waits for the lock."""
+        includes the timed calls ("timing_s")."""
         nonlocal compile_s
         before, start = compile_s, time.perf_counter()
         r = run(op, build, case) if run is run_correctness else run(op, build, case, published_gbps, stream_bandwidth)
@@ -169,35 +155,39 @@ def run_op(op, heldout, published_gbps) -> dict:
         return r
 
     start = time.perf_counter()
-    with LOCK.shared():  # drawing the cases runs torch on the CPU
-        cases = correctness_cases(op, heldout)
+    cases = correctness_cases(op, heldout) if correctness else []
     correctness = [timed(run_correctness, case) for case in cases]
-    performance = [timed(run_performance, case) for case in op.perf_cases]
+    performance = [timed(run_performance, case) for case in op.perf_cases] if speed else []
     torch_compile_s = sum(r.get("compiled_s", 0.0) for r in performance)
     run_s = time.perf_counter() - start - compile_s - torch_compile_s
     return {"op": op.name, "correctness": correctness, "performance": performance,
             "compile_s": compile_s, "torch_compile_s": torch_compile_s, "run_s": run_s}
 
 
-def init_worker(lock_path):
-    global LOCK
-    LOCK = GpuLock(lock_path)
-
-
-def run_op_named(args) -> dict:
-    name, heldout, published_gbps = args
-    return run_op(OPS[name], heldout, published_gbps)
+def check_op(args) -> dict:
+    """In a worker: the op's correctness cases only."""
+    name, heldout = args
+    return run_op(OPS[name], heldout, published_gbps=None, speed=False)
 
 
 def run_ops(names, heldout, published_gbps, jobs) -> list[dict]:
-    """Each op's report, in the order of names. With jobs > 1, ops run in that many worker
-    processes, which share the GPU through a GpuLock."""
+    """Each op's report, in the order of names. With jobs > 1, the correctness cases of that
+    many ops run at once, in worker processes. Only once every worker has exited, and freed
+    its GPU memory, does this process run the speed cases: one alone can take nearly all of a
+    16 GiB card, and it is timed with no other process on the GPU or a CPU core."""
     if jobs == 1:
         return [run_op(OPS[name], heldout, published_gbps) for name in names]
-    with tempfile.TemporaryDirectory() as d:
-        # spawn, not fork: a forked child cannot use the CUDA context its parent made
-        with multiprocessing.get_context("spawn").Pool(jobs, init_worker, (f"{d}/lock",)) as pool:
-            return pool.map(run_op_named, [(name, heldout, published_gbps) for name in names], chunksize=1)
+    # spawn, not fork: a forked child cannot use the CUDA context its parent made
+    with multiprocessing.get_context("spawn").Pool(jobs) as pool:
+        checked = pool.map(check_op, [(name, heldout) for name in names], chunksize=1)
+        pool.close()
+        pool.join()
+    reports = []
+    for c in checked:
+        timed = run_op(OPS[c["op"]], heldout, published_gbps, correctness=False)
+        reports.append({"op": c["op"], "correctness": c["correctness"], "performance": timed["performance"],
+                        **{k: c[k] + timed[k] for k in ("compile_s", "torch_compile_s", "run_s")}})
+    return reports
 
 
 def print_op(report):
@@ -248,7 +238,7 @@ def print_summary(reports, wall_s, jobs):
     compile_s, run_s = sum(r["compile_s"] for r in reports), sum(r["run_s"] for r in reports)
     torch_compile_s = sum(r["torch_compile_s"] for r in reports)
     print(f"{compile_s:.0f} s compiling, {torch_compile_s:.0f} s in torch.compile, {run_s:.0f} s checking and timing")
-    # with several jobs, the three above add up the time of every process, waits for the lock included
+    # with several jobs, the three above add up the time of every process
     print(f"{wall_s:.0f} s from start to end, with {jobs} {'job' if jobs == 1 else 'jobs'}")
     print_times(reports, compile_s + torch_compile_s + run_s)
     for report in reports:
