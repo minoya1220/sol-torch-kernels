@@ -25,8 +25,8 @@ class Op:
     name: str
     build: Callable        # build(*inputs) -> fn, and fn(*inputs, out=) writes out
     make_inputs: Callable  # (case, generator) -> tuple of input tensors
-    torch_fn: Callable     # torch in the same call form as fn, for the checks
-    torch_call: Callable   # torch's usual call, without out=, which is what is timed
+    torch_fn: Callable | None  # torch in the same call form as fn, for the checks; None if torch lacks the op
+    torch_call: Callable   # torch's usual call, without out=, which is what is timed (fla's kernel for KDA)
     ref64: Callable        # (*inputs) -> float64 result
     nbytes: Callable       # (*inputs, **options) -> bytes the op must read and write
     make_out: Callable     # (*inputs, **options) -> an empty output for fn to write
@@ -42,6 +42,7 @@ class Op:
     # Keyword arguments of the call that are not tensors, such as a reduction's dim and
     # keepdim. They go to build, torch_fn, torch_call, ref64, sum_size, make_out and nbytes.
     options: Callable = lambda case: {}
+    baseline: str = "torch"  # what torch_call runs, for the report
 
 
 # 2^27 bf16 elements is 256 MiB per tensor, far above L2, while the float64
