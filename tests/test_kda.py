@@ -1,0 +1,111 @@
+"""KDA's reference and error rule, on small CPU tensors: the float64 reference is fla's
+recurrence, a float32 kernel that works in chunks with bf16 tensor-core operands passes the
+rule, and one that keeps its state in bf16 fails it."""
+
+import pytest
+import torch
+
+from sol_eval import kda
+from sol_eval.check import compare_outputs
+
+
+def r16(x):
+    return x.bfloat16().float()
+
+
+def inputs(T, dim, gate="mixed", initial_state=True, seed=0):
+    case = kda.KDACase(1, 2, T, dim, initial_state, gate, seed)
+    return kda.make_inputs(case, torch.Generator().manual_seed(seed))
+
+
+def check(y, x):
+    return compare_outputs(y, None, kda.ref64(*x), "fixed", kda.sum_size(*x))
+
+
+def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16):
+    """kda_fwd's algorithm in float32 with each tensor-core operand rounded by rnd: chunks of
+    C tokens, the block of Akk and Aqk below the diagonal of half chunks factored through the
+    gate at the end of the first half, the diagonal blocks with an exp per term."""
+    B, T, H, K = q.shape
+    q, k, v, g, beta = (x.float().transpose(1, 2) for x in (q, k, v, g, beta))  # (B, H, T, ...)
+    S = h0.clone() if h0 is not None else torch.zeros(B, H, K, K)
+    o = torch.empty(B, H, T, K)
+    pad = torch.nn.functional.pad
+    for t0 in range(0, T, C):
+        L = min(C, T - t0)
+        qc, kc, vc, gc = (pad(x[:, :, t0:t0 + L], (0, 0, 0, C - L)) for x in (q, k, v, g))
+        bc = pad(beta[:, :, t0:t0 + L], (0, C - L))
+        G = gc.cumsum(2)
+        first, second, e = slice(0, half), slice(half, C), G[:, :, half - 1:half]
+        kb = rnd(kc[:, :, first] * (e - G[:, :, first]).exp())
+        Akk, Aqk = torch.zeros(B, H, C, C), torch.zeros(B, H, C, C)
+        Akk[:, :, second, first] = rnd(kc[:, :, second] * (G[:, :, second] - e).exp()) @ kb.transpose(-1, -2)
+        Aqk[:, :, second, first] = rnd(qc[:, :, second] * (G[:, :, second] - e).exp()) @ kb.transpose(-1, -2)
+        for h in (first, second):
+            decay = (G[:, :, h, None, :] - G[:, :, None, h, :]).exp()  # (i, j, d), used where j <= i
+            Akk[:, :, h, h] = torch.einsum("bhid,bhjd,bhijd->bhij", kc[:, :, h], kc[:, :, h], decay).tril(-1)
+            Aqk[:, :, h, h] = torch.einsum("bhid,bhjd,bhijd->bhij", qc[:, :, h], kc[:, :, h], decay).tril(0)
+        Akk = Akk * bc[..., None]
+        Tm = torch.eye(C).expand(B, H, C, C).clone()
+        for i in range(1, C):
+            Tm[:, :, i, :i] = -torch.einsum("bhj,bhjl->bhl", Akk[:, :, i, :i], Tm[:, :, :i, :i])
+        Tm = rnd(Tm)
+        w = rnd(Tm @ rnd(bc[..., None] * kc * G.exp()))
+        u = Tm @ rnd(bc[..., None] * vc)
+        S16 = rnd(S)
+        vn = rnd(u - w @ S16)
+        oc = K**-0.5 * (rnd(qc * G.exp()) @ S16 + rnd(Aqk) @ vn)
+        o[:, :, t0:t0 + L] = oc[:, :, :L]
+        S = S * G[:, :, -1].exp()[..., None] + rnd(kc * (G[:, :, -1:] - G).exp()).transpose(-1, -2) @ vn
+    return o.transpose(1, 2).bfloat16(), S
+
+
+def recurrent(q, k, v, g, beta, h0=None, state=lambda S: S):
+    """The recurrence token by token in float32, each new state passed through `state`."""
+    q, k, v, g, beta = (x.float() for x in (q, k, v, g, beta))
+    B, T, H, K = q.shape
+    S = h0.clone() if h0 is not None else torch.zeros(B, H, K, K)
+    o = torch.empty(B, T, H, K)
+    for t in range(T):
+        S = S * g[:, t].exp()[..., None]
+        kS = torch.einsum("bhk,bhkv->bhv", k[:, t], S)
+        S = state(S + torch.einsum("bhk,bhv->bhkv", k[:, t], beta[:, t, :, None] * (v[:, t] - kS)))
+        o[:, t] = K**-0.5 * torch.einsum("bhk,bhkv->bhv", q[:, t], S)
+    return o.bfloat16(), S
+
+
+def test_reference_is_fla_recurrence():
+    fla_naive = pytest.importorskip("fla.ops.kda.naive")
+    for x in (inputs(100, 64), inputs(65, 128, "strong"), inputs(40, 64, "none", initial_state=False)):
+        q, k, v, g, beta, *h0 = x
+        o, S = fla_naive.naive_recurrent_kda(q, k, v, g, beta, initial_state=h0[0] if h0 else None,
+                                             output_final_state=True)
+        assert check((o, S), x) is None
+
+
+@pytest.mark.parametrize("T, dim, gate, initial_state", [
+    (1000, 128, "mixed", True),    # channels that remember the whole sequence: rounding piles up most
+    (1000, 64, "mixed", False),
+    (300, 128, "none", True),
+    (300, 64, "strong", True),     # exp(-G) would overflow float32 within a chunk
+    (33, 128, "mixed", True),      # one token past a chunk
+])
+def test_chunked_float32_kernel_with_bf16_operands_passes(T, dim, gate, initial_state):
+    x = inputs(T, dim, gate, initial_state)
+    assert check(chunked(*x), x) is None
+    assert check(recurrent(*x), x) is None  # float32 in the reference's order
+
+
+def test_bf16_state_fails():
+    # Where channels decay slowly, a state rounded to bf16 at every token gathers far more
+    # error than one rounded once per chunk as a tensor-core operand.
+    x = inputs(1000, 128)
+    assert check(recurrent(*x, state=r16), x) is not None
+
+
+def test_garbage_state_fails():
+    x = inputs(100, 64)
+    o, S = chunked(*x)
+    assert check((o, S), x) is None
+    assert check((o, S * (1 + 2**-3)), x) is not None
+    assert check((o * 0, S), x) is not None
