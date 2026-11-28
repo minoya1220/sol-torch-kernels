@@ -65,6 +65,25 @@ def dev_cases() -> list[Case]:
     return cases
 
 
+def case_kind(case: Case, speed: bool = False) -> str:
+    """The group a case belongs to, for the report of where the run's time went."""
+    if speed:
+        return "speed, " + ("broadcast" if "row" in case.layouts else "offset" if case.layouts else "contiguous")
+    if any(layout != "contiguous" for layout in case.layouts):
+        return "layouts"
+    if case.dtypes:
+        return "mixed dtypes"
+    if case.values == "edge":
+        return "edge values"
+    if case.dtype in EXTRA_DTYPES:
+        return "float64, integer and bool"
+    if case.offset or case.values != "normal":
+        return "float offset, wide, special"
+    if case.cols >= 128 and case.cols & (case.cols - 1) == 0:
+        return "float contiguous, power-of-two rows"
+    return "float contiguous, other rows"
+
+
 def heldout_cases(count: int = 100) -> list[Case]:
     """Cases from the same distribution family as the dev cases, drawn from a seed that is
     never committed, so an author cannot learn them."""
