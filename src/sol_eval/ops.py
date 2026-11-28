@@ -10,11 +10,13 @@ from math import prod
 
 import torch
 
+from sol_eval import kda
 from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
                             heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
                             reduction_dev_cases, reduction_heldout_cases)
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
+from sol_kernels.kda_fwd import kda_fwd_builder
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, REDUCTION_OPS, RMS_NORM, ReductionOp, softmax_bwd_builder,
                                        softmax_fwd_builder)
@@ -352,4 +354,7 @@ OPS = {
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
     "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
     "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
+    "kda_fwd": Op("kda_fwd", kda_fwd_builder, kda.make_inputs, None, kda.fla_call, kda.ref64, nbytes=kda.nbytes,
+                  make_out=kda.make_out, rule="fixed", dev_cases=kda.dev_cases, heldout_cases=kda.heldout_cases,
+                  perf_cases=kda.PERF_CASES, sum_size=kda.sum_size, baseline="fla"),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
