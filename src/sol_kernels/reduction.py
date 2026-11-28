@@ -39,7 +39,8 @@ writes its team's state to a workspace, and a second kernel merges the splits an
 A fused op (one with an `epilogue`) runs in the inner mode with one line per row and no split.
 After the team has merged its state, every thread of the team finishes it and writes the
 full-size output over the row. The first `cache` windows of each thread stay in registers
-from the first pass; the rest are read again, which for long rows mostly hits L2.
+from the first pass; the rest are read again, which for long rows mostly hits L2. Only the
+inputs the reduction reads are cached; the epilogue's others are read in the second pass.
 
 Shapes, strides, addresses and the op's scalar parameters are run-time arguments, so one compile
 serves every case with the same op, dtypes, mode, team shape, vector width, number of merged
@@ -134,12 +135,13 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         return Int32((p.toint() // full_sizes[k]) % vec)
 
     @cute.jit
-    def load_window(starts, pos, length, step, n: cutlass.Constexpr):
-        """Registers holding the window of vec elements at pos of the first n full-size tensors,
-        and whether the window lies wholly inside [0, length). Elements outside stay unset."""
+    def load_window(starts, pos, length, step, lo: cutlass.Constexpr, n: cutlass.Constexpr):
+        """Registers holding the window of vec elements at pos of full-size tensors lo to n - 1
+        (None for those below lo), and whether the window lies wholly inside [0, length).
+        Elements outside stay unset."""
         inside = (pos >= 0) & (pos + vec <= length)
-        regs = []
-        for k in cutlass.range_constexpr(n):
+        regs = [None] * lo
+        for k in cutlass.range_constexpr(lo, n):
             r = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
             src = starts[k] + pos * step[k]
             if inside:
@@ -159,7 +161,7 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
     def fold_window(states, at, pos, row_len, step, index, n: cutlass.Constexpr):
         """Load the window at pos of the first n full-size tensors and fold element i of it, if
         inside the row, into state i. Returns the window's registers."""
-        regs, inside = load_window(at, pos, row_len, step, n)
+        regs, inside = load_window(at, pos, row_len, step, 0, n)
         for i in cutlass.range_constexpr(vec):
             if inside | in_line(pos + i, row_len):
                 fold(states, i, regs, i, index + (pos + i) * step[n_full])
@@ -202,7 +204,10 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
 
         # one state per element of a window, so that a sum's serial chains are vec times shorter
         states = new_states(vec)
-        cached = [cute.make_rmem_tensor(cute.make_layout((vec, max(cache, 1))), full_types[k]) for k in range(n_in)]
+        # only the inputs the reduction reads; an epilogue's other inputs (a norm's weight and
+        # bias, the same for every row) are read again in the second pass, mostly from L1
+        cached = [cute.make_rmem_tensor(cute.make_layout((vec, max(cache, 1))), full_types[k])
+                  for k in range(op.reduce_inputs)]
         if c < n_out:
             for line in range(n_lines):
                 at = [s + lines[k](line * row_len) for k, s in enumerate(starts)]
@@ -211,8 +216,9 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                 n_win = (row_len + shift + vec - 1) // vec
                 for j in cutlass.range_constexpr(cache):  # only a fused op caches; it has one line
                     if lane + j * team < n_win:
-                        regs_c = fold_window(states, at, (lane + j * team) * vec - shift, row_len, step, index, n_in)
-                        for k in cutlass.range_constexpr(n_in):
+                        regs_c = fold_window(states, at, (lane + j * team) * vec - shift, row_len, step, index,
+                                             op.reduce_inputs)
+                        for k in cutlass.range_constexpr(op.reduce_inputs):
                             for i in cutlass.range_constexpr(vec):
                                 cached[k][i, j] = regs_c[k][i]
                 for w in range(lane + cache * team, n_win, team):
@@ -274,13 +280,15 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         n_win = (row_len + shift + vec - 1) // vec
         for j in cutlass.range_constexpr(cache):
             if lane + j * team < n_win:
-                regs_c = [cute.make_rmem_tensor(cute.make_layout(vec), full_types[k]) for k in range(n_in)]
-                for k in cutlass.range_constexpr(n_in):
+                pos = (lane + j * team) * vec - shift
+                regs_c, _ = load_window(starts, pos, row_len, step, op.reduce_inputs, n_in)
+                for k in cutlass.range_constexpr(op.reduce_inputs):
+                    regs_c[k] = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
                     for i in cutlass.range_constexpr(vec):
                         regs_c[k][i] = cached[k][i, j]
-                write(starts, regs_c, values, (lane + j * team) * vec - shift, row_len, step, params)
+                write(starts, regs_c, values, pos, row_len, step, params)
         for w in range(lane + cache * team, n_win, team):
-            regs, _ = load_window(starts, w * vec - shift, row_len, step, n_in)
+            regs, _ = load_window(starts, w * vec - shift, row_len, step, 0, n_in)
             write(starts, regs, values, w * vec - shift, row_len, step, params)
 
     @cute.kernel
@@ -307,7 +315,7 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         if line < n_lines:
             for r in range(lane, dim_size(red_shape), team):
                 regs, inside = load_window([s + reduced[k](r) for k, s in enumerate(starts)], pos, kept_len, step,
-                                           op.reduce_inputs)
+                                           0, op.reduce_inputs)
                 for i in cutlass.range_constexpr(vec):
                     if inside | in_line(pos + i, kept_len):
                         fold(states, i, regs, i, reduced[-1](r))
