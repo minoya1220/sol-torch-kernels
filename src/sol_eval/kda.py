@@ -70,25 +70,35 @@ def make_inputs(case: KDACase, gen: torch.Generator):
 
 
 def recurrence64(q, k, v, g, beta, h0=None):
-    """The recurrence token by token in float64. Returns o, the final state and, per element
-    of o, the root sum of squares of the terms of its dot product, scale * q_tk * S_t[k, v]."""
+    """The recurrence token by token in float64. Returns o, the final state and two sizes:
+    - per element of o, the root sum of squares of the terms of its dot product,
+      scale * q_tk * S_t[k, v];
+    - per element of the final state, the largest write to it, each write shrunk by every
+      later gate. Token t writes beta_t k_t[k] (v_t[v] - (k_t^T S)[v]) to S[k, v], and the
+      size of that write is beta_t |k_t[k]| times the root sum of squares of v_t[v] and the
+      terms of the dot product k_t^T S."""
     q, k, v, g, beta = (x.double() for x in (q, k, v, g, beta))
     B, T, H, K = q.shape
     scale = K**-0.5
     S = h0.double().clone() if h0 is not None else q.new_zeros(B, H, K, v.shape[-1])
+    W = torch.zeros_like(S)
     o = torch.empty_like(v)
     rss = torch.empty_like(v)
     for t in range(T):
-        S = S * g[:, t].exp()[..., None]
+        decay = g[:, t].exp()[..., None]
+        S, W = S * decay, W * decay
         kS = torch.einsum("bhk,bhkv->bhv", k[:, t], S)
+        kS_rss = torch.einsum("bhk,bhkv->bhv", k[:, t] ** 2, S**2).sqrt()
+        bk = (beta[:, t, :, None] * k[:, t]).abs()[..., None]
+        W = torch.maximum(W, bk * (v[:, t] ** 2 + kS_rss**2).sqrt()[:, :, None, :])
         S = S + torch.einsum("bhk,bhv->bhkv", k[:, t], beta[:, t, :, None] * (v[:, t] - kS))
         o[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t], S)
         rss[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t] ** 2, S**2).sqrt()
-    return o, S, rss
+    return o, S, rss, W
 
 
 def ref64(*inputs):
-    o, S, _ = recurrence64(*inputs)
+    o, S, _, _ = recurrence64(*inputs)
     return o, S
 
 
@@ -101,11 +111,14 @@ def sum_size(*inputs):
     - the final state: each element may carry bf16 rounding of the size of a typical element
       of its column, sqrt(mean over k of S[k, v]^2). The delta rule and the decay mix a
       column's elements and shrink it, so rounding errors spread across a column and stop
-      growing. The state is float32, so the scale is in float32 units: eps_bf16 / eps_f32
-      times that size."""
-    _, S, rss = recurrence64(*inputs)
+      growing. Under strong decay the state is much smaller than the writes that made it:
+      a write mostly cancels what it replaces, and old writes decay away. Each write was
+      rounded at its own size, so the scale is at least the largest write, after its decay,
+      as for a sum's error, which grows with |a| + |b| and not |a + b|. The state is float32,
+      so the scale is in float32 units: eps_bf16 / eps_f32 times that size."""
+    _, S, rss, W = recurrence64(*inputs)
     rms = S.pow(2).mean(dim=-2, keepdim=True).sqrt().expand_as(S)
-    return rss, torch.finfo(torch.bfloat16).eps / torch.finfo(torch.float32).eps * rms
+    return rss, torch.finfo(torch.bfloat16).eps / torch.finfo(torch.float32).eps * torch.maximum(rms, W)
 
 
 def make_out(q, k, v, g, beta, h0=None):
@@ -137,6 +150,11 @@ def dev_cases() -> list[KDACase]:
         cases.append(KDACase(2, 4, 1000, d, True, gate="strong"))
         cases.append(KDACase(1, 1, 257, d))
         cases.append(KDACase(3, 7, 200, d, True))
+    # short sequences from a state under strong decay, where the final state is far smaller
+    # than the writes that made it: held-out cases like these failed before the state's scale
+    # took the writes into account
+    cases.append(KDACase(4, 7, 46, 128, True, gate="strong"))
+    cases.append(KDACase(4, 6, 5, 64, True, gate="strong"))
     return cases
 
 
