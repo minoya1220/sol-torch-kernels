@@ -53,7 +53,10 @@ def fwd_torch_call(X):
 
 
 def fwd_ref64(X):
-    return torch.softmax(X.double(), dim=-1)
+    """The formula, exp(x - max) / sum, in float64."""
+    X = X.double()
+    e = (X - X.amax(dim=-1, keepdim=True)).exp()
+    return e / e.sum(dim=-1, keepdim=True)
 
 
 def bwd_inputs(case: Case, gen: torch.Generator):
