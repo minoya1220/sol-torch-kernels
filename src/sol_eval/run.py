@@ -20,6 +20,7 @@ import torch
 from sol_eval.check import check, check_graph
 from sol_eval.measure import capture, ceiling_gbps, ceiling_tflops, measure, peak_flops_per_sm_clock, time_graph
 from sol_eval.ops import OPS
+from sol_eval.reference import reference
 
 
 def make_inputs(op, case):
@@ -41,7 +42,8 @@ def run_correctness(op, build, cases) -> list[dict]:
 def run_performance(op, build, case, peaks) -> dict:
     """The ceiling is taken at the clock the kernel ran at: the memory bus at its memory clock
     for a memory-bound op, and peaks["flops_per_sm_clock"] at its SM clock for a
-    compute-bound one."""
+    compute-bound one. ref_sol is the reference microbenchmark's time for the op's FLOPs and
+    bytes over the kernel's; each runs at the clocks its own load brings."""
     inputs, options = make_inputs(op, case), op.options(case)
     fn = build(*inputs, **options)
     failure = check(op, fn, inputs, options)
@@ -58,12 +60,17 @@ def run_performance(op, build, case, peaks) -> dict:
     result = {"case": str(case), "passed": True, "failure": None, "us": us,
               "sm_mhz": clocks.sm_mhz, "mem_mhz": clocks.mem_mhz, "torch_us": torch_us,
               "torch_sm_mhz": torch_clocks.sm_mhz, "torch_mem_mhz": torch_clocks.mem_mhz, "speedup": torch_us / us}
+    reads, writes = sum(x.nbytes for x in inputs), op.make_out(*inputs).nbytes
+    flops = op.flops(*inputs, **options) if op.flops else 0
     if op.flops:
-        result["tflops"] = op.flops(*inputs, **options) / us / 1e6
+        result["tflops"] = flops / us / 1e6
         result["sol"] = result["tflops"] / ceiling_tflops(peaks["flops_per_sm_clock"], clocks.sm_mhz)
     else:
-        result["gbps"] = op.nbytes(*inputs) / us / 1e3
+        assert reads + writes == op.nbytes(*inputs)
+        result["gbps"] = (reads + writes) / us / 1e3
         result["sol"] = result["gbps"] / ceiling_gbps(clocks.mem_mhz)
+    result["reference"] = reference(flops, reads, writes)
+    result["ref_sol"] = result["reference"]["us"] / us
     if op.torch_backend:
         result["torch_backend"] = op.torch_backend(*inputs, **options)
     return result
@@ -101,11 +108,11 @@ def print_op(report):
     # the clock that bounds the op: SM for compute-bound, memory for memory-bound
     unit, key, digits, clock = (("TFLOP/s", "tflops", 1, "sm_mhz") if report["compute_bound"]
                                 else ("GB/s", "gbps", 0, "mem_mhz"))
-    print(f"{'case':<48} {'us':>9} {unit:>7} {'SoL':>6} {'MHz':>5} {'torch us':>9} {'speedup':>8}")
+    print(f"{'case':<48} {'us':>9} {unit:>7} {'SoL':>6} {'ref':>6} {'MHz':>5} {'torch us':>9} {'speedup':>8}")
     for r in report["performance"]:
         if r["passed"]:
             backend = f"  torch: {r['torch_backend']}" if "torch_backend" in r else ""
-            print(f"{r['case']:<48} {r['us']:>9.1f} {r[key]:>7.{digits}f} {r['sol']:>6.2f} {r[clock]:>5.0f} {r['torch_us']:>9.1f} "
+            print(f"{r['case']:<48} {r['us']:>9.1f} {r[key]:>7.{digits}f} {r['sol']:>6.2f} {r['ref_sol']:>6.2f} {r[clock]:>5.0f} {r['torch_us']:>9.1f} "
                   f"{r['speedup']:>8.2f}{backend}")
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
@@ -113,14 +120,17 @@ def print_op(report):
 
 def print_summary(reports):
     """One line per op, where the time went, then every failure."""
-    print(f"{'op':<14} {'correct':>9}  {'SoL':>11}  {'speedup':>11}")
+    print(f"{'op':<14} {'correct':>9}  {'SoL':>11}  {'ref':>11}  {'speedup':>11}")
     for report in reports:
         correctness, perf = report["correctness"], report["performance"]
         timed = [r for r in perf if r["passed"]]
-        sol = f"{min(r['sol'] for r in timed):.2f}-{max(r['sol'] for r in timed):.2f}" if timed else "-"
-        speedup = f"{min(r['speedup'] for r in timed):.2f}-{max(r['speedup'] for r in timed):.2f}" if timed else "-"
+
+        def span(key):
+            return f"{min(r[key] for r in timed):.2f}-{max(r[key] for r in timed):.2f}" if timed else "-"
+
         passed = sum(r["passed"] for r in correctness)
-        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>11}  {speedup:>11}")
+        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {span('sol'):>11}  {span('ref_sol'):>11}  "
+              f"{span('speedup'):>11}")
     compile_s, run_s = sum(r["compile_s"] for r in reports), sum(r["run_s"] for r in reports)
     print(f"{compile_s:.0f} s compiling, {run_s:.0f} s checking and timing")
     for report in reports:

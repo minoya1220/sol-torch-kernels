@@ -28,3 +28,8 @@ def test_attention_builds(head_dim, causal):
 def test_mma_peak_loop_builds():
     from sol_eval.mma_peak import compile_loop
     assert compile_loop() is not None
+
+
+def test_reference_builds():
+    from sol_eval.reference import compile_reference
+    assert compile_reference() is not None
