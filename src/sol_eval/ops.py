@@ -164,7 +164,8 @@ def attention_probs64(q, k, v, *, is_causal, scale):
                 if is_causal:  # torch's causal mask: query i sees keys 0..i, also when Sq != Sk
                     i = torch.arange(rows.start, rows.stop, device=q.device)[:, None]
                     s.masked_fill_(torch.arange(sk, device=q.device) > i, float("-inf"))
-                yield b, h, rows, torch.softmax(s, dim=-1), vh
+                e = (s - s.amax(dim=-1, keepdim=True)).exp()
+                yield b, h, rows, e / e.sum(dim=-1, keepdim=True), vh
 
 
 def attention_ref64(q, k, v, *, is_causal, scale):
