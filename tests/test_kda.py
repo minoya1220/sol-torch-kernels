@@ -13,8 +13,8 @@ def r16(x):
     return x.bfloat16().float()
 
 
-def inputs(T, dim, gate="mixed", initial_state=True, seed=0):
-    case = kda.KDACase(1, 2, T, dim, initial_state, gate, seed)
+def inputs(T, dim, gate="mixed", initial_state=True, seed=0, batch=1, heads=2):
+    case = kda.KDACase(batch, heads, T, dim, initial_state, gate, seed)
     return kda.make_inputs(case, torch.Generator().manual_seed(seed))
 
 
@@ -60,16 +60,21 @@ def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16):
     return o.transpose(1, 2).bfloat16(), S
 
 
-def recurrent(q, k, v, g, beta, h0=None, state=lambda S: S):
-    """The recurrence token by token in float32, each new state passed through `state`."""
+def recurrent(q, k, v, g, beta, h0=None, state=lambda S: S, decay_last=False):
+    """The recurrence token by token in float32, each new state passed through `state`.
+    decay_last applies each token's gate after its update rather than before, a wrong kernel."""
     q, k, v, g, beta = (x.float() for x in (q, k, v, g, beta))
     B, T, H, K = q.shape
     S = h0.clone() if h0 is not None else torch.zeros(B, H, K, K)
     o = torch.empty(B, T, H, K)
     for t in range(T):
-        S = S * g[:, t].exp()[..., None]
+        decay = g[:, t].exp()[..., None]
+        if not decay_last:
+            S = S * decay
         kS = torch.einsum("bhk,bhkv->bhv", k[:, t], S)
         S = state(S + torch.einsum("bhk,bhv->bhkv", k[:, t], beta[:, t, :, None] * (v[:, t] - kS)))
+        if decay_last:
+            S = S * decay
         o[:, t] = K**-0.5 * torch.einsum("bhk,bhkv->bhv", q[:, t], S)
     return o.bfloat16(), S
 
@@ -109,3 +114,13 @@ def test_garbage_state_fails():
     assert check((o, S), x) is None
     assert check((o, S * (1 + 2**-3)), x) is not None
     assert check((o * 0, S), x) is not None
+
+
+@pytest.mark.parametrize("batch, heads, T, dim", [(4, 7, 46, 128), (4, 6, 5, 64)])
+def test_strong_decay_from_a_state(batch, heads, T, dim):
+    # The final state is far smaller than the writes that made it, and the kernel rounds
+    # those writes. Measured against the state's column alone, this failed on most seeds.
+    for seed in range(3):
+        x = inputs(T, dim, "strong", True, seed, batch, heads)
+        assert check(chunked(*x), x) is None
+        assert check(recurrent(*x, decay_last=True), x) is not None
