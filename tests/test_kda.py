@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from sol_eval import kda
-from sol_eval.check import compare_outputs
+from sol_eval.check import K, compare_outputs, error
 
 
 def r16(x):
@@ -20,6 +20,14 @@ def inputs(T, dim, gate="mixed", initial_state=True, seed=0, batch=1, heads=2):
 
 def check(y, x):
     return compare_outputs(y, None, kda.ref64(*x), "fixed", kda.sum_size(*x))
+
+
+def fails_by_2x(y, x):
+    """A known wrong kernel must miss the bound by at least 2x on some output, so that a
+    correct kernel's worst case is not near the line that catches it."""
+    worst = max(error(yi, ri, "fixed", si).max().item()
+                for yi, ri, si in zip(y, kda.ref64(*x), kda.sum_size(*x)))
+    return worst >= 2 * K["fixed"]
 
 
 def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16):
@@ -105,7 +113,7 @@ def test_bf16_state_fails():
     # Where channels decay slowly, a state rounded to bf16 at every token gathers far more
     # error than one rounded once per chunk as a tensor-core operand.
     x = inputs(1000, 128)
-    assert check(recurrent(*x, state=r16), x) is not None
+    assert fails_by_2x(recurrent(*x, state=r16), x)
 
 
 def test_garbage_state_fails():
@@ -123,4 +131,4 @@ def test_strong_decay_from_a_state(batch, heads, T, dim):
     for seed in range(3):
         x = inputs(T, dim, "strong", True, seed, batch, heads)
         assert check(chunked(*x), x) is None
-        assert check(recurrent(*x, decay_last=True), x) is not None
+        assert fails_by_2x(recurrent(*x, decay_last=True), x)
