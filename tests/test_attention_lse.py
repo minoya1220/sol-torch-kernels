@@ -22,4 +22,5 @@ def test_lse_matches_float64(causal):
         s.masked_fill_(torch.ones(257, 1000, dtype=torch.bool, device="cuda").tril().logical_not(), float("-inf"))
     # The backward recomputes P = exp(S - lse), so an error d in lse scales P by exp(d).
     # 2^-12 keeps that under 1/32 of a bf16 ulp; float32 scores and sums are far closer.
-    assert (lse.double() - s.logsumexp(dim=-1)).abs().max().item() < 2**-12
+    m = s.amax(dim=-1)
+    assert (lse.double() - (m + (s - m[..., None]).exp().sum(dim=-1).log())).abs().max().item() < 2**-12
