@@ -7,7 +7,7 @@
 
 The GPU is busy while any kernel, copy, memset or graph runs, from any process. A gap is a
 stretch of at least --min-ms with none. The harness marks what each process is doing with
-NVTX ranges named "phase|op|kind" (see `phase` in run.py): cases, inputs, compile, check,
+NVTX ranges named "phase|op|kind" (see `phase` in run.py), paired per thread: cases, inputs, compile, check,
 torch.compile, timing, graph check, peak. Time in no range is start-up, imports, or Python
 between phases.
 
@@ -42,32 +42,35 @@ def gpu_busy(db) -> list[tuple[int, int]]:
     return busy
 
 
-def host_segments(db) -> dict[int, list[tuple[int, int, str]]]:
-    """Per process, its timeline cut into pieces, each labeled with the innermost NVTX range
-    open over it, or NO_RANGE, from its first mark to its last."""
+def host_segments(db) -> dict[tuple[int, int], list[tuple[int, int, str]]]:
+    """Per thread, keyed (pid, tid), its timeline cut into pieces, each labeled with the
+    innermost NVTX range open over it, or NO_RANGE, from its first mark to its last.
+
+    Ranges are paired per thread because push/pop ranges nest only within one thread. A range
+    that covers no time is dropped. Among the ranges open at a moment, the innermost is the one
+    that started last, and of two that started together, the one that ends first."""
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     text = "COALESCE(e.text, s.value)" if "StringIds" in tables else "e.text"
     join = "LEFT JOIN StringIds s ON s.id = e.textId" if "StringIds" in tables else ""
     rows = db.execute(f"SELECT e.start, e.end, {text}, e.globalTid FROM NVTX_EVENTS e {join} "
                       f"WHERE e.eventType = ? AND e.end IS NOT NULL", (NVTX_PUSH_POP,)).fetchall()
-    by_pid = defaultdict(list)
-    for start, end, label, tid in rows:
-        by_pid[(tid >> 24) & 0xFFFFFF].append((start, end, label or NO_RANGE))
+    by_thread = defaultdict(list)
+    for start, end, label, gtid in rows:
+        if end > start:
+            by_thread[((gtid >> 24) & 0xFFFFFF, gtid & 0xFFFFFF)].append((start, end, label or NO_RANGE))
     segments = {}
-    for pid, ranges in by_pid.items():
-        # push/pop ranges nest, so at any moment the innermost open range is the latest started
+    for key, ranges in by_thread.items():
+        # at equal times, ends come before starts, so a range that ends as another begins is closed first
         events = sorted([(s, 1, i) for i, (s, e, _) in enumerate(ranges)] +
                         [(e, 0, i) for i, (s, e, _) in enumerate(ranges)])
-        open_, segs, last = [], [], None
+        open_, segs, last = set(), [], None
         for t, is_start, i in events:
             if last is not None and t > last:
-                segs.append((last, t, ranges[open_[-1]][2] if open_ else NO_RANGE))
-            if is_start:
-                open_.append(i)
-            else:
-                open_.remove(i)
+                inner = max(open_, key=lambda j: (ranges[j][0], -ranges[j][1]), default=None)
+                segs.append((last, t, ranges[inner][2] if inner is not None else NO_RANGE))
+            (open_.add if is_start else open_.discard)(i)
             last = t
-        segments[pid] = segs
+        segments[key] = segs
     return segments
 
 
@@ -100,7 +103,10 @@ def report(db, min_ms=50.0, top=30) -> str:
     if not busy:
         return "no GPU activity in this trace"
     segments = host_segments(db)
-    starts = {pid: [s for s, _, _ in segs] for pid, segs in segments.items()}
+    starts = {key: [s for s, _, _ in segs] for key, segs in segments.items()}
+    threads = defaultdict(int)  # marked threads per process
+    for pid, _ in segments:
+        threads[pid] += 1
     span = busy[-1][1] - busy[0][0]
     busy_ns = sum(b - a for a, b in busy)
     gaps = find_gaps(busy, min_ms * 1e6)
@@ -111,15 +117,15 @@ def report(db, min_ms=50.0, top=30) -> str:
     by_phase = defaultdict(int)  # idle ns during which at least one process was in the phase
     details = []
     for a, b in gaps:
-        per_pid = {}
+        per_thread = {}
         intervals = defaultdict(list)  # phase: its pieces within the gap, from every process
-        for pid, segs in segments.items():
+        for key, segs in segments.items():
             labels = defaultdict(int)
-            for label, ns in overlaps(segs, starts[pid], a, b):
+            for label, ns in overlaps(segs, starts[key], a, b):
                 labels[label] += ns
             if labels:
-                per_pid[pid] = labels
-            for s, e, label in segs[max(bisect.bisect_right(starts[pid], a) - 1, 0):]:
+                per_thread[key] = labels
+            for s, e, label in segs[max(bisect.bisect_right(starts[key], a) - 1, 0):]:
                 if s >= b:
                     break
                 if e > a:
@@ -128,18 +134,19 @@ def report(db, min_ms=50.0, top=30) -> str:
             by_phase[name] += union_ns(ivs)
         in_phase = [iv for name, ivs in intervals.items() if name != NO_RANGE.split("|")[0] for iv in ivs]
         by_phase["(no process in a phase)"] += (b - a) - union_ns(in_phase)
-        details.append((b - a, a, per_pid))
+        details.append((b - a, a, per_thread))
 
     lines.append("idle time in those gaps, by what a process was doing (with several processes, these overlap):")
     for name, ns in sorted(by_phase.items(), key=lambda kv: -kv[1]):
         lines.append(f"  {name:<24} {ns / 1e9:>9.1f} s {100 * ns / max(gap_ns, 1):>6.1f}%")
     lines.append(f"top {top} gaps (start is seconds from the first GPU work):")
-    for ns, a, per_pid in sorted(details, reverse=True)[:top]:
+    for ns, a, per_thread in sorted(details, reverse=True)[:top]:
         doing = []
-        for pid, labels in sorted(per_pid.items()):
+        for (pid, tid), labels in sorted(per_thread.items()):
+            who = f"pid {pid}" if threads[pid] == 1 else f"pid {pid} tid {tid}"
             for label, t in sorted(labels.items(), key=lambda kv: -kv[1])[:2]:
                 name, op, kind = (label.split("|") + ["-", "-"])[:3]
-                doing.append(f"pid {pid}: {name} {op} {kind} {t / 1e6:.0f} ms")
+                doing.append(f"{who}: {name} {op} {kind} {t / 1e6:.0f} ms")
         lines.append(f"  {ns / 1e6:>8.0f} ms at {(a - busy[0][0]) / 1e9:>7.1f} s: " + "; ".join(doing))
     return "\n".join(lines)
 
