@@ -16,6 +16,7 @@ import json
 import multiprocessing
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,14 +28,33 @@ from sol_eval.measure import capture, measure, peak_bandwidth, time_graph
 from sol_eval.ops import OPS
 
 
+# what this process is working on, for the profile's phase marks: the op and the kind of case
+WHERE = {"op": "", "kind": ""}
+
+
+@contextmanager
+def phase(name):
+    """An NVTX range named "phase|op|kind", which an nsys trace records on the host's timeline
+    and `python -m sol_eval.gaps` reads to say what the host did while the GPU sat idle.
+    Without a profiler attached the range costs next to nothing."""
+    torch.cuda.nvtx.range_push(f"{name}|{WHERE['op']}|{WHERE['kind']}")
+    try:
+        yield
+    finally:
+        torch.cuda.nvtx.range_pop()
+
+
 def make_inputs(op, case):
     return op.make_inputs(case, torch.Generator("cuda").manual_seed(case.seed))
 
 
 def run_correctness(op, build, case) -> dict:
-    inputs = make_inputs(op, case)
+    with phase("inputs"):
+        inputs = make_inputs(op, case)
     try:
-        failure = check(op, build(*inputs), inputs)
+        fn = build(*inputs)
+        with phase("check"):
+            failure = check(op, fn, inputs)
     except Exception as e:  # a crash fails the case
         failure = f"{type(e).__name__}: {e}"
     return {"case": str(case), "passed": failure is None, "failure": failure}
@@ -48,26 +68,32 @@ def run_performance(op, build, case, peak_gbps) -> dict:
 
 
 def time_case(op, build, case, peak_gbps) -> dict:
-    inputs = make_inputs(op, case)
+    with phase("inputs"):
+        inputs = make_inputs(op, case)
     fn = build(*inputs)
-    failure = check(op, fn, inputs)
+    with phase("check"):
+        failure = check(op, fn, inputs)
     if failure:
         return {"case": str(case), "passed": False, "failure": failure}
     # torch.compile is a point of comparison, taken on the contiguous speed cases only
-    compiled = compile_torch(op, inputs) if not case.layouts else NOT_COMPILED
+    with phase("torch.compile"):
+        compiled = compile_torch(op, inputs) if not case.layouts else NOT_COMPILED
     start = time.perf_counter()
-    g, copies = capture(fn, inputs, op.make_out(*inputs))
-    us = time_graph(g)
+    with phase("timing"):
+        g, copies = capture(fn, inputs, op.make_out(*inputs))
+        us = time_graph(g)
     timing_s = time.perf_counter() - start
-    failure = check_graph(op, g, copies, make_inputs(op, replace(case, seed=case.seed + 1)))
+    with phase("graph check"):
+        failure = check_graph(op, g, copies, make_inputs(op, replace(case, seed=case.seed + 1)))
     if failure:
         return {"case": str(case), "passed": False, "failure": failure}
     del g, copies
     start = time.perf_counter()
-    # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
-    # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
-    torch_us = measure(lambda *xs, out: op.torch_call(*xs), inputs, op.make_out(*inputs))
-    compiled = time_compiled(op, inputs, compiled)
+    with phase("timing"):
+        # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
+        # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
+        torch_us = measure(lambda *xs, out: op.torch_call(*xs), inputs, op.make_out(*inputs))
+        compiled = time_compiled(op, inputs, compiled)
     timing_s += time.perf_counter() - start
     gbps = op.nbytes(*inputs) / us / 1e3
     return {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
@@ -118,7 +144,8 @@ def run_op(op, heldout, peak, *, correctness=True, speed=True) -> dict:
     def build(*inputs):  # a kernel compiles when it is built, so the time spent here is compile time
         nonlocal compile_s
         start = time.perf_counter()
-        fn = op.build(*inputs)
+        with phase("compile"):
+            fn = op.build(*inputs)
         compile_s += time.perf_counter() - start
         return fn
 
@@ -128,14 +155,17 @@ def run_op(op, heldout, peak, *, correctness=True, speed=True) -> dict:
         includes the timed calls ("timing_s")."""
         nonlocal compile_s
         before, start = compile_s, time.perf_counter()
+        WHERE["kind"] = case_kind(case, speed=run is run_performance)
         r = run(op, build, case) if run is run_correctness else run(op, build, case, peak)
-        r["kind"] = case_kind(case, speed=run is run_performance)
+        r["kind"] = WHERE["kind"]
         r["compile_s"] = compile_s - before
         r["s"] = time.perf_counter() - start - r["compile_s"] - r.get("compiled_s", 0.0)
         return r
 
+    WHERE.update(op=op.name, kind="")
     start = time.perf_counter()
-    cases = correctness_cases(op, heldout) if correctness else []
+    with phase("cases"):
+        cases = correctness_cases(op, heldout) if correctness else []
     correctness = [timed(run_correctness, case) for case in cases]
     performance = [timed(run_performance, case) for case in op.perf_cases] if speed else []
     torch_compile_s = sum(r.get("compiled_s", 0.0) for r in performance)
@@ -267,7 +297,8 @@ def main() -> int:
     names = list(OPS) if args.all else [args.op]
 
     start = time.perf_counter()
-    peak = peak_bandwidth()
+    with phase("peak"):
+        peak = peak_bandwidth()
     reports = run_ops(names, args.heldout, peak, min(args.jobs, len(names)))
     wall_s = time.perf_counter() - start
 
