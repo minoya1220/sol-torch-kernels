@@ -2,12 +2,14 @@
 ceilings in measure.py: a microbenchmark that does the op's matmul FLOPs and moves its
 bytes at once, on every SM, with nothing else in the way. MMA warps issue the bf16 mma.sync
 that sets the compute ceiling, from registers. Load/store warps read the op's input bytes
-and write its output bytes, once each and contiguous, with 16-byte loads and stores. The
+and write its output bytes, once each and contiguous, with 16-byte loads and stores, the
+loads and stores mixed in each loop step as an elementwise kernel mixes them. The
 work is cut into rounds with a barrier between them, so the bytes stream in the background
 at the rate the FLOPs set, or the other way round, and the card runs both at once at the
 clocks and power that brings. It leaves out what a real kernel must also pay, such as
 feeding the tensor cores through shared memory, so it is an upper bound a kernel need not
-reach, tighter than the ceiling."""
+reach, tighter than the ceiling. On memory-bound ops it is a little short of one: on sm120
+the elementwise and softmax kernels ran up to 1.6% faster."""
 
 from functools import lru_cache
 
@@ -27,6 +29,7 @@ MMA_WARPS = 4  # one per SM sub-partition, each with 8 independent mma.sync in f
 MEM_WARPS = 20
 THREADS = 32 * (MMA_WARPS + MEM_WARPS)
 VECTOR = 4  # Uint32 per 16-byte load or store, the widest there is
+UNROLL = 8  # loads in flight per memory thread
 ROUNDS = 64
 
 
@@ -61,17 +64,27 @@ def compile_reference():
             stride = blocks * (32 * MEM_WARPS)
             acc = cute.make_rmem_tensor(cute.make_layout(VECTOR), Uint32)
             acc.fill(0)
-            r = cute.make_rmem_tensor(cute.make_layout(VECTOR), Uint32)
+            regs = [cute.make_rmem_tensor(cute.make_layout(VECTOR), Uint32) for _ in range(UNROLL)]
             for rnd in range(0, ROUNDS, 1):
                 # this round's share of the vectors, read and folded into acc with XOR so no
-                # read can be dropped, then written
-                start = rnd * reads
-                for j in cutlass.range(start + m, cutlass.min(start + reads, n_read), stride, unroll=4):
-                    cute.copy(load, mSrc[None, j], r)
-                    acc.store(acc.load() ^ r.load())
-                start = rnd * writes
-                for i in cutlass.range(start + m, cutlass.min(start + writes, n_write), stride, unroll=4):
-                    cute.copy(store, acc, mDst[None, i])
+                # read can be dropped, and written
+                r0, w0 = rnd * reads, rnd * writes
+                r_end = cutlass.min(r0 + reads, n_read)
+                w_end = cutlass.min(w0 + writes, n_write)
+                for base in range(m, cutlass.max(r_end - r0, w_end - w0), stride * UNROLL):
+                    # The loads go out unconditionally, so none waits on another: a step past
+                    # the round's reads loads the thread's first vector of the round again,
+                    # from its L1. Then the stores, of acc from earlier steps, so no store
+                    # waits on a load in flight. Then the fold.
+                    own = cutlass.max(cutlass.min(r0 + m, r_end - 1), 0)
+                    for u in cutlass.range_constexpr(UNROLL):
+                        j = r0 + base + u * stride
+                        cute.copy(load, mSrc[None, Int32(cutlass.select_(j < r_end, j, own))], regs[u])
+                    for u in cutlass.range_constexpr(UNROLL):
+                        if w0 + base + u * stride < w_end:
+                            cute.copy(store, acc, mDst[None, w0 + base + u * stride])
+                    for u in cutlass.range_constexpr(UNROLL):
+                        acc.store(acc.load() ^ regs[u].load())
                 cute.arch.barrier()
 
     @cute.jit
