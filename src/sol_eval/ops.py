@@ -10,12 +10,13 @@ import torch
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend
 
-from sol_eval.cases import (AttentionCase, Case, attention_dev_cases, attention_heldout_cases, dev_cases,
+from sol_eval.cases import (AttentionCase, Case, MatmulCase, attention_dev_cases, attention_heldout_cases, dev_cases,
                             elementwise_dev_cases, elementwise_heldout_cases, heldout_cases, make_attention_inputs,
-                            make_input, make_tensor)
+                            make_input, make_matmul_operands, make_tensor, matmul_dev_cases, matmul_heldout_cases)
 from sol_kernels.attention_fwd import attention_fwd_builder
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
+from sol_kernels.matmul_ops import MATMUL_OPS, SLOPES, MatmulOp, matmul_builder
 from sol_kernels.softmax_bwd import softmax_bwd_builder
 from sol_kernels.softmax_fwd import softmax_fwd_builder
 
@@ -211,6 +212,61 @@ ATTENTION_PERF_CASES = [AttentionCase(b, h, kv, s, s, d, dtype, causal, seed=1)
                         for causal in (False, True)]
 
 
+BF16, FP16 = torch.bfloat16, torch.float16
+# Square in both dtypes and with each operand transposed; tall-skinny and short-wide; K short
+# and K long; sizes off every tile; and the shapes that are bound by reading a matrix: a
+# matrix times a vector either way, and a decode step's 16 rows. The ops that add a term or an
+# activation take the square shape, the epilogue's cost.
+SQUARE = MatmulCase(0, 4096, 4096, 4096, BF16, seed=1)
+MATMUL_PERF_CASES = {
+    "mm": [SQUARE, replace(SQUARE, dtype=FP16), replace(SQUARE, a_layout="column"), replace(SQUARE, b_layout="column"),
+           replace(SQUARE, m=32768, n=128), replace(SQUARE, m=128, n=32768), replace(SQUARE, m=8192, n=8192, k=64),
+           replace(SQUARE, m=1024, n=1024, k=32768), replace(SQUARE, m=4095, n=4097, k=4099),
+           replace(SQUARE, m=1, n=8192, k=8192), replace(SQUARE, m=8192, n=1, k=8192), replace(SQUARE, m=16, n=8192, k=8192)],
+    "bmm": [MatmulCase(32, 1024, 1024, 1024, BF16, seed=1),
+            MatmulCase(32, 1024, 1024, 1024, BF16, batch_layout="padded", seed=1)],
+    "matmul": [MatmulCase(4, 2048, 4096, 4096, BF16, seed=1), replace(SQUARE, m=8192, n=1, k=8192)],
+    "addmm": [replace(SQUARE, c_layout="row"), replace(SQUARE, c_layout="matrix", alpha=0.5, beta=2.0)],
+    "baddbmm": [MatmulCase(32, 1024, 1024, 1024, BF16, c_layout="matrix", alpha=0.5, beta=2.0, seed=1)],
+    "linear": [MatmulCase(4, 2048, 4096, 4096, BF16, b_layout="column", seed=1),
+               MatmulCase(0, 1, 8192, 8192, BF16, b_layout="column", seed=1),
+               MatmulCase(0, 16, 8192, 8192, BF16, b_layout="column", seed=1)],
+} | {name: [MatmulCase(4, 2048, 4096, 4096, BF16, b_layout="column", c_layout="row", seed=1)]
+     for name in ("linear_bias", "linear_bias_relu", "linear_bias_gelu", "linear_bias_silu")}
+
+
+def matmul(m: MatmulOp) -> Op:
+    """The harness op for an entry of sol_kernels.matmul_ops. torch, run on meta tensors, gives
+    the output's shape and strides."""
+
+    def make_inputs(case: MatmulCase, gen: torch.Generator):
+        return m.inputs(*make_matmul_operands(case, m.batch == "shared", gen))
+
+    def out_meta(*xs, **options):
+        return m.torch_call(*(x.to("meta") for x in xs), **options)
+
+    def ref64(*xs, **options):
+        return m.torch_call(*(x.double() for x in xs), **options)
+
+    def sum_size(*xs, alpha=1.0, beta=1.0):
+        # Every output is a sum of K products and the added term, which a float32 accumulator
+        # may carry the rounding of; the activation scales that error by at most its slope.
+        options = {"alpha": abs(alpha), "beta": abs(beta)} if m.scaled else {}
+        return SLOPES.get(m.act, 1.0) * m.call(*(x.double().abs() for x in xs), **options)
+
+    def flops(*xs, **options):
+        a, b, _, _ = m.views(*xs, out=out_meta(*xs, **options))
+        return 2 * a.shape[0] * a.shape[1] * a.shape[2] * b.shape[2]
+
+    return Op(m.name, lambda *xs, **o: matmul_builder(m, *xs, **o), make_inputs,
+              lambda *xs, out, **o: out.copy_(m.torch_call(*xs, **o)), m.torch_call, ref64,
+              make_out=lambda *xs: torch.empty_like(out_meta(*xs), device=xs[0].device),
+              rule="sum_scaled", dev_cases=lambda: matmul_dev_cases(m.batch, m.c_layouts),
+              heldout_cases=lambda: matmul_heldout_cases(m.batch, m.c_layouts), perf_cases=MATMUL_PERF_CASES[m.name],
+              sum_size=sum_size, flops=flops,
+              options=lambda case: {"alpha": case.alpha, "beta": case.beta} if m.scaled else {})
+
+
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
@@ -225,4 +281,4 @@ OPS = {
                         perf_cases=ATTENTION_PERF_CASES, sum_size=attention_sum_size, flops=attention_flops,
                         options=lambda case: {"is_causal": case.causal, "scale": case.scale},
                         torch_backend=attention_backend),
-} | {e.name: elementwise(e) for e in ELEMENTWISE_OPS}
+} | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {m.name: matmul(m) for m in MATMUL_OPS}
