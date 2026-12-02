@@ -106,7 +106,7 @@ def _stream_gbps(reads: int, writes: int, steps: int) -> float:
                  reads, writes, steps, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
-    us = measure(launch, (src,), dst)
+    us, _ = measure(launch, (src,), dst)
     return (reads + writes) * STEP_BYTES / us / 1e3
 
 
@@ -124,7 +124,7 @@ def main():
                  ("2:1", lambda a, b, *, out: torch.add(a, b, out=out), (x, y), torch.empty_like(x))]
     for name, fn, inputs, out in torch_ops:
         read, written = sum(t.nbytes for t in inputs), out.nbytes
-        torch_gbps = (read + written) / measure(fn, inputs, out) / 1e3
+        torch_gbps = (read + written) / measure(fn, inputs, out)[0] / 1e3
         print(f"{name:>9}: stream {stream_bandwidth(read, written):6.1f} GB/s, torch {torch_gbps:6.1f} GB/s")
 
 
