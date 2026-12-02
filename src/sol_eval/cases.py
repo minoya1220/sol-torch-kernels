@@ -37,7 +37,7 @@ class Case:
     cols: int
     dtype: torch.dtype
     offset: int = 0         # elements between the start of the allocation and the tensor
-    values: str = "normal"  # "normal", "wide", "special" or "edge"
+    values: str = "normal"  # "normal", "wide", "special", "posinf" or "edge"
     seed: int = 0
     layouts: tuple = ()  # one per elementwise input; none means every input is contiguous
     dtypes: tuple = ()   # one per elementwise input; none means every input has `dtype`
@@ -59,6 +59,11 @@ def dev_cases() -> list[Case]:
             cases.append(Case(63, n, d, values="wide"))
             cases.append(Case(63, n, d, values="special"))
     return cases
+
+
+def softmax_dev_cases() -> list[Case]:
+    """The dev cases, plus rows that hold +inf, which only softmax forward takes."""
+    return dev_cases() + [Case(63, n, d, values="posinf") for n in EXTRA_ROW_LENGTHS for d in DTYPES]
 
 
 def heldout_cases(count: int = 100) -> list[Case]:
@@ -143,6 +148,9 @@ def make_tensor(case: Case, gen: torch.Generator) -> torch.Tensor:
     elif case.values == "special":
         x[torch.rand(x.shape, generator=gen, device=gen.device) < 0.01] = float("-inf")
         x[0] = float("-inf")
+    elif case.values == "posinf":  # +inf in some rows and no NaN: softmax is NaN over each such row
+        x[torch.rand(x.shape, generator=gen, device=gen.device) < 0.01] = float("inf")
+        x[0, 0] = float("inf")
     elif case.values == "edge":  # for elementwise ops: values each op must pass through as torch does
         u = torch.rand(x.shape, generator=gen, device=gen.device)
         for i, v in enumerate((float("inf"), float("-inf"), float("nan"), 0.0, -0.0)):

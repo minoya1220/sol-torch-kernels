@@ -10,7 +10,7 @@ from math import prod
 
 import torch
 
-from sol_eval.cases import (Case, ReductionCase, dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
+from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
                             heldout_cases, make_input, make_reduction_input, make_tensor, reduction_dev_cases,
                             reduction_heldout_cases)
 from sol_kernels.elementwise import elementwise_builder
@@ -340,7 +340,7 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
-                      dev_cases=dev_cases, heldout_cases=heldout_cases, perf_cases=SOFTMAX_PERF_CASES),
+                      dev_cases=softmax_dev_cases, heldout_cases=heldout_cases, perf_cases=SOFTMAX_PERF_CASES),
     "softmax_bwd": Op("softmax_bwd", softmax_bwd_builder, bwd_inputs, bwd_torch, bwd_torch_call, bwd_ref64,
                       nbytes=lambda Y, dY: 3 * Y.nbytes, make_out=lambda Y, dY: torch.empty_like(Y),
                       rule="sum_scaled", dev_cases=dev_cases, heldout_cases=heldout_cases,

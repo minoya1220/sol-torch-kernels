@@ -204,8 +204,8 @@ REDUCTION_OPS = [
 ]
 
 
-def softmax_finish(s, n, params):
-    return s[0], 1.0 / s[1]
+def softmax_finish(s, n, params):  # a +inf in the row makes every output NaN, as in torch
+    return s[0], select(s[0] == INF, Float32(float("nan")), 1.0 / s[1])
 
 
 def layer_norm_finish(s, n, params):  # the mean from the plain sum, as in var_mean
