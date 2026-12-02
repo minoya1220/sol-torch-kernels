@@ -562,3 +562,41 @@ def test_16_bit_sums_fail_the_norm_backward(name):
         for i, a in enumerate(zip(y, t, ref, size)):
             worst[i] = max(worst[i], over_bound(*a[:3], "sum_scaled", a[3]))
     assert min(worst[:len(y)]) >= 2
+
+
+def tree_sum(x, dtype):
+    """Row sums as a kernel's threads combine them: halves added pairwise, each kept in dtype."""
+    x = torch.nn.functional.pad(x.float(), (0, (1 << (x.shape[1] - 1).bit_length()) - x.shape[1])).to(dtype)
+    while x.shape[1] > 1:
+        x = (x[:, ::2].float() + x[:, 1::2].float()).to(dtype)
+    return x[:, 0].float()
+
+
+def var_backward(x, dy, dtype):
+    """var's backward over the last dim in float32, with the mean's sum taken as a tree, as the
+    reduction kernel combines its threads, and kept in dtype."""
+    n = x.shape[-1]
+    mean = tree_sum(x, dtype)[:, None] / n
+    return ((2.0 / (n - 1)) * dy.float()[:, None] * (x.float() - mean)).to(x.dtype)
+
+
+def var_backward_case(dtype):
+    """Rows far from 0, so that x - mean carries the mean's error."""
+    op = OPS["var_bwd"]
+    x, r, dy = op.make_inputs(Case(63, 4099, dtype), torch.Generator().manual_seed(0))
+    x = (x.float() + 100).to(dtype)
+    r = x.var(-1)
+    t = op.make_out(x, r, dy)
+    op.torch_fn(x, r, dy, out=t)
+    return x, dy, t, op.ref64(x, r, dy), op.sum_size(x, r, dy)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+def test_a_float32_mean_passes_the_var_backward(dtype):
+    x, dy, t, ref, size = var_backward_case(dtype)
+    assert compare(var_backward(x, dy, torch.float32), t, ref, "sum_scaled", size) is None
+
+
+def test_a_16_bit_mean_fails_the_var_backward():
+    x, dy, t, ref, size = var_backward_case(torch.bfloat16)
+    assert over_bound(var_backward(x, dy, torch.bfloat16), t, ref, "sum_scaled", size) >= 2
