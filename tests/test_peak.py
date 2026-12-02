@@ -1,4 +1,5 @@
-"""The ceilings for compute-bound and memory-bound ops. Needs a GPU."""
+"""The ceilings for compute-bound and memory-bound ops, and the reference microbenchmark.
+Needs a GPU."""
 
 import math
 
@@ -6,6 +7,7 @@ import pytest
 import torch
 
 from sol_eval.measure import ceiling_gbps, measure, peak_flops_per_sm_clock
+from sol_eval.reference import reference
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 
@@ -27,3 +29,20 @@ def test_copy_runs_below_the_memory_ceiling():
     us, clocks = measure(lambda x, *, out: out.copy_(x), (src,), torch.empty_like(src))
     share = 2 * src.nbytes / us / 1e3 / ceiling_gbps(clocks.mem_mhz)
     assert 0.5 < share < 1, (share, clocks.mem_mhz)
+
+
+def test_reference_runs_the_tensor_cores_at_the_measured_rate():
+    # FLOPs alone: the MMA warps must keep the tensor cores as busy as the ceiling's loop,
+    # or the reference would be easy to beat
+    rate, _ = peak_flops_per_sm_clock()
+    ref = reference(5e11, 0, 0)
+    sms = torch.cuda.get_device_properties(torch.cuda.current_device()).multi_processor_count
+    ref_rate = ref["flops"] / (ref["us"] * 1e-6) / (sms * ref["sm_mhz"] * 1e6)
+    assert ref_rate > 0.95 * rate, (ref_rate, rate)
+
+
+def test_reference_streams_bytes_below_the_memory_ceiling():
+    # bytes alone: as for the copy, a broken load/store loop lands below half the ceiling
+    ref = reference(0, 2**29, 2**29)
+    share = ref["bytes"] / ref["us"] / 1e3 / ceiling_gbps(ref["mem_mhz"])
+    assert 0.5 < share < 1, (share, ref["mem_mhz"])
