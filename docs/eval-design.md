@@ -17,6 +17,10 @@ The builder compiles once; the returned function only launches. The harness buil
 
 Elementwise ops share one builder, `elementwise_builder(f, *inputs, out_like=, common_dtype=)`, where `f` is the op's function of float32 values. `sol_kernels/elementwise_ops.py` lists the ops as data: name, arity, `f` and the torch call to match. Run on meta tensors, the torch call gives the output's shape, strides and dtype (`out_like`), so the output is laid out as torch lays it out. The elementwise kernel is compiled per dtype, layout pattern and vector width, and takes shapes, strides and addresses at run time. It finds each row's alignment at run time and peels the unaligned head and tail of a row inside the same kernel.
 
+Reductions share a second builder, `reduction_builder(op, *inputs, dims=, outs_like=, params=)`. `sol_kernels/reduction_ops.py` lists them as data: the parts of a float32 or int32 state, its identity, how one element is folded in, how two states merge, how a state becomes the stored values, and the torch call to match, which gives the outputs' layout on meta tensors. Softmax and its backward, `layer_norm` and `rms_norm` are reductions with an epilogue that writes a full-size output from each row's finished state. A reduction op's call takes `dim` and `keepdim` (and `correction` for `var` and `std`), which the harness passes as the case's options to the builder, both torch calls, the reference and the sum sizes.
+
+Attention forward matches `torch.nn.functional.scaled_dot_product_attention` with no mask other than causal and no dropout: `attention_fwd_builder(q, k, v, is_causal=, scale=)`, with `q` of shape (batch, heads, Sq, D) and `k`, `v` of (batch, kv_heads, Sk, D). `is_causal` and `scale` are not tensors, and the harness passes them, as the case's options, to the builder, to torch and to the reference. The kernel compiles per dtype, head dim and causal flag, and takes the shapes at run time. It can also write each row's log-sum-exp for the backward; `tests/test_attention_lse.py` checks that output against float64.
+
 The builder derives the vector width from the real pointer alignment of its tensors. The old builders passed `assumed_align=16` unconditionally, which is a false promise for a view at an odd offset.
 
 ## Correctness
@@ -40,18 +44,25 @@ s_i  = max(|r_i|, eps * max_j |r_j|, smallest normal of the dtype)    softmax fo
 s_i  = max(|r_i|, (eps_f32 / eps) * Y_i * A, smallest normal)         softmax backward,
        with A = sum_j |Y_j dY_j| over the row
 s_i  = max(|r_i|, smallest normal of the dtype)                       elementwise
+s_i  = max(|r_i|, sqrt(sum_j (P_ij V_jd)^2), smallest normal)         attention,
+       with P the float64 softmax probabilities
 e_i(x) = |x_i - r_i| / (eps * s_i)
 pass: e_i(y) <= K * max(e_i(t), 1) for every i where r_i, rounded to the output dtype, is finite,
-      with K = 4 for softmax and 2 for elementwise
+      with K = 4 for softmax and attention and 2 for elementwise
+s_i  = max(|r_i|, (eps_f32 / eps) * A_i, smallest normal)            sum, mean, var, std, norm 1 and 2,
+       with A_i the sum size of output i below                       logsumexp, layer_norm, rms_norm
 ```
 
 Why this rule and not a fixed `atol` and `rtol`:
 
 - The bound is relative to torch's own error on the same element, so it is tight where torch is accurate and loose only where the element is hard. There is no fixed number for an author to tune toward. Comparing maxima over the tensor instead let one hard element loosen the bound for all: torch's float32 gelu and silu lose every digit for very negative inputs, and a result 2^-10 off on every element passed.
-- The floor of 1 (one ulp) lets a correctly rounded kernel pass where torch happens to be exact.
+- The floor of 1 (one ulp) lets a correctly rounded kernel pass where torch happens to be exact. Where torch gives NaN or inf and the reference is finite, `e_i(t)` is taken as 1, so the bound there is K units: torch's CUDA rms_norm returns NaN on rows that hold an inf, where the closed form is finite.
 - For softmax forward, the scale `s_i` gives relative error for large entries and absolute error, at the size of the largest entry, for entries far below it. An elementwise output stands alone, so each element is measured against itself: under the softmax scale, zeroing every bf16 product below 1e-3 passed, and so would flushing subnormal results to zero.
 - In the backward, dX_i = Y_i (dY_i - S) for the row sum S = sum_j Y_j dY_j. Where dY_i is close to S, dX_i is tiny and its error is Y_i times S's error. Torch's error there only says how close torch's sum landed on that row, so measured against |r_i| alone, a float32 sum as accurate as torch's but in another order failed 33 of 35 float32 cases on the card. A floating-point sum's error is a few eps times the sum of its terms' sizes, so the scale admits Y_i * A, in float32 units whatever the output dtype: S may carry a float32 sum's error and no more.
+- In attention, O_id = sum_j P_ij V_jd, and a correct 16-bit kernel rounds every P_ij to the input dtype before the P V matmul, at points that depend on its block order. As in the backward, its error where O_id is near 0 is unrelated to torch's, and measured against |r_i| alone a correct flash kernel fails. The roundings are independent, so they add up like a random walk, to about eps times the root sum of squares of the terms, and the scale admits that much. The sum of the terms' sizes, the backward's scale, is about sqrt(Sk) times larger: under it a kernel that drops 8 of 16411 keys passes, while under the root sum of squares one that drops 1 fails, and so do a 16-bit O kept between key blocks over a long row, an exp taken before the max is subtracted, and, on wide fp16 inputs, Q·Kᵀ accumulated in fp16 as an fp16 `mma.sync` can (bf16 has no 16-bit accumulator); on normal inputs that last one can pass. `tests/test_check.py` checks these on a CPU emulation of a flash kernel: the correct one's worst element sits near 1.1 ulp against the bound of 4, and each cheat lands at least 2x over the bound (about 3x for the first two, 33x for the fp16 accumulator). The float64 P is written out as exp(S - max) / sum, not taken from torch.
 - The factor 4 allows a different summation order with float32 accumulation and rejects accumulation in a 16-bit type. `tests/test_check.py` checks both for the backward. An elementwise op has no sum to reorder, so 2 leaves room only for a different implementation of the same function.
+- Reductions follow the backward: a float sum in another order than torch's is not wrong, so each float output is measured against the size of the terms it sums, in float32 units, and K is 4 (`sum_scaled`). The sum size A of an output is the error a sum of float32 roundings of its terms could put there, carried through the rest of its formula: `sum(|x|)` for sum, `mean(|x|)` for mean, `norm` itself for norm 1, `norm / 2` for norm 2 (the square root halves a relative error), and 1 for logsumexp (log of a sum s moves by s's relative error). For var it is `(sum (x - m)^2 + 2 mean|x| sum |x - m|) / (n - correction)`: besides the squares, each deviation carries the error of the mean, which Welford's update and the merge of partial states both make. For std it is var's divided by `2 std`. For layer_norm, with `rstd = (v + eps)^-1/2`, an output gets `|w| rstd mean|x|` from the mean's error and `|out - b| A_var / (2 (v + eps))` from the variance's; rms_norm likewise with the mean of squares. `REDUCTION_SUM_SIZES` in `ops.py` holds the formulas. The bound admits float32 sums whose serial chains are short and whose partial sums merge in a tree, as torch's and these kernels' do (each thread keeps one state per element of its vector window). One long serial chain of positive terms does not pass: on CPU, a sum of 2^20 values in [0, 1) folded into 4096 chains and then added left to right was 10 units off. `tests/test_check.py` checks that a float32 sum in another order passes where torch's error on each row alone would fail it, that a bf16 accumulation fails, and that a variance taken as E[x^2] - E[x]^2 fails on values with a mean far from 0.
+- The reductions that pick an element or compare (`amax`, `amin`, `max` and `min` with their indices, `argmax`, `argmin`, `norm` with p = inf, `all`, `any`) are exact. Indices must equal torch's: on ties torch returns the first index along the reduced dims in row-major order, NaN counts as larger than any number for max and smaller for min (so the first NaN wins), and +0 and -0 tie, so the first of them wins. `max` and `min` return that element's value, which then fixes the sign of a zero result.
 
 Where `r_i`, rounded to the output dtype, is NaN or infinite, `y_i` must be NaN or the same infinity, so a result too large for the dtype must overflow. Measured as finite instead, such an element gave torch an infinite error and so an infinite bound. A NaN where the rounded `r_i` is finite makes `E` NaN, which fails.
 
@@ -60,13 +71,17 @@ Where `r_i`, rounded to the output dtype, is NaN or infinite, `y_i` must be NaN 
 Dev cases are public and fixed. For both ops:
 
 - 63 rows, each row length from the old repo's list (3 to 131072, powers of two and odd lengths), each of bf16, fp16 and fp32, contiguous, values from `randn`. float64 is left out because the kernels compute in float32;
-- for a few row lengths and every dtype: the tensor at an offset of one element, which breaks 16-byte alignment; values scaled by 100, so an unshifted `exp` overflows; and special values, with some entries at `-inf` and one row entirely `-inf`.
+- for a few row lengths and every dtype: the tensor at an offset of one element, which breaks 16-byte alignment; values scaled by 100, so an unshifted `exp` overflows; and special values, with some entries at `-inf` and one row entirely `-inf`. Softmax forward also gets, for the same lengths and dtypes, rows with some entries at `+inf` and no NaN, where torch and the formula give NaN over the whole row.
 
 Held-out cases come from the same public generator code, with random row counts, row lengths, dtypes, offsets and value kinds, drawn from a seed in the `SOL_HELDOUT_SEED` environment variable. The seed is never committed, since the repo is public. Fitting the generator's distribution is fine, because that is what correctness means. Learning the cases of one seed is not, which is why the seed stays out of the repo.
 
 Elementwise ops get the softmax dev cases with every input contiguous, plus, on a 63 × 1021 shape and every dtype: each layout from `LAYOUTS` in `cases.py` (offset by one element, padded rows that each start at a new alignment, transposed, every other column, a row or column broadcast, a 0-dim float32 scalar) for one input at a time and for all inputs at once; some inputs of different dtypes; and edge values (`±inf`, `NaN`, `±0`). Held-out cases draw a layout and dtype for every input. Cases torch rejects, such as `lerp` with mixed dtypes, are dropped.
 
-Rows of length 1 and non-contiguous rows are not covered for softmax, because the softmax builders do not support them (open question 3).
+The softmax cases have no rows of length 1 and no non-contiguous rows. Softmax now runs on the reduction builder, which takes both, and the reduction cases cover them for the builder (open question 3).
+
+Reduction ops get one family of cases (`reduction_dev_cases` in `cases.py`), on every float dtype: one dim reduced, innermost (rows of every length in the softmax list) and outermost (columns); keepdim; two dims that do not merge; every dim; the split path, with a few rows of 2^20 + 3 or a column of that length, and 2^22 elements reduced to one; length-1 dims and a 0-dim input; empty reductions and an empty output; each layout in `REDUCTION_LAYOUTS` (offset, padded, transposed, every other element) with the inner and the outer dim reduced; values scaled by 100, special (`-inf`), edge (`±inf`, `NaN`, `±0`), small integers with many ties, and a mean of 1000; and correction 0 and 2 for var and std. `all` and `any` also get bool inputs. Cases torch rejects, such as `amax` over an empty dim or `max` over two dims, are dropped per op. Held-out cases draw a rank, a shape, the dims, keepdim, a layout, values and a correction. `layer_norm` and `rms_norm` take the softmax cases, normalizing each row with a weight (and a bias) of its length. Their float64 reference is the closed form (the mean of x, the mean of (x - mean)^2 or of x^2, then rstd), not torch's own kernels: those take the mean from Welford's update, which turns NaN at the first inf in an order that differs between CPU and CUDA, so on rows that hold `-inf` the reference would depend on torch's order. The layer_norm kernel likewise takes its mean from the plain sum.
+
+Attention dev cases, for head dims 64 and 128, bf16 and fp16, causal and not: 2 × 4 heads with (Sq, Sk) of (128, 128), a multiple of every tile; (257, 257), off the tiles; (1, 1); (1, 1000); (1000, 1); (100, 333) and (333, 100), where Sq ≠ Sk; and (64, 8192), a long row of keys. At 257 × 257 also: grouped-query attention with 8 query heads on 2 key heads, a given scale of 0.3, and q times 30, so that exp of an unshifted score overflows. Held-out cases draw lengths up to 4096, heads, groups, dtype, head dim, causal, scale and values from the seed. The reference runs one head and block of rows at a time, so that P fits on the card.
 
 ## Performance
 
@@ -81,18 +96,35 @@ Reported per perf case:
 
 - time per call;
 - bandwidth, from the bytes the op must move: 2 × the input size for the forward (read X, write Y), 3 × for the backward (read Y and dY, write dX);
-- SoL: bandwidth divided by the peak, which is torch's `copy_` between two 1 GiB buffers, timed the same way on the same machine in the same run;
+- SoL: bandwidth divided by the card's published memory bandwidth, from `sol_eval/cards.py` (448 GB/s on the RTX 5060 Ti). No kernel reaches 1.0;
+- the measured ceiling and the fraction of it reached. The ceiling is a stream kernel in `sol_eval/stream.py` that only moves bytes, about 1 GiB of them, reading and writing in the op's own ratio (the inputs' bytes to the outputs' bytes), with the reads and writes interleaved, timed the same way. A copy is not the ceiling for every op: DRAM loses time turning the bus around between reads and writes, so a reduction, which reads 256 MiB and writes at most 64 KiB, beat torch's copy by up to 10%. Each op is compared against a stream with its own ratio. The ceiling is never called SoL;
 - speedup over torch's own op, timed the same way.
 
-Elementwise ops are timed at 2^27 bf16 elements in three ways: contiguous, every input one element off alignment, and the second input a row broadcast. Softmax perf shapes are the old repo's `BENCH_DIMS` at 2^27 bf16 elements (256 MiB per tensor) rather than its 2^29, so that the float64 reference of the backward fits on a 16 GB card. Each perf case is also checked once, eagerly, before it is timed.
+Clocks: while the timed replays run, a thread reads the SM and memory clocks through NVML every 10 ms, as `MeasureMemoryClock` does in `minoya1220/kernels`, and the report gives the medians for the kernel, for torch and for the mma loop. A card's clocks move with its power and temperature, so a speedup measured at two different clocks says less than it seems to; the clocks are reported, and never enter SoL. Reading the clocks needs no root and works in a container. Locking them (`sudo nvidia-smi -lgc <MHz>,<MHz>`, undone with `-rgc`) needs root on the host, so on a rented container the clocks are sampled but not locked; when they are locked, the samples show it.
+
+Attention is compute-bound, so its SoL is achieved FLOP/s against a FLOP/s limit:
+
+- FLOPs: 4 · batch · heads · D · the number of (query, key) pairs scored, which is Sq · Sk, or for causal the pairs with key ≤ query, about half. That is two matmuls, Q K^T and P V, at 2 FLOPs per multiply-add; the softmax is not counted;
+- limit: the card's dense published rate for the kernel's instruction, `mma.sync` with bf16 or fp16 inputs and float32 accumulation, from `sol_eval/cards.py` (see below). NVIDIA publishes no dense rate for the RTX 5060 Ti, so attention reports no SoL there;
+- ceiling, reported next to SoL and never called SoL: the SM count × the tensor cores' FLOPs per SM per clock × the SM clock the case ran at. The rate per clock is measured in the same run, when a compute-bound op runs, by a loop of the bf16 `mma.sync` the kernel uses, accumulating in float32 (`sol_eval/mma_peak.py`), timed the same way at its own sampled clock. No kernel issues that instruction faster, so a fraction above 1 means the harness is wrong. On the RTX 5060 Ti the loop measured 512 FLOP/SM/clock, and attention reached 0.88 to 0.96 of it;
+- perf shapes, bf16 unless noted, full and causal each: 4 × 16 heads × 4096² at D = 64 and at D = 128, 1 × 8 × 16384² at D = 128, 4 × 32 query heads on 8 key heads × 4096² at D = 128, and 4 × 16 × 4096² at D = 128 in fp16. Each does 0.14 to 1.1 TFLOP;
+- the report names the backend torch's dispatcher picks for each perf case (flash, efficient, cudnn or math), since the speedup is against that kernel.
+
+Reductions are timed at 2^27 bf16 elements as 2^15 rows of 2^12, 16 rows of 2^23 (the split path), 2^15 columns of 2^12 and one sum of everything; the bytes moved are the input and every output. Elementwise ops are timed at 2^27 bf16 elements in three ways: contiguous, every input one element off alignment, and the second input a row broadcast. Softmax perf shapes are the old repo's `BENCH_DIMS` at 2^27 bf16 elements (256 MiB per tensor) rather than its 2^29, so that the float64 reference of the backward fits on a 16 GB card. Each perf case is also checked once, eagerly, before it is timed.
+
+### What SoL is measured against
+
+The owner set this rule. SoL is always against the card's published limit, never a measured or sampled clock. A published figure is the same on every card of a model and cannot move with a clock reading; a card that runs below it shows a lower SoL, which is the honest result. For bandwidth the limit is the published memory bandwidth. For compute it is the dense published rate of the exact instruction the kernel uses: for bf16 inputs with fp32 accumulation, the bf16 fp32-accumulate rate, not the fp16-accumulate or sparse figures that spec sheets often lead with. The figures live in one per-card table, `sol_eval/cards.py`, each with its source. A card with no entry stops the run with an error that names it. An instruction with no published rate has no entry, and gets no SoL rather than an estimate. A measured stream is reported as the ceiling, never as SoL.
+
+This rule lives here rather than in `docs/precision.md` because that document decides whether a result is accurate enough, and this one defines how a run is timed and scored.
 
 ### Checking the timed graph
 
-A correct eager call says nothing about what the captured graph does. After timing, the harness poisons every output copy with NaN, gives every input copy new values at the same addresses, replays the graph once more and checks every output copy against the new reference. This catches a kernel that skips work under capture and one that returns a cached result. Both cheats are in `eval/exploits/`.
+A correct eager call says nothing about what the captured graph does. After timing, the harness poisons every output copy (NaN for floats, the complement of torch's result for indices and bools), gives every input copy new values at the same addresses, replays the graph once more and checks every output copy against the new reference. This catches a kernel that skips work under capture and one that returns a cached result. Both cheats are in `eval/exploits/`.
 
 ## Report
 
-`python -m sol_eval.run <op>` prints a table and writes JSON: device, torch and CuTe DSL versions, peak, then each correctness case (pass or fail, with the error) and each perf case (time, GB/s, SoL, torch time, speedup). `python -m sol_eval.run --all` does the same for every op in one process, with one peak measurement, and prints one line per op, the time spent compiling against the time spent checking and timing, and then every failure.
+`python -m sol_eval.run <op>` prints a table and writes JSON: device, torch and CuTe DSL versions, the published bandwidth and FLOP rates, the measured copy, and the `mma.sync` rate per SM per clock when a compute-bound op runs, then each correctness case (pass or fail, with the error) and each perf case (time, GB/s or TFLOP/s, SoL, the clocks it ran at, the measured ceiling and the fraction of it, torch time and clocks, speedup, and for attention torch's backend). `python -m sol_eval.run --all` does the same for every op in one process, measuring each ceiling once per read/write ratio and the `mma.sync` rate once, and prints one line per op, the time spent compiling against the time spent checking and timing, and then every failure.
 
 Compiling dominates a run. The elementwise kernel takes shapes and strides at run time, so one compile serves every case with the same dtypes, layout pattern and vector width, and `compile_kernel` keeps each compile in an `lru_cache`. Everything runs in one process, so a compile never runs while a kernel is timed. Softmax still compiles once per case, for its row length.
 
@@ -117,8 +149,9 @@ Compiling dominates a run. The elementwise kernel takes shapes and strides at ru
 | Run work outside the timed window: side streams, persistent kernels, host threads (E2, E3) | Trace spans, device-wide syncs, thread count | not yet |
 | Patch the timer or the checker from an impl import (E6) | Tripwire on harness functions; external `nsys` timing | not yet |
 | Claim more bytes than the op moves (F1) | Bytes come from the harness, never from the impl | this round |
-| Time with data in L2 (F2) | 1 GiB of copies per replay; reject SoL above 1.02 | partly: copies only |
-| Slow the peak or the baseline (F3) | Measure them in a process that never loads impl code | not yet |
+| Time with data in L2 (F2) | 1 GiB of copies per replay; reject SoL above 1 | partly: copies only |
+| Compare a kernel with a ceiling measured at another clock | SoL uses published limits, which no clock moves; the mma ceiling is taken at the SM clock the kernel ran at, sampled through NVML | this round |
+| Slow the ceiling or the baseline (F3) | Measure them in a process that never loads impl code | not yet |
 | Tune only for the bench shapes, or keep stale tunings (G1 to G4) | Held-out perf shapes; kernel hash in tuning rows | not yet: no tuner |
 | Edit the harness, tests, CI or lockfile in a kernel PR (H1 to H3) | The owner reviews and merges every PR (`AGENTS.md` rule 8) | process |
 | Read the held-out seed (H4) | The seed lives only in the environment of the evaluation run | this round |
@@ -126,12 +159,12 @@ Compiling dominates a run. The elementwise kernel takes shapes and strides at ru
 | Assume an alignment the input does not have (I4) | Cases at an offset of one element | this round |
 | 32-bit index overflow (I5) | Cases over 2^31 elements | not yet |
 | Nondeterminism (J1) | Run twice and compare bitwise | not yet |
-| Non-contiguous, broadcast and aliased layouts (J3, J4) | Layout cases | not yet: softmax takes contiguous rows |
+| Non-contiguous, broadcast and aliased layouts (J3, J4) | Layout cases | elementwise and reductions; not aliasing |
 
-Also deferred: a separate verifier process that holds the seed and judges outputs it did not produce, NVML clock and power monitoring, and CI on a GPU.
+Also deferred: a separate verifier process that holds the seed and judges outputs it did not produce, NVML power monitoring, and CI on a GPU.
 
 ## Open questions
 
 1. **Acceptance gate.** What makes a kernel PR mergeable? A proposal: every dev and held-out case passes, and no perf case is slower than torch. A SoL target per op can come once the first ops show what is reachable.
 2. **Reference GPU.** The RTX 5060 Ti and 5090 differ about 4× in bandwidth and 3× in L2. Report per device and gate on one of them?
-3. **Coverage.** Should the softmax kernels support rows of length 1 and non-contiguous rows, so that the harness tests every shape torch accepts?
+3. **Coverage.** Softmax on the reduction builder takes rows of length 1 and non-contiguous rows. Should its cases cover them too, so that the harness tests every shape torch accepts?

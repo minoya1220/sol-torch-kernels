@@ -1,11 +1,13 @@
 """Correctness cases. Both softmax ops take a 2-D row-major tensor, so a case is a
 shape, a dtype, an offset into the allocation, a kind of values and a seed for them.
 An elementwise op's inputs broadcast to the case's shape, and each can have its own layout
-and dtype."""
+and dtype. An attention case gives the shapes of q, k and v, a dtype, the causal flag and the
+scale, a kind of values and a seed."""
 
 import os
 import random
 from dataclasses import dataclass, replace
+from math import prod
 
 import torch
 
@@ -36,7 +38,7 @@ class Case:
     cols: int
     dtype: torch.dtype
     offset: int = 0         # elements between the start of the allocation and the tensor
-    values: str = "normal"  # "normal", "wide", "special" or "edge"
+    values: str = "normal"  # "normal", "wide", "special", "posinf" or "edge"
     seed: int = 0
     layouts: tuple = ()  # one per elementwise input; none means every input is contiguous
     dtypes: tuple = ()   # one per elementwise input; none means every input has `dtype`
@@ -58,6 +60,11 @@ def dev_cases() -> list[Case]:
             cases.append(Case(63, n, d, values="wide"))
             cases.append(Case(63, n, d, values="special"))
     return cases
+
+
+def softmax_dev_cases() -> list[Case]:
+    """The dev cases, plus rows that hold +inf, which only softmax forward takes."""
+    return dev_cases() + [Case(63, n, d, values="posinf") for n in EXTRA_ROW_LENGTHS for d in DTYPES]
 
 
 def heldout_cases(count: int = 100) -> list[Case]:
@@ -142,8 +149,199 @@ def make_tensor(case: Case, gen: torch.Generator) -> torch.Tensor:
     elif case.values == "special":
         x[torch.rand(x.shape, generator=gen, device=gen.device) < 0.01] = float("-inf")
         x[0] = float("-inf")
+    elif case.values == "posinf":  # +inf in some rows and no NaN: softmax is NaN over each such row
+        x[torch.rand(x.shape, generator=gen, device=gen.device) < 0.01] = float("inf")
+        x[0, 0] = float("inf")
     elif case.values == "edge":  # for elementwise ops: values each op must pass through as torch does
         u = torch.rand(x.shape, generator=gen, device=gen.device)
         for i, v in enumerate((float("inf"), float("-inf"), float("nan"), 0.0, -0.0)):
             x[(u >= 0.01 * i) & (u < 0.01 * (i + 1))] = v
     return x
+
+
+# How a reduction's input is laid out; each but "contiguous" takes a different path in the kernel
+REDUCTION_LAYOUTS = (
+    "contiguous",
+    "offset",      # one element into its allocation, so not 16-byte aligned
+    "padded",      # the last dim 3 elements apart more than its length
+    "transposed",  # the last two dims swapped, so stride 1 along the second to last
+    "strided",     # every other element along the last dim
+)
+
+
+@dataclass(frozen=True)
+class ReductionCase:
+    """The input's shape, dtype, layout and values, the dims reduced (an int, a tuple, or None
+    for every dim), keepdim, and the correction that var and std take."""
+    shape: tuple
+    dim: int | tuple | None
+    dtype: torch.dtype
+    keepdim: bool = False
+    layout: str = "contiguous"
+    values: str = "normal"  # make_tensor's, or "ties" (small integers) or "shifted" (1000 + randn)
+    seed: int = 0
+    correction: int = 1
+
+    def __str__(self):
+        name = "x".join(map(str, self.shape)) or "scalar"
+        name += f"-dim{self.dim}".replace(" ", "") + ("-keepdim" if self.keepdim else "")
+        name += f"-{str(self.dtype).removeprefix('torch.')}-{self.layout}-{self.values}"
+        return name + (f"-correction{self.correction}" if self.correction != 1 else "")
+
+
+def reduction_dev_cases(bool_input: bool = False) -> list[ReductionCase]:
+    """Reduced dims inner and outer, short to very long, ones that need the split path, length-1
+    and empty dims, the layouts and the value kinds."""
+    cases = []
+    for d in DTYPES:
+        cases += [ReductionCase((63, n), -1, d) for n in DEV_ROW_LENGTHS]
+        cases += [ReductionCase((n, 63), 0, d) for n in (3, 17, 1021, 4099, 65536)]
+        cases += [
+            ReductionCase((63, 1021), -1, d, keepdim=True),
+            ReductionCase((1021, 1021), 0, d),  # each reduced element of a column at a new alignment
+            ReductionCase((7, 1021, 9), 1, d),
+            ReductionCase((7, 1021, 9), (0, 2), d),  # two reduced dims that do not merge
+            ReductionCase((5, 6, 7, 8), (1, 3), d, keepdim=True),
+            ReductionCase((63, 1021), None, d),
+            ReductionCase((2, 2**20 + 3), -1, d),  # a few long rows: split across blocks
+            ReductionCase((2**20 + 3, 5), 0, d),
+            ReductionCase((2**22,), None, d),
+            ReductionCase((63, 1), -1, d),  # length-1 dims
+            ReductionCase((1, 1021), 0, d),
+            ReductionCase((5, 1, 7), 1, d),
+            ReductionCase((), None, d),
+            ReductionCase((63, 0), -1, d),  # empty reductions, which some ops allow
+            ReductionCase((0, 63), 0, d),
+            ReductionCase((0, 63), -1, d),  # no outputs
+        ]
+        for dim in (-1, 0):
+            cases += [ReductionCase((63, 1021), dim, d, layout=layout) for layout in REDUCTION_LAYOUTS[1:]]
+            cases += [ReductionCase((63, 1021), dim, d, values=v) for v in ("wide", "special", "edge", "ties", "shifted")]
+        cases += [ReductionCase((63, 1021), -1, d, correction=c) for c in (0, 2)]
+    if bool_input:
+        cases += [ReductionCase((63, n), -1, torch.bool, values="edge") for n in (3, 17, 1021, 65536)]
+        cases += [ReductionCase((1021, 63), 0, torch.bool, values="edge"), ReductionCase((63, 1021), None, torch.bool)]
+    return cases
+
+
+def reduction_heldout_cases(bool_input: bool = False, count: int = 100) -> list[ReductionCase]:
+    """Cases from the same family as the dev cases, drawn from SOL_HELDOUT_SEED."""
+    seed = os.environ.get("SOL_HELDOUT_SEED")
+    if not seed:
+        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
+    rng = random.Random(seed + "-reduction")
+    dtypes = DTYPES + ((torch.bool,) if bool_input else ())
+    cases = []
+    for _ in range(count):
+        ndim = rng.randint(1, 4)
+        shape = [max(1, round(2 ** rng.uniform(0, 22 / ndim))) if rng.random() < 0.9 else 1 for _ in range(ndim)]
+        kind = rng.choice(("one", "one", "some", "all"))
+        if kind == "one":
+            dim = rng.randrange(-ndim, ndim)
+        elif kind == "some":
+            dim = tuple(sorted(rng.sample(range(ndim), rng.randint(1, ndim))))
+        else:
+            dim = None
+        layouts = REDUCTION_LAYOUTS if ndim > 1 else ("contiguous", "offset", "padded", "strided")
+        values = rng.choice(("normal", "normal", "wide", "special", "edge", "ties", "shifted"))
+        cases.append(ReductionCase(tuple(shape), dim, rng.choice(dtypes), rng.random() < 0.3, rng.choice(layouts),
+                                   values, seed=rng.getrandbits(63), correction=rng.choice((0, 1, 1))))
+    return cases
+
+
+def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Tensor:
+    """The case's input, in its layout. Callers seed gen with case.seed."""
+    shape = list(case.shape)
+    dtype = torch.float32 if case.dtype == torch.bool else case.dtype
+    values = "normal" if case.values in ("ties", "shifted") else case.values
+    alloc = list(shape)  # the shape that is allocated, before the view
+    if case.layout == "padded":
+        alloc[-1] += 3
+    elif case.layout == "strided":
+        alloc[-1] *= 2
+    elif case.layout == "transposed":
+        alloc[-2:] = alloc[:-3:-1]
+    flat = Case(prod(alloc[:-1]), alloc[-1] if alloc else 1, dtype, offset=int(case.layout == "offset"), values=values)
+    x = make_tensor(flat, gen).view(alloc)
+    if case.layout == "padded":
+        x = x[..., :shape[-1]]
+    elif case.layout == "strided":
+        x = x[..., ::2]
+    elif case.layout == "transposed":
+        x = x.transpose(-1, -2)
+    if case.values == "ties":  # many equal values, so that argmax and max must break ties as torch does
+        x.copy_((x * 2).round())
+    elif case.values == "shifted":  # a mean far from 0: a variance taken as E[x^2] - E[x]^2 loses its digits
+        x.add_(1000)
+    return x != 0 if case.dtype == torch.bool else x
+
+
+@dataclass(frozen=True)
+class AttentionCase:
+    """q is (batch, heads, sq, head_dim); k and v are (batch, kv_heads, sk, head_dim)."""
+    batch: int
+    heads: int
+    kv_heads: int
+    sq: int
+    sk: int
+    head_dim: int
+    dtype: torch.dtype
+    causal: bool = False
+    scale: float | None = None  # None is torch's default, 1 / sqrt(head_dim)
+    values: str = "normal"      # "normal", or "wide": q times 30, so that exp of an unshifted score overflows
+    seed: int = 0
+
+    def __str__(self):
+        heads = f"{self.heads}/{self.kv_heads}" if self.kv_heads != self.heads else f"{self.heads}"
+        return (f"{self.batch}x{heads}x{self.sq}x{self.sk}x{self.head_dim}-{str(self.dtype).removeprefix('torch.')}"
+                f"-{'causal' if self.causal else 'full'}-scale{self.scale or 'default'}-{self.values}")
+
+
+# the kernels take 16-bit inputs and accumulate in float32
+ATTENTION_DTYPES = (torch.bfloat16, torch.float16)
+# (sq, sk): a multiple of every tile, lengths off the tiles, sq != sk both ways, length 1,
+# and a long row, where rounding error grows with the number of keys
+ATTENTION_LENGTHS = ((128, 128), (257, 257), (1, 1), (1, 1000), (1000, 1), (100, 333), (333, 100), (64, 8192))
+
+
+def attention_dev_cases() -> list[AttentionCase]:
+    cases = []
+    for d in (64, 128):
+        for dtype in ATTENTION_DTYPES:
+            for causal in (False, True):
+                for sq, sk in ATTENTION_LENGTHS:
+                    cases.append(AttentionCase(2, 4, 4, sq, sk, d, dtype, causal))
+                cases.append(AttentionCase(2, 8, 2, 257, 257, d, dtype, causal))  # grouped-query
+                cases.append(AttentionCase(2, 4, 4, 257, 257, d, dtype, causal, scale=0.3))
+                cases.append(AttentionCase(2, 4, 4, 257, 257, d, dtype, causal, values="wide"))
+    return cases
+
+
+def attention_heldout_cases(count: int = 100) -> list[AttentionCase]:
+    """attention_dev_cases' kinds of case, with random lengths, from the held-out seed."""
+    seed = os.environ.get("SOL_HELDOUT_SEED")
+    if not seed:
+        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
+    rng = random.Random(seed + "-attention")
+    cases = []
+    for _ in range(count):
+        kv_heads = rng.choice((1, 2, 4))
+        heads = kv_heads * rng.choice((1, 1, 2, 4))
+        sq, sk = (max(1, round(2 ** rng.uniform(0, 12))) for _ in range(2))
+        scale = rng.choice((None, None, rng.uniform(0.02, 1.0)))
+        cases.append(AttentionCase(rng.randint(1, 3), heads, kv_heads, sq, sk, rng.choice((64, 128)),
+                                   rng.choice(ATTENTION_DTYPES), rng.choice((False, True)), scale,
+                                   rng.choice(("normal", "normal", "wide")), seed=rng.getrandbits(63)))
+    return cases
+
+
+def make_attention_inputs(case: AttentionCase, gen: torch.Generator) -> tuple[torch.Tensor, ...]:
+    """q, k and v for the case, on the generator's device. Callers seed gen with case.seed."""
+    def randn(heads, seq):
+        shape = (case.batch, heads, seq, case.head_dim)
+        return torch.randn(shape, generator=gen, device=gen.device).to(case.dtype)
+
+    q, k, v = randn(case.heads, case.sq), randn(case.kv_heads, case.sk), randn(case.kv_heads, case.sk)
+    if case.values == "wide":
+        q.mul_(30)
+    return q, k, v
