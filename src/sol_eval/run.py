@@ -40,9 +40,11 @@ def run_correctness(op, build, cases) -> list[dict]:
     return results
 
 
-def run_performance(op, build, case, published_gbps, ceiling) -> dict:
-    """Time one case. SoL is the bandwidth over the card's published bandwidth; `ceiling`
-    gives the measured GB/s of a stream with the op's bytes read and written."""
+def run_performance(op, build, case, card, ceiling) -> dict:
+    """Time one case. SoL is against the card's published limit: a memory-bound op's bandwidth
+    over its DRAM bandwidth, and a compute-bound op's TFLOP/s over the dense rate of the
+    instruction it uses, left out where the card has none. `ceiling` gives the measured GB/s
+    of a stream with a memory-bound op's bytes read and written."""
     inputs, options = make_inputs(op, case), op.options(case)
     fn = build(*inputs, **options)
     failure = check(op, fn, inputs, options)
@@ -56,20 +58,29 @@ def run_performance(op, build, case, published_gbps, ceiling) -> dict:
     # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
     # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
     torch_us = measure(lambda *xs, out: op.torch_call(*xs, **options), inputs, op.make_out(*inputs, **options))
-    nbytes = op.nbytes(*inputs, **options)
-    out = op.make_out(*inputs, **options)
-    written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
-    gbps, ceiling_gbps = nbytes / us / 1e3, ceiling(nbytes - written, written)
-    return {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
-            "sol": gbps / published_gbps, "ceiling_gbps": ceiling_gbps, "of_ceiling": gbps / ceiling_gbps,
-            "torch_us": torch_us, "speedup": torch_us / us}
+    result = {"case": str(case), "passed": True, "failure": None, "us": us, "torch_us": torch_us,
+              "speedup": torch_us / us}
+    if op.flops:
+        result["tflops"] = op.flops(*inputs, **options) / us / 1e6
+        if op.instruction(*inputs) in card.tflops:
+            result["sol"] = result["tflops"] / card.tflops[op.instruction(*inputs)]
+    else:
+        nbytes = op.nbytes(*inputs, **options)
+        out = op.make_out(*inputs, **options)
+        written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
+        gbps, ceiling_gbps = nbytes / us / 1e3, ceiling(nbytes - written, written)
+        result |= {"gbps": gbps, "sol": gbps / card.dram_gbps, "ceiling_gbps": ceiling_gbps,
+                   "of_ceiling": gbps / ceiling_gbps}
+    if op.torch_backend:
+        result["torch_backend"] = op.torch_backend(*inputs, **options)
+    return result
 
 
 def correctness_cases(op, heldout):
     return op.heldout_cases() if heldout else op.dev_cases()
 
 
-def run_op(op, heldout, published_gbps) -> dict:
+def run_op(op, heldout, card) -> dict:
     compile_s = 0.0
 
     def build(*inputs, **options):  # a kernel compiles when it is built, so the time spent here is compile time
@@ -81,10 +92,10 @@ def run_op(op, heldout, published_gbps) -> dict:
 
     start = time.perf_counter()
     correctness = run_correctness(op, build, correctness_cases(op, heldout))
-    performance = [run_performance(op, build, case, published_gbps, stream_bandwidth) for case in op.perf_cases]
+    performance = [run_performance(op, build, case, card, stream_bandwidth) for case in op.perf_cases]
     run_s = time.perf_counter() - start - compile_s
-    return {"op": op.name, "correctness": correctness, "performance": performance,
-            "compile_s": compile_s, "run_s": run_s}
+    return {"op": op.name, "compute_bound": op.flops is not None, "correctness": correctness,
+            "performance": performance, "compile_s": compile_s, "run_s": run_s}
 
 
 def print_op(report):
@@ -94,9 +105,17 @@ def print_op(report):
     for r in correctness:
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
-    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ceiling':>8} {'of ceil':>8} {'torch us':>9} {'speedup':>8}")
+    if report["compute_bound"]:
+        print(f"{'case':<48} {'us':>9} {'TFLOP/s':>7} {'SoL':>6} {'torch us':>9} {'speedup':>8}")
+    else:
+        print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ceiling':>8} {'of ceil':>8} {'torch us':>9} {'speedup':>8}")
     for r in report["performance"]:
-        if r["passed"]:
+        if r["passed"] and report["compute_bound"]:
+            sol = f"{r['sol']:>6.2f}" if "sol" in r else f"{'-':>6}"  # no published rate for this card
+            backend = f"  torch: {r['torch_backend']}" if "torch_backend" in r else ""
+            print(f"{r['case']:<48} {r['us']:>9.1f} {r['tflops']:>7.1f} {sol} {r['torch_us']:>9.1f} "
+                  f"{r['speedup']:>8.2f}{backend}")
+        elif r["passed"]:
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['ceiling_gbps']:>8.0f} "
                   f"{r['of_ceiling']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}")
         else:
@@ -109,8 +128,9 @@ def print_summary(reports):
     for report in reports:
         correctness, perf = report["correctness"], report["performance"]
         timed = [r for r in perf if r["passed"]]
-        sol, of_ceiling, speedup = (f"{min(r[k] for r in timed):.2f}-{max(r[k] for r in timed):.2f}" if timed else "-"
-                                    for k in ("sol", "of_ceiling", "speedup"))
+        # a compute-bound op has no stream ceiling, and no SoL on a card that publishes no rate for it
+        values = {k: [r[k] for r in timed if k in r] for k in ("sol", "of_ceiling", "speedup")}
+        sol, of_ceiling, speedup = (f"{min(v):.2f}-{max(v):.2f}" if v else "-" for v in values.values())
         passed = sum(r["passed"] for r in correctness)
         print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>11}  {of_ceiling:>11}  {speedup:>11}")
     compile_s, run_s = sum(r["compile_s"] for r in reports), sum(r["run_s"] for r in reports)
@@ -132,11 +152,11 @@ def main() -> int:
         parser.error("give one op or --all")
     names = list(OPS) if args.all else [args.op]
 
-    published = this_card().dram_gbps
-    reports = [run_op(OPS[name], args.heldout, published) for name in names]
+    card = this_card()
+    reports = [run_op(OPS[name], args.heldout, card) for name in names]
 
-    print(f"{torch.cuda.get_device_name()}, published bandwidth {published:.0f} GB/s (SoL is against this); "
-          f"copy ceiling {stream_bandwidth(1, 1):.0f} GB/s")
+    print(f"{torch.cuda.get_device_name()}, published bandwidth {card.dram_gbps:.0f} GB/s and dense TFLOP/s "
+          f"{card.tflops or 'none'} (SoL is against these); copy ceiling {stream_bandwidth(1, 1):.0f} GB/s")
     if args.all:
         print_summary(reports)
     else:
@@ -148,7 +168,8 @@ def main() -> int:
             "device": torch.cuda.get_device_name(),
             "torch": torch.__version__,
             "cutlass_dsl": importlib.metadata.version("nvidia-cutlass-dsl"),
-            "published_gbps": published,
+            "published_gbps": card.dram_gbps,
+            "published_tflops": card.tflops,
             "copy_gbps": stream_bandwidth(1, 1),
             "ops": reports,
         }
