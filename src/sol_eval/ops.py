@@ -530,10 +530,14 @@ def reduction_bwd(name) -> Op:
         size = (c * last(g)).abs() * ((x - x.mean(-1, keepdim=True)).abs() + x.abs().mean(-1, keepdim=True))
         return size.nan_to_num(0.0, 0.0, 0.0)
 
+    def nbytes(x, r, dy):
+        """The gradient written, dy and r read, and x read except by mean's, which never needs it."""
+        return (1 if name == "mean_bwd" else 2) * x.nbytes + r.nbytes + dy.nbytes
+
     return Op(name, lambda x, r, dy: reduction_bwd_build(name, x, r, dy), make_inputs,
               lambda x, r, dy, *, out: out.copy_(formula(x, r, dy)), formula,
               lambda x, r, dy: formula(x.double(), r.double(), dy.double()), make_out=lambda x, r, dy: torch.empty_like(x),
-              rule=rule, nbytes=lambda x, r, dy: 2 * x.nbytes + r.nbytes + dy.nbytes, dev_cases=dev_cases,
+              rule=rule, nbytes=nbytes, dev_cases=dev_cases,
               heldout_cases=heldout_cases, perf_cases=NORM_PERF_CASES,
               sum_size=sum_size if rule == "sum_scaled" else None)
 
