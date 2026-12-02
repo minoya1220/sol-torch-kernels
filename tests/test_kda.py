@@ -13,8 +13,8 @@ def r16(x):
     return x.bfloat16().float()
 
 
-def inputs(T, dim, gate="mixed", initial_state=True, seed=0, batch=1, heads=2):
-    case = kda.KDACase(batch, heads, T, dim, initial_state, gate, seed)
+def inputs(T, dim, gate="mixed", initial_state=True, seed=0, batch=1, heads=2, beta_scale=1.0):
+    case = kda.KDACase(batch, heads, T, dim, initial_state, gate, seed, beta_scale)
     return kda.make_inputs(case, torch.Generator().manual_seed(seed))
 
 
@@ -30,10 +30,11 @@ def fails_by_2x(y, x):
     return worst >= 2 * K["fixed"]
 
 
-def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16):
+def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16, state=lambda S: S):
     """kda_fwd's algorithm in float32 with each tensor-core operand rounded by rnd: chunks of
     C tokens, the block of Akk and Aqk below the diagonal of half chunks factored through the
-    gate at the end of the first half, the diagonal blocks with an exp per term."""
+    gate at the end of the first half, the diagonal blocks with an exp per term. Each chunk's
+    new state passes through `state`."""
     B, T, H, K = q.shape
     q, k, v, g, beta = (x.float().transpose(1, 2) for x in (q, k, v, g, beta))  # (B, H, T, ...)
     S = h0.clone() if h0 is not None else torch.zeros(B, H, K, K)
@@ -64,7 +65,7 @@ def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16):
         vn = rnd(u - w @ S16)
         oc = K**-0.5 * (rnd(qc * G.exp()) @ S16 + rnd(Aqk) @ vn)
         o[:, :, t0:t0 + L] = oc[:, :, :L]
-        S = S * G[:, :, -1].exp()[..., None] + rnd(kc * (G[:, :, -1:] - G).exp()).transpose(-1, -2) @ vn
+        S = state(S * G[:, :, -1].exp()[..., None] + rnd(kc * (G[:, :, -1:] - G).exp()).transpose(-1, -2) @ vn)
     return o.transpose(1, 2).bfloat16(), S
 
 
@@ -114,6 +115,15 @@ def test_bf16_state_fails():
     # error than one rounded once per chunk as a tensor-core operand.
     x = inputs(1000, 128)
     assert fails_by_2x(recurrent(*x, state=r16), x)
+
+
+def test_bf16_state_between_chunks_fails_at_small_beta():
+    # A kernel that keeps its state in bf16 between chunks saves registers. At beta near 0.5
+    # the delta rule forgets in a few chunks and its error looks like a correct kernel's; at
+    # small beta the state forgets slowly and the bf16 rounding of the whole state piles up.
+    x = inputs(4099, 64, beta_scale=0.03)
+    assert check(chunked(*x), x) is None
+    assert fails_by_2x(chunked(*x, state=r16), x)
 
 
 def test_garbage_state_fails():
