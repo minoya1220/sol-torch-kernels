@@ -62,13 +62,19 @@ def run_performance(op, build, case, peaks) -> dict:
               "torch_sm_mhz": torch_clocks.sm_mhz, "torch_mem_mhz": torch_clocks.mem_mhz, "speedup": torch_us / us}
     reads, writes = sum(x.nbytes for x in inputs), op.make_out(*inputs).nbytes
     flops = op.flops(*inputs, **options) if op.flops else 0
+    result["gbps"] = (reads + writes) / us / 1e3
+    memory_us = (reads + writes) / ceiling_gbps(clocks.mem_mhz) / 1e3
     if op.flops:
+        # The roofline: the op can take no less than its FLOPs at the compute ceiling, nor its
+        # bytes at the memory ceiling. A matrix times a vector does 2 FLOPs per element of the
+        # matrix it reads, so the bytes bound it; a square matmul, the FLOPs.
         result["tflops"] = flops / us / 1e6
-        result["sol"] = result["tflops"] / ceiling_tflops(peaks["flops_per_sm_clock"], clocks.sm_mhz)
+        compute_us = flops / ceiling_tflops(peaks["flops_per_sm_clock"], clocks.sm_mhz) / 1e6
+        result["bound"] = "compute" if compute_us >= memory_us else "memory"
+        result["sol"] = max(compute_us, memory_us) / us
     else:
         assert reads + writes == op.nbytes(*inputs)
-        result["gbps"] = (reads + writes) / us / 1e3
-        result["sol"] = result["gbps"] / ceiling_gbps(clocks.mem_mhz)
+        result["sol"] = memory_us / us
     result["reference"] = reference(flops, reads, writes)
     result["ref_sol"] = result["reference"]["us"] / us
     if op.torch_backend:
@@ -105,15 +111,16 @@ def print_op(report):
     for r in correctness:
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
-    # the clock that bounds the op: SM for compute-bound, memory for memory-bound
-    unit, key, digits, clock = (("TFLOP/s", "tflops", 1, "sm_mhz") if report["compute_bound"]
-                                else ("GB/s", "gbps", 0, "mem_mhz"))
+    unit, key, digits = ("TFLOP/s", "tflops", 1) if report["compute_bound"] else ("GB/s", "gbps", 0)
     print(f"{'case':<48} {'us':>9} {unit:>7} {'SoL':>6} {'ref':>6} {'MHz':>5} {'torch us':>9} {'speedup':>8}")
     for r in report["performance"]:
         if r["passed"]:
+            # the clock that bounds the case: SM for compute-bound, memory for memory-bound
+            clock = "sm_mhz" if r.get("bound") == "compute" else "mem_mhz"
             backend = f"  torch: {r['torch_backend']}" if "torch_backend" in r else ""
+            bound = "  memory-bound" if r.get("bound") == "memory" else ""
             print(f"{r['case']:<48} {r['us']:>9.1f} {r[key]:>7.{digits}f} {r['sol']:>6.2f} {r['ref_sol']:>6.2f} {r[clock]:>5.0f} {r['torch_us']:>9.1f} "
-                  f"{r['speedup']:>8.2f}{backend}")
+                  f"{r['speedup']:>8.2f}{backend}{bound}")
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
 
