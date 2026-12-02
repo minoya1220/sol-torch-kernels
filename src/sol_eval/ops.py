@@ -657,10 +657,13 @@ def attention_bwd_torch(q, k, v, o, do, lse, *, out, is_causal, scale):
 
 
 def attention_bwd_torch_call(q, k, v, o, do, lse, *, is_causal, scale):
-    """torch's flash-attention backward alone, on the forward's O and log-sum-exp."""
-    empty = torch.empty(0, device=q.device)
+    """torch's flash-attention backward alone, on the forward's O and log-sum-exp. The
+    arguments are the ones torch's forward returns for dense inputs without dropout: no
+    cumulative sequence lengths, and a seed and offset that no dropout reads."""
+    seed = torch.empty(2, dtype=torch.uint64, device=q.device)
+    offset = torch.empty((), dtype=torch.uint64, device=q.device)
     return torch.ops.aten._scaled_dot_product_flash_attention_backward(
-        do, q, k, v, o, lse, empty, empty, q.shape[2], k.shape[2], 0.0, is_causal, empty, empty, scale=scale)
+        do, q, k, v, o, lse, None, None, q.shape[2], k.shape[2], 0.0, is_causal, seed, offset, scale=scale)
 
 
 def attention_grads64(q, k, v, o, do, *, is_causal, scale):
