@@ -19,6 +19,7 @@ import cutlass.cute as cute
 import torch
 from cutlass import Float32
 
+from sol_kernels import elementwise_ops
 from sol_kernels.elementwise import CUTE_DTYPES, elementwise_builder
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, RMS_NORM, ReductionOp, fmax, lse_combine, lse_update, select,
@@ -40,12 +41,13 @@ def halves(x):
 
 # ---- swiglu and geglu: act(a) * b, for a and b the halves of x ----
 
-# Each activation and its derivative, in float32. gelu and gelu_tanh avoid 1 + erf(z) and
-# 1 + tanh(z), which cancel for negative z: in float32 they leave few correct bits of a small
-# gelu(a), and a * b can scale that small value back up to the output's range. torch's
-# CUDA kernels stay accurate there, so the kernels here use erfc and the logistic form
-# 1 + tanh(u) = 2 / (1 + exp(-2u)). elementwise_ops.gelu and gelu_tanh still use 1 + erf and
-# 1 + tanh; the two could share one version.
+# Each activation and its derivative, in float32. torch's gelu and gelu_tanh take 1 + erf(z)
+# and 1 + tanh(u), which cancel for negative a and leave few correct bits of a small gelu(a);
+# a * b can scale that back up to the output's range. For a 16-bit output the forward uses
+# erfc and the logistic form 1 + tanh(u) = 2 / (1 + exp(-2u)), which don't cancel. For a
+# float32 output it takes torch's form, as elementwise_ops does: erfc and exp carry about
+# 2 ulp of their own, more than torch's error on most elements, and torch's form gives
+# torch's result there.
 def silu(a):
     return a / (1.0 + cute.math.exp(-a))
 
@@ -77,13 +79,17 @@ def gelu_tanh_grad(a):
     return s + 2.0 * a * s * s_minus * GELU_BETA * (1.0 + 3.0 * GELU_KAPPA * a * a)
 
 
-ACTIVATIONS = {"silu": (silu, silu_grad), "gelu": (gelu, gelu_grad), "gelu_tanh": (gelu_tanh, gelu_tanh_grad)}
+# per activation: the forward for a float32 output, for a 16-bit output, and the derivative
+ACTIVATIONS = {"silu": (silu, silu, silu_grad), "gelu": (elementwise_ops.gelu, gelu, gelu_grad),
+               "gelu_tanh": (elementwise_ops.gelu_tanh, gelu_tanh, gelu_tanh_grad)}
 
 
 @lru_cache(maxsize=None)
-def glu_functions(act: str):
-    """f(a, b) = act(a) * b and its backward f(dy, a, b) -> (da, db), as elementwise functions."""
-    fn, grad = ACTIVATIONS[act]
+def glu_functions(act: str, dtype: torch.dtype):
+    """f(a, b) = act(a) * b and its backward f(dy, a, b) -> (da, db), as elementwise functions,
+    for x of dtype."""
+    fn32, fn16, grad = ACTIVATIONS[act]
+    fn = fn32 if dtype == torch.float32 else fn16
 
     def forward(a, b):
         return fn(a) * b
@@ -96,7 +102,7 @@ def glu_functions(act: str):
 
 def glu_fwd_builder(x: torch.Tensor, act: str):
     """act(a) * b for a, b = x.chunk(2, -1)."""
-    forward, _ = glu_functions(act)
+    forward, _ = glu_functions(act, x.dtype)
     a, b = halves(x)
     kernel = elementwise_builder(forward, a, b, out_like=meta(a.shape, x.dtype), common_dtype=x.dtype)
 
@@ -109,7 +115,7 @@ def glu_fwd_builder(x: torch.Tensor, act: str):
 def glu_bwd_builder(dy: torch.Tensor, x: torch.Tensor, act: str):
     """The gradient of act(a) * b with respect to x, from the output's gradient dy: one pass
     that writes both halves."""
-    _, backward = glu_functions(act)
+    _, backward = glu_functions(act, x.dtype)
     kernel = elementwise_builder(backward, dy, *halves(x), out_like=halves(meta(x.shape, x.dtype)), common_dtype=x.dtype)
 
     def fn(dy, x, *, out):
