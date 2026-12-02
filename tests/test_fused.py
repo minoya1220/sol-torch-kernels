@@ -39,6 +39,32 @@ def blocked_sum(x, dtype, chains=256):
     return total.float()
 
 
+# ---- geglu forward: gelu without 1 + erf against with it ----
+
+def gelu_f32(act, a, cancels):
+    """gelu(a) in float32, as the kernel takes it, or through 1 + erf(z) (1 + tanh(z)), which
+    cancels for negative a."""
+    if act == "gelu":
+        if cancels:
+            return 0.5 * a * (1 + torch.erf(a * 0.7071067811865476))
+        return 0.5 * a * torch.erfc(a * -0.7071067811865476)
+    u = 0.7978845608028654 * (a + 0.044715 * a * a * a)
+    return 0.5 * a * (1 + torch.tanh(u)) if cancels else a / (1 + torch.exp(-2 * u))
+
+
+@pytest.mark.parametrize("name,act", [("geglu", "gelu"), ("geglu_tanh", "gelu_tanh")])
+def test_glu_forward_bound(name, act):
+    # float16 over a wide range: a small gelu(a) times a large b lands in the normal range
+    op, (x,), _, refs = setup(f"{name}_fwd", Case(63, 4099, torch.float16, values="wide"))
+    a, b = (t.float() for t in halves(x))
+
+    def kernel(cancels):
+        return (gelu_f32(act, a, cancels) * b).half()
+
+    assert compare_all(op, kernel(False), refs) is None
+    assert worst(op, kernel(True), refs) >= 2
+
+
 # ---- swiglu and geglu backward: act'(a) in float32 against act'(a) in bfloat16 ----
 
 def glu_grad(act, a):
@@ -47,9 +73,10 @@ def glu_grad(act, a):
         s = 1 / (1 + torch.exp(-a))
         return s * (1 + a * (1 - s))
     if act == "gelu":
-        return 0.5 * (1 + torch.erf(a * 0.7071067811865476)) + a * (torch.exp(a * a * -0.5) * 0.3989422804014327)
-    t = torch.tanh(0.7978845608028654 * (a + 0.044715 * a * a * a))
-    return 0.5 * (1 + t) + 0.5 * a * (1 - t * t) * 0.7978845608028654 * (1 + 3 * 0.044715 * a * a)
+        return 0.5 * torch.erfc(a * -0.7071067811865476) + a * (torch.exp(a * a * -0.5) * 0.3989422804014327)
+    u = 0.7978845608028654 * (a + 0.044715 * a * a * a)
+    s, s_minus = 1 / (1 + torch.exp(-2 * u)), 1 / (1 + torch.exp(2 * u))
+    return s + 2 * a * s * s_minus * 0.7978845608028654 * (1 + 3 * 0.044715 * a * a)
 
 
 @pytest.mark.parametrize("name,act", [("swiglu", "silu"), ("geglu", "gelu"), ("geglu_tanh", "gelu_tanh")])
