@@ -73,8 +73,8 @@ def measure(fn, inputs, out) -> float:
     return time_graph(g)
 
 
-def peak_bandwidth() -> float:
-    """GB/s of torch's copy_ between two 1 GiB buffers, timed the same way as a kernel."""
-    src = torch.empty(2**30, dtype=torch.uint8, device="cuda")
-    us = measure(lambda x, *, out: out.copy_(x), (src,), torch.empty_like(src))
-    return 2 * src.nbytes / us / 1e3
+def theoretical_bandwidth() -> float:
+    """GB/s the card's DRAM can move at most: twice the memory clock the driver reports
+    (it gives half the data rate) times the bus width. SoL is measured against this."""
+    props = torch.cuda.get_device_properties()
+    return 2 * props.memory_clock_rate * 1e3 * props.memory_bus_width / 8 / 1e9
