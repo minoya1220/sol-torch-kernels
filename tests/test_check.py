@@ -122,13 +122,20 @@ def test_a_16_bit_sum_fails_the_backward():
     assert compare(backward_with_sum(Y, dY, torch.bfloat16), t, ref, "sum_scaled", sum_size) is not None
 
 
-def flash_attention(q, k, v, *, drop_keys=0, acc_dtype=torch.float32, shift=True):
+def flash_attention(q, k, v, *, drop_keys=0, acc_dtype=torch.float32, shift=True, fp16_scores=False):
     """Flash-attention forward as a correct 16-bit kernel computes it: blocks of 64 keys, an
     online softmax in float32, P rounded to the input dtype before P V, and O accumulated in
     acc_dtype. drop_keys leaves out that many keys at the end; shift=False takes exp of the
-    scores before subtracting their max, not after."""
+    scores before subtracting their max, not after; fp16_scores accumulates Q K^T in fp16,
+    rounding after every 16 products, as an fp16 mma.sync with an fp16 accumulator does."""
     d, sk = q.shape[-1], k.shape[2]
-    s_all = q.float() @ k.float().transpose(-1, -2) * d**-0.5
+    if fp16_scores:
+        s_all = torch.zeros(q.shape[:3] + (sk,))
+        for c in range(0, d, 16):
+            s_all = (s_all + q[..., c:c + 16].float() @ k[..., c:c + 16].float().transpose(-1, -2)).half().float()
+        s_all = s_all * d**-0.5
+    else:
+        s_all = q.float() @ k.float().transpose(-1, -2) * d**-0.5
     m = torch.full(q.shape[:3] + (1,), float("-inf"))
     l = torch.zeros(q.shape[:3] + (1,))
     o = torch.zeros(q.shape, dtype=acc_dtype)
@@ -142,11 +149,11 @@ def flash_attention(q, k, v, *, drop_keys=0, acc_dtype=torch.float32, shift=True
     return (o.float() / l).to(q.dtype)
 
 
-def attention_case(values="normal"):
+def attention_case(values="normal", dtype=torch.bfloat16):
     """A long row of keys, where rounding error grows with their number: long enough that a
     16-bit O between key blocks fails by 3x, where 4099 keys gave only 1.1x."""
     op = OPS["attention_fwd"]
-    case = AttentionCase(1, 2, 2, 64, 16411, 64, torch.bfloat16, values=values)
+    case = AttentionCase(1, 2, 2, 64, 16411, 64, dtype, values=values)
     q, k, v = op.make_inputs(case, torch.Generator().manual_seed(0))
     options = op.options(case)
     t = op.make_out(q, k, v)
@@ -181,9 +188,17 @@ def test_dropping_one_key_fails_attention():
     assert excess(flash_attention(q, k, v, drop_keys=1), t, ref, rss) >= 2
 
 
-def test_a_16_bit_accumulator_fails_attention():
+def test_a_16_bit_o_between_key_blocks_fails_attention():
     q, k, v, t, ref, rss, _ = attention_case()
     assert excess(flash_attention(q, k, v, acc_dtype=torch.bfloat16), t, ref, rss) >= 2
+
+
+def test_an_fp16_accumulator_for_the_scores_fails_attention():
+    # fp16 inputs can use an mma.sync that accumulates in fp16 (bf16 ones cannot). On wide
+    # scores its rounding is far over the bound; on normal ones it can pass, and is allowed to.
+    q, k, v, t, ref, rss, _ = attention_case("wide", torch.float16)
+    assert compare(flash_attention(q, k, v), t, ref, "rss_scaled", rss) is None
+    assert excess(flash_attention(q, k, v, fp16_scores=True), t, ref, rss) >= 2
 
 
 def test_exp_before_the_max_fails_attention():
