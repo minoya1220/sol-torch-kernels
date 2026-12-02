@@ -621,7 +621,9 @@ def scatter_sum_size(x, index, src, dim, reduce, include_self):
     if reduce == "prod":
         r = torch.scatter_reduce(x, dim, index, src, "prod", include_self=include_self)
         return (count - 1).clamp_min(0) / 2 * r.abs()
-    size = torch.zeros_like(x).scatter_add(dim, index, src.abs()) + x.abs() * include_self
+    size = torch.zeros_like(x).scatter_add(dim, index, src.abs())
+    if include_self:  # not x.abs() * include_self, which is NaN where x is inf
+        size = size + x.abs()
     return size / count.clamp_min(1) if reduce == "mean" else size
 
 

@@ -14,6 +14,7 @@ import cutlass
 import torch
 from cutlass import Float32, Int32
 
+from sol_kernels.cute_utils import bits_of, float_of
 from sol_kernels.reduction_ops import lse_combine, lse_update, select
 
 INF = float("inf")
@@ -50,11 +51,48 @@ def scan_pick(better):
 cummax_combine = scan_pick(lambda b, a: b >= a)
 cummin_combine = scan_pick(lambda b, a: b <= a)
 
+# cumprod carries its product as m * 2^e, with m in [0.5, 1) and e an Int32, so that no product
+# of a stretch of the line underflows or overflows where the running product does not: in a scan,
+# a stretch's product can be tiny while the product before it is large, and a float32 product of
+# the stretch would round as a subnormal, or turn 0 and then NaN against an inf before it. Each
+# product of mantissas is one rounding; moving the exponent out is exact. 0, inf and NaN keep
+# their own value as m.
+def pick_int(cond, a, b):
+    return Int32(cutlass.select_(cond, Int32(a), Int32(b)))
+
+
+def normalized(m, e):
+    sub = (bits_of(m) & 0x7F800000) == 0  # 0 or subnormal: scale a subnormal into the normal range
+    m2 = select(sub, m * 16777216.0, m)
+    b = bits_of(m2)
+    ex = (b >> 23) & 0xFF
+    keep = (m == 0.0) | (ex == 0xFF)
+    mantissa = float_of((b & -2139095041) | 0x3F000000)  # the sign and fraction bits of m, exponent -1
+    return select(keep, m, mantissa), pick_int(keep, e, e - pick_int(sub, 24, 0) + ex - 126)
+
+
+def prod_combine(a, b):
+    return normalized(a[0] * b[0], a[1] + b[1])
+
+
+def pow2(k):  # 2^k for -126 <= k <= 127, exactly
+    return float_of((k + 127) << 23)
+
+
+def prod_finish(s):
+    """m * 2^e in three steps of the same sign, so that only the last can round."""
+    e = cutlass.max(cutlass.min(s[1], Int32(300)), Int32(-300))
+    a = e // 3
+    b = (e - a) // 2
+    return (s[0] * pow2(a) * pow2(b) * pow2(e - a - b),)
+
+
 SCAN_OPS = [
     ScanOp("cumsum", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0],),
            lambda a, b: (a[0] + b[0],), first, lambda x, dim: torch.cumsum(x, dim)),
-    ScanOp("cumprod", (Float32,), lambda: (Float32(1.0),), lambda s, xs, i: (s[0] * xs[0],),
-           lambda a, b: (a[0] * b[0],), first, lambda x, dim: torch.cumprod(x, dim)),
+    ScanOp("cumprod", (Float32, Int32), lambda: (Float32(1.0), Int32(0)),
+           lambda s, xs, i: prod_combine(s, normalized(xs[0], Int32(0))), prod_combine, prod_finish,
+           lambda x, dim: torch.cumprod(x, dim)),
     ScanOp("cummax", (Float32, Int32), lambda: (Float32(-INF), Int32(-1)),
            lambda s, xs, i: cummax_combine(s, (xs[0], Int32(i))), cummax_combine, lambda s: s,
            lambda x, dim: tuple(torch.cummax(x, dim))),
