@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from sol_eval.cases import Case, ReductionCase, make_reduction_input
+from sol_eval.cases import Case, MatmulCase, ReductionCase, make_reduction_input
 from sol_eval.check import K, compare, error
 from sol_eval.ops import NORM_EPS, OPS
 
@@ -284,3 +284,46 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
         assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
     assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
+
+
+def matmul_case(dtype):
+    """A long K, off every tile, where a 16-bit accumulator's rounding grows with the number of
+    tiles it adds up."""
+    op = OPS["mm"]
+    a, b = op.make_inputs(MatmulCase(0, 64, 64, 16411, dtype), torch.Generator().manual_seed(0))
+    t = op.make_out(a, b)
+    op.torch_fn(a, b, out=t)
+    return a, b, t, op.ref64(a, b), op.sum_size(a, b)
+
+
+def tiled_matmul(a, b, *, acc_dtype=torch.float32, tile=32, reverse=False, drop=0):
+    """a @ b as a tiled kernel computes it: a tile of K at a time in float32, added to an
+    accumulator kept in acc_dtype. reverse walks the tiles from the end; drop leaves out that
+    many of the last k."""
+    k = a.shape[1] - drop
+    starts = range(0, k, tile)
+    acc = torch.zeros(a.shape[0], b.shape[1], dtype=acc_dtype)
+    for s in reversed(starts) if reverse else starts:
+        e = min(s + tile, k)
+        acc = (acc.float() + a[:, s:e].float() @ b[s:e].float()).to(acc_dtype)
+    return acc.to(a.dtype)
+
+
+def test_a_float32_sum_in_another_order_passes_matmul():
+    a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
+    assert compare(tiled_matmul(a, b, reverse=True), t, ref, "sum_scaled", sum_size) is None
+
+
+def test_a_16_bit_accumulator_fails_matmul():
+    # bf16 between K tiles, as a kernel that keeps its accumulator in the output dtype does,
+    # and fp16 every 16 products, as an fp16 mma.sync with an fp16 accumulator does
+    a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
+    assert over_bound(tiled_matmul(a, b, acc_dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+    a, b, t, ref, sum_size = matmul_case(torch.float16)
+    assert compare(tiled_matmul(a, b, tile=16), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(tiled_matmul(a, b, acc_dtype=torch.float16, tile=16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_dropping_one_k_fails_matmul():
+    a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
+    assert over_bound(tiled_matmul(a, b, drop=1), t, ref, "sum_scaled", sum_size) >= 2
