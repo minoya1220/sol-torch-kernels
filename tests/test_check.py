@@ -44,6 +44,17 @@ def test_result_must_overflow_where_the_reference_does():
     assert compare(t.clone(), t, ref, "relative") is None
 
 
+def test_where_torch_is_nan_and_the_reference_finite_the_bound_is_k_units():
+    eps = torch.finfo(torch.float32).eps
+    t = REF.float()
+    t[3, 7] = float("nan")  # torch wrong there, as CUDA rms_norm is on rows that hold an inf
+    close, far = REF.float(), REF.float()
+    close[3, 7] = REF[3, 7] * (1 + 3 * eps)
+    far[3, 7] = REF[3, 7] * (1 + 16 * eps)
+    assert compare(close, t, REF, "max_scaled") is None
+    assert compare(far, t, REF, "max_scaled") is not None
+
+
 def test_comparison_must_match_torch_exactly():
     a, b = REF[0], REF[1]
     t = a.float() < b.float()
