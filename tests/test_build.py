@@ -26,16 +26,17 @@ def test_reductions_build():
         op = OPS[name]
         inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
         assert callable(op.build(*inputs, **op.options(case)))
-    for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm"):
+    for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm", "layer_norm_bwd", "rms_norm_bwd"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
 
 
 # each head dim has its own tile sizes, and causal its own mask
+@pytest.mark.parametrize("name", ("attention_fwd", "attention_bwd"))
 @pytest.mark.parametrize("head_dim", (64, 128))
 @pytest.mark.parametrize("causal", (False, True))
-def test_attention_builds(head_dim, causal):
-    op = OPS["attention_fwd"]
+def test_attention_builds(name, head_dim, causal):
+    op = OPS[name]
     case = AttentionCase(1, 4, 2, 100, 333, head_dim, torch.bfloat16, causal)
     inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
     assert callable(op.build(*inputs, **op.options(case)))
