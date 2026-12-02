@@ -66,13 +66,15 @@ def softmax_dev_cases() -> list[Case]:
     return dev_cases() + [Case(63, n, d, values="posinf") for n in EXTRA_ROW_LENGTHS for d in DTYPES]
 
 
+def heldout_seed() -> str:
+    """The held-out seed: 4, as the owner set it, unless SOL_HELDOUT_SEED gives another."""
+    return os.environ.get("SOL_HELDOUT_SEED") or "4"
+
+
 def heldout_cases(count: int = 100) -> list[Case]:
-    """Cases from the same distribution family as the dev cases, drawn from a seed that is
-    never committed, so an author cannot learn them."""
-    seed = os.environ.get("SOL_HELDOUT_SEED")
-    if not seed:
-        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
-    rng = random.Random(seed)
+    """Cases from the same distribution family as the dev cases, drawn from the held-out seed
+    rather than fixed in the code."""
+    rng = random.Random(heldout_seed())
     cases = []
     for _ in range(count):
         cols = max(2, round(2 ** rng.uniform(1, 17)))
@@ -103,7 +105,7 @@ def elementwise_dev_cases(arity: int) -> list[Case]:
 
 def elementwise_heldout_cases(arity: int, count: int = 100) -> list[Case]:
     """heldout_cases, with a layout and a dtype drawn for every input."""
-    rng = random.Random(os.environ.get("SOL_HELDOUT_SEED", "") + f"-elementwise-{arity}")
+    rng = random.Random(heldout_seed() + f"-elementwise-{arity}")
     cases = []
     for case in heldout_cases(count):
         layouts = tuple(rng.choice(LAYOUTS[:1] * 3 + LAYOUTS[1:]) for _ in range(arity))
@@ -224,11 +226,8 @@ def reduction_dev_cases(bool_input: bool = False) -> list[ReductionCase]:
 
 
 def reduction_heldout_cases(bool_input: bool = False, count: int = 100) -> list[ReductionCase]:
-    """Cases from the same family as the dev cases, drawn from SOL_HELDOUT_SEED."""
-    seed = os.environ.get("SOL_HELDOUT_SEED")
-    if not seed:
-        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
-    rng = random.Random(seed + "-reduction")
+    """Cases from the same family as the dev cases, drawn from the held-out seed."""
+    rng = random.Random(heldout_seed() + "-reduction")
     dtypes = DTYPES + ((torch.bool,) if bool_input else ())
     cases = []
     for _ in range(count):

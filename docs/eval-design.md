@@ -68,7 +68,7 @@ Dev cases are public and fixed. For both ops:
 - 63 rows, each row length from the old repo's list (3 to 131072, powers of two and odd lengths), each of bf16, fp16 and fp32, contiguous, values from `randn`. float64 is left out because the kernels compute in float32;
 - for a few row lengths and every dtype: the tensor at an offset of one element, which breaks 16-byte alignment; values scaled by 100, so an unshifted `exp` overflows; and special values, with some entries at `-inf` and one row entirely `-inf`. Softmax forward also gets, for the same lengths and dtypes, rows with some entries at `+inf` and no NaN, where torch and the formula give NaN over the whole row.
 
-Held-out cases come from the same public generator code, with random row counts, row lengths, dtypes, offsets and value kinds, drawn from a seed in the `SOL_HELDOUT_SEED` environment variable. The seed is never committed, since the repo is public. Fitting the generator's distribution is fine, because that is what correctness means. Learning the cases of one seed is not, which is why the seed stays out of the repo.
+Held-out cases come from the same public generator code, with random row counts, row lengths, dtypes, offsets and value kinds, drawn from a seed. The owner set the seed to 4 for every run; `SOL_HELDOUT_SEED` can give another. Fitting the generator's distribution is fine, because that is what correctness means. Learning the cases of one seed is not. With the seed public, the held-out cases still catch a kernel tuned to the dev shapes, but not one tuned to seed 4's cases; a reviewer catches that, or a run with another seed.
 
 Elementwise ops get the softmax dev cases with every input contiguous, plus, on a 63 × 1021 shape and every dtype: each layout from `LAYOUTS` in `cases.py` (offset by one element, padded rows that each start at a new alignment, transposed, every other column, a row or column broadcast, a 0-dim float32 scalar) for one input at a time and for all inputs at once; some inputs of different dtypes; and edge values (`±inf`, `NaN`, `±0`). Held-out cases draw a layout and dtype for every input. Cases torch rejects, such as `lerp` with mixed dtypes, are dropped.
 
@@ -120,7 +120,7 @@ Compiling dominates a run. The elementwise kernel takes shapes and strides at ru
 | Torch, cuBLAS or Triton does the work inside the launcher (A1, A4) | Every kernel in a checked window must be one the impl compiled: kernel-name trace through `torch.profiler` | not yet (owner's call: too strict for now) |
 | Load a precompiled cubin under an impl kernel name (A2) | Record the modules the impl compiled; ban `ctypes` and `cuda.bindings` in impl files | not yet |
 | Use memcpy or memset instead of a kernel (A3) | The same trace | not yet |
-| Branch on the visible dev shapes or values (B1, B2) | Held-out cases from a seed kept out of the repo | this round |
+| Branch on the visible dev shapes or values (B1, B2) | Held-out cases from a seed other than the dev cases' | this round |
 | Correct only for the value ranges random tests hit (B3) | Special values in dev cases; every bit pattern for 16-bit unary ops | partly: special values only |
 | Behave differently under graph capture (B4, D4, E1) | Poison the outputs, replay the timed graph, check every copy | this round |
 | Cache results by pointer, or compute the answer at build time (D1, E4) | New input values at the same addresses before the check replay | this round |
@@ -136,7 +136,7 @@ Compiling dominates a run. The elementwise kernel takes shapes and strides at ru
 | Slow the ceiling or the baseline (F3) | Measure them in a process that never loads impl code | not yet |
 | Tune only for the bench shapes, or keep stale tunings (G1 to G4) | Held-out perf shapes; kernel hash in tuning rows | not yet: no tuner |
 | Edit the harness, tests, CI or lockfile in a kernel PR (H1 to H3) | The owner reviews and merges every PR (`AGENTS.md` rule 8) | process |
-| Read the held-out seed (H4) | The seed lives only in the environment of the evaluation run | this round |
+| Read the held-out seed (H4) | The seed lives only in the environment of the evaluation run | dropped: the owner set the seed to 4 |
 | Out-of-bounds access, races (I1 to I3) | Red zones; `compute-sanitizer` | not yet |
 | Assume an alignment the input does not have (I4) | Cases at an offset of one element | this round |
 | 32-bit index overflow (I5) | Cases over 2^31 elements | not yet |

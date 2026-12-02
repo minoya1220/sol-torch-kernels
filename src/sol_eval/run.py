@@ -3,7 +3,7 @@
     python -m sol_eval.run softmax_fwd [--heldout] [--json report.json]
     python -m sol_eval.run --all [--heldout] [--json report.json]
 
---heldout runs the held-out cases instead of the dev cases; it needs SOL_HELDOUT_SEED.
+--heldout runs the held-out cases instead of the dev cases, from seed 4 unless SOL_HELDOUT_SEED gives another.
 Exits with status 1 if any case fails.
 """
 
