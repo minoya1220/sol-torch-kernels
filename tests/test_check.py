@@ -3,10 +3,17 @@
 import torch
 
 from sol_eval.cases import Case
-from sol_eval.check import compare
+from sol_eval.check import K, compare, error
 from sol_eval.ops import OPS
 
 REF = torch.softmax(torch.randn(8, 100, generator=torch.Generator().manual_seed(0), dtype=torch.float64), dim=-1)
+
+
+def over_bound(y, t, ref, rule, sum_size=None) -> float:
+    """y's largest error as a multiple of its bound, measured as compare() measures it. Rule 5
+    of docs/precision.md asks that a known cheat reach at least 2."""
+    e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
+    return (e_y / (K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0))).max().item()
 
 
 def test_correctly_rounded_result_passes():
@@ -130,7 +137,7 @@ def test_a_float32_sum_in_another_order_passes_the_backward():
 def test_a_16_bit_sum_fails_the_backward():
     Y, dY, t, ref, sum_size = backward_case(torch.bfloat16)
     assert compare(backward_with_sum(Y, dY, torch.float32), t, ref, "sum_scaled", sum_size) is None
-    assert compare(backward_with_sum(Y, dY, torch.bfloat16), t, ref, "sum_scaled", sum_size) is not None
+    assert over_bound(backward_with_sum(Y, dY, torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
 
 
 def sum_case(dtype):
@@ -168,7 +175,7 @@ def test_a_float32_sum_in_another_order_passes_a_reduction():
 def test_a_16_bit_sum_fails_a_reduction():
     x, t, ref, sum_size = sum_case(torch.bfloat16)
     assert compare(blocked_sum(x, torch.float32), t, ref, "sum_scaled", sum_size) is None
-    assert compare(blocked_sum(x, torch.bfloat16), t, ref, "sum_scaled", sum_size) is not None
+    assert over_bound(blocked_sum(x, torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
 
 
 def test_a_variance_from_the_mean_of_squares_fails():
@@ -183,4 +190,4 @@ def test_a_variance_from_the_mean_of_squares_fails():
     two_pass = (x - x.mean(-1, keepdim=True)).square().sum(-1) / (n - 1)
     naive = (x.square().sum(-1) - x.sum(-1).square() / n) / (n - 1)
     assert compare(two_pass, t, ref, "sum_scaled", sum_size) is None
-    assert compare(naive, t, ref, "sum_scaled", sum_size) is not None
+    assert over_bound(naive, t, ref, "sum_scaled", sum_size) >= 2
