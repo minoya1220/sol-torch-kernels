@@ -39,7 +39,7 @@ def blocked_sum(x, dtype, chains=256):
     return total.float()
 
 
-# ---- geglu forward: gelu without 1 + erf against with it ----
+# ---- geglu forward, 16-bit: gelu without 1 + erf against with it (float32 takes torch's form) ----
 
 def gelu_f32(act, a, cancels):
     """gelu(a) in float32, as the kernel takes it, or through 1 + erf(z) (1 + tanh(z)), which

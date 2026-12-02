@@ -82,6 +82,11 @@ def nbytes(*tensors):
 # A case is the output's (rows, cols); x is (rows, 2 cols).
 
 TORCH_ACTIVATIONS = {"silu": F.silu, "gelu": F.gelu, "gelu_tanh": lambda a: F.gelu(a, approximate="tanh")}
+# The forward's float64 references. F.gelu takes 1 + erf(z) and 1 + tanh(u) in float64 too,
+# which give 0 for a below about -8 (-7 for gelu_tanh), though gelu(a) times a large b is
+# in float32's range.
+REF_ACTIVATIONS = {"silu": F.silu, "gelu": lambda a: 0.5 * a * torch.special.erfc(a / -2**0.5),
+                   "gelu_tanh": lambda a: a * torch.sigmoid(2 * 0.7978845608028654 * (a + 0.044715 * a**3))}
 
 
 def glu_ops(name, act):
@@ -97,6 +102,10 @@ def glu_ops(name, act):
     def fwd_torch(x, *, out):
         a, b = x.chunk(2, -1)
         return torch.mul(torch_act(a), b, out=out)
+
+    def fwd_ref64(x):
+        a, b = x.double().chunk(2, -1)
+        return REF_ACTIVATIONS[act](a) * b
 
     def act_grad(dz, a):  # torch's backward kernel for act
         if act == "silu":
@@ -121,7 +130,7 @@ def glu_ops(name, act):
 
     perf = [Case(2**27 // (2 * h), h, torch.bfloat16) for h in (4096, 11008, 14336)]
     fwd = Op(f"{name}_fwd", lambda x: glu_fwd_builder(x, act), lambda case, gen: (x_of(case, gen),), fwd_torch, fwd_call,
-             lambda x: fwd_call(x.double()), nbytes=lambda x: x.nbytes * 3 // 2,
+             fwd_ref64, nbytes=lambda x: x.nbytes * 3 // 2,
              make_out=lambda x: torch.empty_like(halves(x)[0], memory_format=torch.contiguous_format), rule="relative",
              dev_cases=dev_cases, heldout_cases=heldout_cases, perf_cases=perf)
     bwd = Op(f"{name}_bwd", lambda dy, x: glu_bwd_builder(dy, x, act),
