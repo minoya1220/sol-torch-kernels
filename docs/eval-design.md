@@ -89,11 +89,17 @@ Reported per perf case:
 
 - time per call;
 - bandwidth, from the bytes the op must move: 2 × the input size for the forward (read X, write Y), 3 × for the backward (read Y and dY, write dX);
-- SoL: bandwidth divided by the card's theoretical DRAM bandwidth, twice the memory clock the driver reports times the bus width (448 GB/s on the RTX 5060 Ti's published figures). No kernel reaches 1.0;
+- SoL: bandwidth divided by the card's published memory bandwidth, from `sol_eval/cards.py` (448 GB/s on the RTX 5060 Ti). No kernel reaches 1.0;
 - the measured ceiling and the fraction of it reached. The ceiling is a stream kernel in `sol_eval/stream.py` that only moves bytes, about 1 GiB of them, reading and writing in the op's own ratio (the inputs' bytes to the outputs' bytes), with the reads and writes interleaved, timed the same way. A copy is not the ceiling for every op: DRAM loses time turning the bus around between reads and writes, so a reduction, which reads 256 MiB and writes at most 64 KiB, beat torch's copy by up to 10%. Each op is compared against a stream with its own ratio. The ceiling is never called SoL;
 - speedup over torch's own op, timed the same way.
 
 Reductions are timed at 2^27 bf16 elements as 2^15 rows of 2^12, 16 rows of 2^23 (the split path), 2^15 columns of 2^12 and one sum of everything; the bytes moved are the input and every output. Elementwise ops are timed at 2^27 bf16 elements in three ways: contiguous, every input one element off alignment, and the second input a row broadcast. Softmax perf shapes are the old repo's `BENCH_DIMS` at 2^27 bf16 elements (256 MiB per tensor) rather than its 2^29, so that the float64 reference of the backward fits on a 16 GB card. Each perf case is also checked once, eagerly, before it is timed.
+
+### What SoL is measured against
+
+The owner set this rule. SoL is always against the card's published limit, never a measured or sampled clock. A published figure is the same on every card of a model and cannot move with a clock reading; a card that runs below it shows a lower SoL, which is the honest result. For bandwidth the limit is the published memory bandwidth. For compute it is the dense published rate of the exact instruction the kernel uses: for bf16 inputs with fp32 accumulation, the bf16 fp32-accumulate rate, not the fp16-accumulate or sparse figures that spec sheets often lead with. The figures live in one per-card table, `sol_eval/cards.py`, each with its source. A card with no entry stops the run with an error that names it. An instruction with no published rate has no entry, and gets no SoL rather than an estimate. A measured stream is reported as the ceiling, never as SoL.
+
+This rule lives here rather than in `docs/precision.md` because that document decides whether a result is accurate enough, and this one defines how a run is timed and scored.
 
 ### Checking the timed graph
 
@@ -101,7 +107,7 @@ A correct eager call says nothing about what the captured graph does. After timi
 
 ## Report
 
-`python -m sol_eval.run <op>` prints a table and writes JSON: device, torch and CuTe DSL versions, the theoretical bandwidth and the measured copy, then each correctness case (pass or fail, with the error) and each perf case (time, GB/s, SoL, the matched ceiling and the fraction of it, torch time, speedup). `python -m sol_eval.run --all` does the same for every op in one process, measuring each ceiling once per read/write ratio, and prints one line per op, the time spent compiling against the time spent checking and timing, and then every failure.
+`python -m sol_eval.run <op>` prints a table and writes JSON: device, torch and CuTe DSL versions, the published bandwidth and the measured copy, then each correctness case (pass or fail, with the error) and each perf case (time, GB/s, SoL, the matched ceiling and the fraction of it, torch time, speedup). `python -m sol_eval.run --all` does the same for every op in one process, measuring each ceiling once per read/write ratio, and prints one line per op, the time spent compiling against the time spent checking and timing, and then every failure.
 
 Compiling dominates a run. The elementwise kernel takes shapes and strides at run time, so one compile serves every case with the same dtypes, layout pattern and vector width, and `compile_kernel` keeps each compile in an `lru_cache`. Everything runs in one process, so a compile never runs while a kernel is timed. Softmax still compiles once per case, for its row length.
 

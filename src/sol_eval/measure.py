@@ -72,9 +72,3 @@ def measure(fn, inputs, out) -> float:
     g, _ = capture(fn, inputs, out)
     return time_graph(g)
 
-
-def theoretical_bandwidth() -> float:
-    """GB/s the card's DRAM can move at most: twice the memory clock the driver reports
-    (it gives half the data rate) times the bus width. SoL is measured against this."""
-    props = torch.cuda.get_device_properties()
-    return 2 * props.memory_clock_rate * 1e3 * props.memory_bus_width / 8 / 1e9

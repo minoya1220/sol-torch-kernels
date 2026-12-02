@@ -18,7 +18,8 @@ from pathlib import Path
 import torch
 
 from sol_eval.check import check, check_graph
-from sol_eval.measure import capture, measure, theoretical_bandwidth, time_graph
+from sol_eval.cards import this_card
+from sol_eval.measure import capture, measure, time_graph
 from sol_eval.ops import OPS
 from sol_eval.stream import stream_bandwidth
 
@@ -39,8 +40,8 @@ def run_correctness(op, build, cases) -> list[dict]:
     return results
 
 
-def run_performance(op, build, case, theoretical_gbps, ceiling) -> dict:
-    """Time one case. SoL is the bandwidth over the card's theoretical bandwidth; `ceiling`
+def run_performance(op, build, case, published_gbps, ceiling) -> dict:
+    """Time one case. SoL is the bandwidth over the card's published bandwidth; `ceiling`
     gives the measured GB/s of a stream with the op's bytes read and written."""
     inputs, options = make_inputs(op, case), op.options(case)
     fn = build(*inputs, **options)
@@ -60,7 +61,7 @@ def run_performance(op, build, case, theoretical_gbps, ceiling) -> dict:
     written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
     gbps, ceiling_gbps = nbytes / us / 1e3, ceiling(nbytes - written, written)
     return {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
-            "sol": gbps / theoretical_gbps, "ceiling_gbps": ceiling_gbps, "of_ceiling": gbps / ceiling_gbps,
+            "sol": gbps / published_gbps, "ceiling_gbps": ceiling_gbps, "of_ceiling": gbps / ceiling_gbps,
             "torch_us": torch_us, "speedup": torch_us / us}
 
 
@@ -68,7 +69,7 @@ def correctness_cases(op, heldout):
     return op.heldout_cases() if heldout else op.dev_cases()
 
 
-def run_op(op, heldout, theoretical_gbps) -> dict:
+def run_op(op, heldout, published_gbps) -> dict:
     compile_s = 0.0
 
     def build(*inputs, **options):  # a kernel compiles when it is built, so the time spent here is compile time
@@ -80,7 +81,7 @@ def run_op(op, heldout, theoretical_gbps) -> dict:
 
     start = time.perf_counter()
     correctness = run_correctness(op, build, correctness_cases(op, heldout))
-    performance = [run_performance(op, build, case, theoretical_gbps, stream_bandwidth) for case in op.perf_cases]
+    performance = [run_performance(op, build, case, published_gbps, stream_bandwidth) for case in op.perf_cases]
     run_s = time.perf_counter() - start - compile_s
     return {"op": op.name, "correctness": correctness, "performance": performance,
             "compile_s": compile_s, "run_s": run_s}
@@ -131,10 +132,10 @@ def main() -> int:
         parser.error("give one op or --all")
     names = list(OPS) if args.all else [args.op]
 
-    theoretical = theoretical_bandwidth()
-    reports = [run_op(OPS[name], args.heldout, theoretical) for name in names]
+    published = this_card().dram_gbps
+    reports = [run_op(OPS[name], args.heldout, published) for name in names]
 
-    print(f"{torch.cuda.get_device_name()}, theoretical bandwidth {theoretical:.0f} GB/s (SoL is against this); "
+    print(f"{torch.cuda.get_device_name()}, published bandwidth {published:.0f} GB/s (SoL is against this); "
           f"copy ceiling {stream_bandwidth(1, 1):.0f} GB/s")
     if args.all:
         print_summary(reports)
@@ -147,7 +148,7 @@ def main() -> int:
             "device": torch.cuda.get_device_name(),
             "torch": torch.__version__,
             "cutlass_dsl": importlib.metadata.version("nvidia-cutlass-dsl"),
-            "theoretical_gbps": theoretical,
+            "published_gbps": published,
             "copy_gbps": stream_bandwidth(1, 1),
             "ops": reports,
         }
