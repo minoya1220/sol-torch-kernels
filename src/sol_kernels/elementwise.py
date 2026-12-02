@@ -35,13 +35,14 @@ import torch
 from cutlass import Float32, Int32
 from cutlass.cute.runtime import make_ptr
 
-# float64 and integer tensors are left out: f computes in float32. torch.bool is stored
-# as one byte, so it is read and written as Uint8.
+# float64 is left out: f computes in float32. torch.bool is stored as one byte, so it is read
+# and written as Uint8. int64 is for class indices, such as cross-entropy's target.
 CUTE_DTYPES = {
     torch.bfloat16: cutlass.BFloat16,
     torch.float16: cutlass.Float16,
     torch.float32: cutlass.Float32,
     torch.bool: cutlass.Uint8,
+    torch.int64: cutlass.Int64,
 }
 THREADS = 256
 VECTOR_BYTES = 16  # the widest global load and store
