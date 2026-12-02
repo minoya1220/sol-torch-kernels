@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import prod
 
+import cutlass.cute as cute
 import torch
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend
@@ -21,8 +22,10 @@ from sol_kernels.attention_fwd import attention_fwd_builder
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.reduction import reduction_builder
-from sol_kernels.reduction_ops import (LAYER_NORM, REDUCTION_OPS, RMS_NORM, ReductionOp, layer_norm_bwd_builder,
-                                       rms_norm_bwd_builder, softmax_bwd_builder, softmax_fwd_builder)
+from sol_kernels.reduction_ops import (AMAX_BWD, LAYER_NORM, NORM_INF_BWD, REDUCTION_OPS, RMS_NORM, STD_BWD, VAR_BWD,
+                                       ReductionOp, layer_norm_bwd_builder, rms_norm_bwd_builder, sgn,
+                                       softmax_bwd_builder, softmax_fwd_builder)
+from sol_kernels.elementwise_ops import select as elementwise_select
 
 
 @dataclass(frozen=True)
@@ -454,6 +457,87 @@ def norm_bwd(name, builder, make_inputs, torch_call, ref64, sum_size, n_params) 
               perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+# The backward of the reductions over the last dim, from x, the forward's result r and its
+# gradient dy, on the softmax cases. torch's call is the formula its autograd runs, in
+# torch/csrc/autograd/FunctionsManual.cpp, op by op at the input's dtype; the reference is the
+# same formula in float64. sum's backward is dy expanded, a view with nothing to compute.
+# amax's count is rounded to x's dtype before torch divides by it, and the kernels' is not, so
+# it is checked as relative and not exact.
+CORRECTION = 1  # var and std
+
+
+def last(t):  # r or dy as a column, to broadcast along each row
+    return t.unsqueeze(-1)
+
+
+def var_formula(x, dy):
+    return (2.0 / (x.shape[-1] - CORRECTION)) * last(dy) * (x - x.mean(-1, keepdim=True))
+
+
+REDUCTION_BWD = {
+    # name: (forward, torch's backward formula, rule)
+    "mean_bwd": (lambda x: x.mean(-1), lambda x, r, dy: last(dy).expand(x.shape) / x.shape[-1], "relative"),
+    "amax_bwd": (lambda x: x.amax(-1), lambda x, r, dy: (last(dy) / (last(r) == x).sum(-1, keepdim=True)) * (last(r) == x),
+                 "relative"),
+    "amin_bwd": (lambda x: x.amin(-1), lambda x, r, dy: (last(dy) / (last(r) == x).sum(-1, keepdim=True)) * (last(r) == x),
+                 "relative"),
+    "var_bwd": (lambda x: x.var(-1, correction=CORRECTION), lambda x, r, dy: var_formula(x, dy), "sum_scaled"),
+    "std_bwd": (lambda x: x.std(-1, correction=CORRECTION),
+                lambda x, r, dy: var_formula(x, (dy / (r * 2)).masked_fill(r == 0, 0)), "sum_scaled"),
+    "norm1_bwd": (lambda x: torch.linalg.vector_norm(x, 1, -1), lambda x, r, dy: x.sgn() * last(dy), "exact"),
+    "norm2_bwd": (lambda x: torch.linalg.vector_norm(x, 2, -1),
+                  lambda x, r, dy: last(dy) * (x / last(r)).masked_fill(last(r) == 0, 0), "relative"),
+    "norm_inf_bwd": (lambda x: torch.linalg.vector_norm(x, float("inf"), -1),
+                     lambda x, r, dy: x.sgn() * ((last(dy) / ((x.abs() == last(r)) | x.isnan()).sum(-1, keepdim=True))
+                                                 * ((x.abs() == last(r)) | x.isnan())), "relative"),
+    "logsumexp_bwd": (lambda x: x.logsumexp(-1), lambda x, r, dy: last(dy) * (x - last(r)).exp(), "relative"),
+}
+
+
+def reduction_bwd_build(name, x, r, dy):
+    """The kernel: the ones that reduce again on the reduction builder, the others elementwise."""
+    out = torch.empty_like(x, device="meta")
+    fused = {"amax_bwd": AMAX_BWD, "amin_bwd": AMAX_BWD, "norm_inf_bwd": NORM_INF_BWD, "var_bwd": VAR_BWD,
+             "std_bwd": STD_BWD}
+    if name in fused:
+        fn = reduction_builder(fused[name], x, last(r), last(dy), dims=(x.dim() - 1,), outs_like=(out,),
+                               params=(float(CORRECTION),))
+        return lambda x, r, dy, *, out: fn(x, last(r), last(dy), out=(out,))
+    if name == "mean_bwd":  # torch divides by a scalar as a product with its float32 reciprocal
+        inv_n = torch.tensor(1.0, device=x.device) / x.shape[-1]
+        fn = elementwise_builder(lambda dy, s: dy * s, last(dy).expand(x.shape), inv_n, out_like=out,
+                                 common_dtype=torch.float32)
+        return lambda x, r, dy, *, out: fn(last(dy).expand(x.shape), inv_n, out=out)
+    f = {"norm1_bwd": lambda x, r, dy: sgn(x) * dy,
+         "norm2_bwd": lambda x, r, dy: dy * elementwise_select(r == 0.0, 0.0, x / r),
+         "logsumexp_bwd": lambda x, r, dy: dy * cute.math.exp(x - r)}[name]
+    fn = elementwise_builder(f, x, last(r), last(dy), out_like=out, common_dtype=torch.float32)
+    return lambda x, r, dy, *, out: fn(x, last(r), last(dy), out=out)
+
+
+def reduction_bwd(name) -> Op:
+    forward, formula, rule = REDUCTION_BWD[name]
+
+    def make_inputs(case, gen):
+        x = make_tensor(case, gen)
+        return x, forward(x), make_tensor(replace(case, cols=1, offset=0, values="normal"), gen)[:, 0]
+
+    def sum_size(x, r, dy):
+        """var and std: x - mean carries the float32 mean's error, the size of the mean of |x|."""
+        x, r, dy = x.double(), r.double(), dy.double()
+        g = dy if name == "var_bwd" else (dy / (2 * r)).masked_fill(r == 0, 0)
+        c = 2.0 / (x.shape[-1] - CORRECTION)
+        size = (c * last(g)).abs() * ((x - x.mean(-1, keepdim=True)).abs() + x.abs().mean(-1, keepdim=True))
+        return size.nan_to_num(0.0, 0.0, 0.0)
+
+    return Op(name, lambda x, r, dy: reduction_bwd_build(name, x, r, dy), make_inputs,
+              lambda x, r, dy, *, out: out.copy_(formula(x, r, dy)), formula,
+              lambda x, r, dy: formula(x.double(), r.double(), dy.double()), make_out=lambda x, r, dy: torch.empty_like(x),
+              rule=rule, nbytes=lambda x, r, dy: 2 * x.nbytes + r.nbytes + dy.nbytes, dev_cases=dev_cases,
+              heldout_cases=heldout_cases, perf_cases=NORM_PERF_CASES,
+              sum_size=sum_size if rule == "sum_scaled" else None)
+
+
 def attention_torch_call(q, k, v, *, is_causal, scale):
     return F.scaled_dot_product_attention(q, k, v, is_causal=is_causal, scale=scale,
                                           enable_gqa=q.shape[1] != k.shape[1])
@@ -643,6 +727,7 @@ OPS = {
                                layer_norm_bwd_ref64, layer_norm_bwd_sum_size, 2),
     "rms_norm_bwd": norm_bwd("rms_norm_bwd", rms_norm_bwd_builder, rms_norm_bwd_inputs, rms_norm_bwd_torch,
                              rms_norm_bwd_ref64, rms_norm_bwd_sum_size, 1),
+    **{name: reduction_bwd(name) for name in REDUCTION_BWD},
     "attention_fwd": Op("attention_fwd", attention_fwd_builder, make_attention_inputs, attention_torch,
                         attention_torch_call, attention_ref64, nbytes=attention_nbytes,
                         make_out=lambda q, k, v, **o: torch.empty_like(q),

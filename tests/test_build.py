@@ -26,7 +26,8 @@ def test_reductions_build():
         op = OPS[name]
         inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
         assert callable(op.build(*inputs, **op.options(case)))
-    for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm", "layer_norm_bwd", "rms_norm_bwd"):
+    for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm", "layer_norm_bwd", "rms_norm_bwd", "mean_bwd",
+                 "amax_bwd", "var_bwd", "std_bwd", "norm_inf_bwd", "norm2_bwd", "logsumexp_bwd"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
 
