@@ -20,9 +20,12 @@ import torch
 
 from sol_eval.check import check, check_graph
 from sol_eval.cards import this_card
+from sol_eval.fused import FUSED_OPS
 from sol_eval.measure import capture, measure, sampled_sm_clock, time_graph
-from sol_eval.ops import OPS
+from sol_eval.ops import OPS as BASE_OPS
 from sol_eval.stream import stream_bandwidth
+
+OPS = BASE_OPS | FUSED_OPS  # fused.py builds on ops.py's Op, so the two tables join here
 
 
 def make_inputs(op, case):
