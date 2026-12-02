@@ -11,10 +11,10 @@ REF = torch.softmax(torch.randn(8, 100, generator=torch.Generator().manual_seed(
 
 
 def over_bound(y, t, ref, rule, sum_size=None) -> float:
-    """y's largest error as a multiple of its bound, measured as compare() measures it. Rule 5
-    of docs/precision.md asks that a known cheat reach at least 2."""
+    """y's largest error as a multiple of its bound, measured as compare() measures it, and inf
+    where y is NaN. Rule 5 of docs/precision.md asks that a known cheat reach at least 2."""
     e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
-    return (e_y / (K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0))).max().item()
+    return (e_y / (K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0))).nan_to_num(float("inf")).max().item()
 
 
 def test_correctly_rounded_result_passes():
@@ -325,12 +325,6 @@ def attention_case(values="normal", dtype=torch.bfloat16):
     return q, k, v, t, op.ref64(q, k, v, **options), op.sum_size(q, k, v, **options), options
 
 
-def excess(y, t, ref, rss):
-    """y's worst error over the attention bound, as a multiple of the bound."""
-    bound = K["rss_scaled"] * error(t, ref, "rss_scaled", rss).clamp_min(1.0)
-    return (error(y, ref, "rss_scaled", rss) / bound).nan_to_num(float("inf")).max().item()
-
-
 def test_a_correct_flash_kernel_passes_attention():
     # Measured against |r| alone, it fails where O is near 0: it rounds P at other points than
     # torch does, and the two errors there are unrelated.
@@ -349,12 +343,12 @@ def test_dropping_one_key_fails_attention():
     for b, h, rows, p, vh in attention_probs64(q, k, v, **options):
         sizes[b, h, rows] = p @ vh.abs()
     assert compare(flash_attention(q, k, v, drop_keys=8), t, ref, "rss_scaled", sizes) is None
-    assert excess(flash_attention(q, k, v, drop_keys=1), t, ref, rss) >= 2
+    assert over_bound(flash_attention(q, k, v, drop_keys=1), t, ref, "rss_scaled", rss) >= 2
 
 
 def test_a_16_bit_o_between_key_blocks_fails_attention():
     q, k, v, t, ref, rss, _ = attention_case()
-    assert excess(flash_attention(q, k, v, acc_dtype=torch.bfloat16), t, ref, rss) >= 2
+    assert over_bound(flash_attention(q, k, v, acc_dtype=torch.bfloat16), t, ref, "rss_scaled", rss) >= 2
 
 
 def test_an_fp16_accumulator_for_the_scores_fails_attention():
@@ -362,11 +356,11 @@ def test_an_fp16_accumulator_for_the_scores_fails_attention():
     # scores its rounding is far over the bound; on normal ones it can pass, and is allowed to.
     q, k, v, t, ref, rss, _ = attention_case("wide", torch.float16)
     assert compare(flash_attention(q, k, v), t, ref, "rss_scaled", rss) is None
-    assert excess(flash_attention(q, k, v, fp16_scores=True), t, ref, rss) >= 2
+    assert over_bound(flash_attention(q, k, v, fp16_scores=True), t, ref, "rss_scaled", rss) >= 2
 
 
 def test_exp_before_the_max_fails_attention():
     # With wide scores exp overflows float32 unless the max is subtracted first.
     q, k, v, t, ref, rss, _ = attention_case("wide")
     assert compare(flash_attention(q, k, v), t, ref, "rss_scaled", rss) is None
-    assert excess(flash_attention(q, k, v, shift=False), t, ref, rss) >= 2
+    assert over_bound(flash_attention(q, k, v, shift=False), t, ref, "rss_scaled", rss) >= 2
