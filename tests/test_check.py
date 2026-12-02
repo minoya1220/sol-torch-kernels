@@ -511,3 +511,54 @@ def test_an_activation_backward_in_16_bits_fails(name, dtype):
     dy, x, t, ref, size = activation_backward_case(name, dtype)
     y = ACTIVATION_BACKWARDS[name](dy, x, dtype)
     assert over_bound(y, t, ref, OPS[name].rule, size) >= 2
+
+
+def norm_backward(dy, x, w, *stats, dtype):
+    """layer_norm's backward from mean and rstd (rms_norm's from rstd) in float32, as the
+    kernels take it, with every sum blocked and kept in dtype: dx's row means, then dw and db
+    down the rows."""
+    rstd = stats[-1].float()
+    xhat = (x.float() - stats[0].float()) * rstd if len(stats) == 2 else x.float() * rstd
+    g = dy.float() * w.float()
+    n = x.shape[-1]
+    mean_g = blocked_sum(g, dtype)[:, None] / n if len(stats) == 2 else 0
+    dx = rstd * (g - mean_g - xhat * blocked_sum(g * xhat, dtype)[:, None] / n)
+    params = [blocked_sum((dy.float() * xhat).t(), dtype)] + ([blocked_sum(dy.float().t(), dtype)] if len(stats) == 2 else [])
+    return (dx.to(x.dtype), *(p.to(w.dtype) for p in params))
+
+
+def norm_backward_cases(name, dtype):
+    """Long rows for dx's sums, and many rows for dw's and db's. torch's float32 rms_norm
+    backward runs only on CUDA, so a float32 one with sequential sums stands in for it."""
+    op = OPS[name]
+    for shape in ((63, 4099), (4099, 63)):
+        xs = op.make_inputs(Case(*shape, dtype), torch.Generator().manual_seed(0))
+        if name == "layer_norm_bwd":
+            t = op.make_out(*xs)
+            op.torch_fn(*xs, out=t)
+        else:
+            dy, x, w, rstd = xs
+            xhat, g = x.float() * rstd.float(), dy.float() * w.float()
+            t = ((rstd.float() * (g - xhat * sequential_sum(g * xhat, torch.float32)[:, None] / x.shape[1])).to(dtype),
+                 sequential_sum((dy.float() * xhat).t(), torch.float32).to(dtype))
+        # the emulation's inputs: layer_norm's bias only gives db its shape
+        yield xs[:3] + xs[4:] if name == "layer_norm_bwd" else xs, t, op.ref64(*xs), op.sum_size(*xs)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+@pytest.mark.parametrize("name", ("layer_norm_bwd", "rms_norm_bwd"))
+def test_a_float32_norm_backward_passes(name, dtype):
+    for xs, t, ref, size in norm_backward_cases(name, dtype):
+        y = norm_backward(*xs, dtype=torch.float32)
+        assert all(compare(*a, "sum_scaled", s) is None for a, s in zip(zip(y, t, ref), size))
+
+
+@pytest.mark.parametrize("name", ("layer_norm_bwd", "rms_norm_bwd"))
+def test_16_bit_sums_fail_the_norm_backward(name):
+    # each output's sums fail on one of the cases: dx's on the long rows
+    worst = [0.0] * 3
+    for xs, t, ref, size in norm_backward_cases(name, torch.bfloat16):
+        y = norm_backward(*xs, dtype=torch.bfloat16)
+        for i, a in enumerate(zip(y, t, ref, size)):
+            worst[i] = max(worst[i], over_bound(*a[:3], "sum_scaled", a[3]))
+    assert min(worst[:len(y)]) >= 2
