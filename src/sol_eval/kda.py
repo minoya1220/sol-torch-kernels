@@ -31,10 +31,12 @@ class KDACase:
     initial_state: bool = False
     gate: str = "mixed"          # "mixed", "none" or "strong"; see make_inputs
     seed: int = 0
+    beta_scale: float = 1.0      # beta times this: small beta, where the state forgets slowly
 
     def __str__(self):
         state = "-h0" if self.initial_state else ""
-        return f"{self.batch}x{self.heads}x{self.seq}-d{self.dim}{state}-{self.gate}"
+        beta = f"-beta{self.beta_scale:g}" if self.beta_scale != 1.0 else ""
+        return f"{self.batch}x{self.heads}x{self.seq}-d{self.dim}{state}-{self.gate}{beta}"
 
 
 def make_inputs(case: KDACase, gen: torch.Generator):
@@ -51,6 +53,8 @@ def make_inputs(case: KDACase, gen: torch.Generator):
     k = F.normalize(randn(B, T, H, D), dim=-1).bfloat16()
     v = randn(B, T, H, D).bfloat16()
     beta = torch.sigmoid(randn(B, T, H)).bfloat16()
+    if case.beta_scale != 1.0:
+        beta = (beta.float() * case.beta_scale).bfloat16()
     if case.gate == "mixed":
         # Each head and channel forgets at its own rate, from about 1e-4 to 1 per token (log
         # space), with noise per token: channels that remember thousands of tokens next to
@@ -70,35 +74,40 @@ def make_inputs(case: KDACase, gen: torch.Generator):
 
 
 def recurrence64(q, k, v, g, beta, h0=None):
-    """The recurrence token by token in float64. Returns o, the final state and two sizes:
-    - per element of o, the root sum of squares of the terms of its dot product,
-      scale * q_tk * S_t[k, v];
-    - per element of the final state, the largest write to it, each write shrunk by every
+    """The recurrence token by token in float64. Returns o, the final state and three sizes:
+    - per element of the final state, the largest write to it, W, each write shrunk by every
       later gate. Token t writes beta_t k_t[k] (v_t[v] - (k_t^T S)[v]) to S[k, v], and the
       size of that write is beta_t |k_t[k]| times the root sum of squares of v_t[v] and the
-      terms of the dot product k_t^T S."""
+      terms of the dot product k_t^T S;
+    - per element of the final state, V, the sum of the squares of those writes, each shrunk
+      as an error in S[k, v] is: by the gate, and by the delta rule, which takes a fraction
+      beta_t k_t[k]^2 of row k out of the state at token t;
+    - per element of o, scale times the root sum over k of q_tk^2 (S_t[k, v]^2 + V_t[k, v]):
+      the terms of its dot product and the state's rounding seen through q."""
     q, k, v, g, beta = (x.double() for x in (q, k, v, g, beta))
     B, T, H, K = q.shape
     scale = K**-0.5
     S = h0.double().clone() if h0 is not None else q.new_zeros(B, H, K, v.shape[-1])
-    W = torch.zeros_like(S)
+    W, V = torch.zeros_like(S), torch.zeros_like(S)
     o = torch.empty_like(v)
     rss = torch.empty_like(v)
     for t in range(T):
         decay = g[:, t].exp()[..., None]
         S, W = S * decay, W * decay
+        V = V * (decay * (1 - beta[:, t, :, None, None] * k[:, t, ..., None] ** 2)) ** 2
         kS = torch.einsum("bhk,bhkv->bhv", k[:, t], S)
         kS_rss = torch.einsum("bhk,bhkv->bhv", k[:, t] ** 2, S**2).sqrt()
         bk = (beta[:, t, :, None] * k[:, t]).abs()[..., None]
-        W = torch.maximum(W, bk * (v[:, t] ** 2 + kS_rss**2).sqrt()[:, :, None, :])
+        write = bk * (v[:, t] ** 2 + kS_rss**2).sqrt()[:, :, None, :]
+        W, V = torch.maximum(W, write), V + write**2
         S = S + torch.einsum("bhk,bhv->bhkv", k[:, t], beta[:, t, :, None] * (v[:, t] - kS))
         o[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t], S)
-        rss[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t] ** 2, S**2).sqrt()
-    return o, S, rss, W
+        rss[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t] ** 2, S**2 + V).sqrt()
+    return o, S, rss, W, V
 
 
 def ref64(*inputs):
-    o, S, _, _ = recurrence64(*inputs)
+    o, S, *_ = recurrence64(*inputs)
     return o, S
 
 
@@ -108,17 +117,20 @@ def sum_size(*inputs):
     state among them, once per chunk.
     - o: each term scale * q_tk * S_t[k, v] of o's dot product may carry one bf16 rounding,
       and those roundings add up like a random walk, to eps times their root sum of squares.
+      S_t itself carries the roundings of the writes that made it (V), and q reads them too.
     - the final state: each element may carry bf16 rounding of the size of a typical element
       of its column, sqrt(mean over k of S[k, v]^2). The delta rule and the decay mix a
       column's elements and shrink it, so rounding errors spread across a column and stop
       growing. Under strong decay the state is much smaller than the writes that made it:
       a write mostly cancels what it replaces, and old writes decay away. Each write was
       rounded at its own size, so the scale is at least the largest write, after its decay,
-      as for a sum's error, which grows with |a| + |b| and not |a + b|. The state is float32,
-      so the scale is in float32 units: eps_bf16 / eps_f32 times that size."""
-    _, S, rss, W = recurrence64(*inputs)
+      as for a sum's error, which grows with |a| + |b| and not |a + b|. Those roundings stay in
+      the state and add up like a random walk, so the scale is also at least sqrt(V). The
+      state is float32, so the scale is in float32 units: eps_bf16 / eps_f32 times that size."""
+    _, S, rss, W, V = recurrence64(*inputs)
     rms = S.pow(2).mean(dim=-2, keepdim=True).sqrt().expand_as(S)
-    return rss, torch.finfo(torch.bfloat16).eps / torch.finfo(torch.float32).eps * torch.maximum(rms, W)
+    size = torch.maximum(torch.maximum(rms, W), V.sqrt())
+    return rss, torch.finfo(torch.bfloat16).eps / torch.finfo(torch.float32).eps * size
 
 
 def make_out(q, k, v, g, beta, h0=None):
@@ -155,6 +167,11 @@ def dev_cases() -> list[KDACase]:
     # took the writes into account
     cases.append(KDACase(4, 7, 46, 128, True, gate="strong"))
     cases.append(KDACase(4, 6, 5, 64, True, gate="strong"))
+    # small beta: the state forgets slowly, so a kernel that keeps its state in bf16 between
+    # chunks gathers 10 to 30 times a correct kernel's error; at beta near 0.5 it does not stand out
+    for d in (64, 128):
+        cases.append(KDACase(2, 4, 4099, d, True, beta_scale=0.03))
+    cases.append(KDACase(2, 4, 4099, 128, True, gate="none", beta_scale=0.03))
     return cases
 
 
@@ -169,6 +186,10 @@ def heldout_cases(count: int = 100) -> list[KDACase]:
         cases.append(KDACase(batch=rng.randint(1, 4), heads=rng.randint(1, 8), seq=round(2 ** rng.uniform(0, 13)),
                              dim=rng.choice((64, 128)), initial_state=rng.random() < 0.5,
                              gate=rng.choice(("mixed", "mixed", "none", "strong")), seed=rng.getrandbits(63)))
+    for _ in range(count // 10):  # drawn after the others, so that adding them left those as they were
+        cases.append(KDACase(batch=rng.randint(1, 4), heads=rng.randint(1, 8), seq=round(2 ** rng.uniform(10, 13)),
+                             dim=rng.choice((64, 128)), initial_state=True, gate=rng.choice(("mixed", "none")),
+                             seed=rng.getrandbits(63), beta_scale=rng.choice((0.03, 0.1))))
     return cases
 
 

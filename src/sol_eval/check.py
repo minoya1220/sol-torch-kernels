@@ -10,7 +10,7 @@ import torch
 # backward) measures every entry against the larger of itself and the size of the sum it uses.
 # "fixed" (KDA, which torch does not have) measures every entry against the larger of itself
 # and the scale the op gives, and the bound is K itself rather than K times torch's error.
-K = {"max_scaled": 4, "sum_scaled": 4, "relative": 2, "fixed": 8}
+K = {"max_scaled": 4, "sum_scaled": 4, "relative": 2, "fixed": 6}
 
 
 def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor | None = None) -> torch.Tensor:
