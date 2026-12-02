@@ -124,7 +124,9 @@ def scatter_reduce_builder(x: torch.Tensor, index: torch.Tensor, src: torch.Tens
         return Piece(tuple(index.shape), View(2, 0, tuple(src.stride())), View(k, 0, strides),
                      View(1, 0, tuple(index.stride())), "dst", x.shape[dim], w.stride(dim), reduce=ATOMIC[reduce])
 
-    return reduce_builder((x, index, src), torch.empty_like(x, device="meta"), piece, reduce, include_self)
+    out_like = torch.scatter_reduce(x.to("meta"), dim, index.to("meta"), src.to("meta"), reduce,
+                                    include_self=include_self)  # laid out as torch lays out its result
+    return reduce_builder((x, index, src), out_like, piece, reduce, include_self)
 
 
 def embedding_backward_builder(grad: torch.Tensor, indices: torch.Tensor, num_weights: int) -> Callable:
