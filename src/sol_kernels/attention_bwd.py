@@ -220,7 +220,9 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
                 gemm(mma_sdp, acc_dP, tdPrdO, tdPrV, tdPsdO, tdPsV, copy_sdp_A, copy_sdp_B)
 
                 # P = exp(scale S - lse), 0 where the mask hides the key or past Sk; dS = P (dP - D).
-                # A row past Sq gets lse = inf, so its P is 0.
+                # A row past Sq gets lse = inf, so its P is 0. exp2 keeps subnormal results: a key
+                # that a causal mask shows to few, peaked rows can have only subnormal P, and
+                # flushing them to 0 (fastmath's ex2.approx.ftz) zeroes that key's dK.
                 acc_S_mn, acc_dP_mn = mn_view(acc_S), mn_view(acc_dP)
                 cS = cute.local_tile(cute.make_identity_tensor((m_end * M_BLOCK, Sk)), (M_BLOCK, N_BLOCK),
                                      (m_block, n_block))
@@ -236,7 +238,7 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
                     if cutlass.const_expr(causal):
                         col_limit = cutlass.min(row + 1, Sk)
                     for c in cutlass.range_constexpr(cute.size(acc_S_mn.shape[1])):
-                        p = cute.math.exp2(acc_S_mn[r, c] * scale_log2 - lse_log2, fastmath=True)
+                        p = cute.math.exp2(acc_S_mn[r, c] * scale_log2 - lse_log2, approx=True)
                         if tScS_mn[0, c][1] >= col_limit:
                             p = Float32(0.0)
                         acc_S_mn[r, c] = p
