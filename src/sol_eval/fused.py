@@ -283,6 +283,9 @@ def ce_dev_cases():
                       ce_case(63, v, d, layout="offset")]
             cases += [ce_case(63, v, d, values=k) for k in ("wide", "special", "ignored")]
         cases += [ce_case(1, 262144, d), ce_case(2, 2**20 + 3, d)]  # few rows: the row reduction splits
+        # short rows of special values: most rows hold an inf or a NaN, ignored rows among them
+        cases += [ce_case(256, 7, d, values="special", **o) for o in ({}, {"ignore_index": 0}, {"label_smoothing": 0.1},
+                                                                       {"reduction": "sum", "label_smoothing": 0.1})]
     return cases
 
 
@@ -394,9 +397,11 @@ def rope_heldout_cases(count=100):
     return cases
 
 
-ROPE_PERF_CASES = [FusedCase((8, 4096, 32, 8, 128), torch.bfloat16, layout=layout, options=(("offset", 0), ("interleaved", i)))
+# 4 x 4096 tokens: q is 2^26 elements, far above L2, and the float64 check of the timed graph
+# still fits in a 16 GB card (8 x 4096 did not)
+ROPE_PERF_CASES = [FusedCase((4, 4096, 32, 8, 128), torch.bfloat16, layout=layout, options=(("offset", 0), ("interleaved", i)))
                    for layout, i in (("contiguous", False), ("contiguous", True), ("qkv", False))] + \
-    [FusedCase((8, 4096, 32, 32, 64), torch.bfloat16, options=(("offset", 0), ("interleaved", False)))]
+    [FusedCase((4, 4096, 32, 32, 64), torch.bfloat16, options=(("offset", 0), ("interleaved", False)))]
 
 
 def rope_op(backward):
@@ -465,7 +470,8 @@ def add_norm_fwd(kind):
     n_stats = 1 if kind == "rms" else 2
     return Op(f"add_{kind}_norm_fwd", lambda x, residual, *p: add_norm_fwd_builder(kind, x, residual, *p, eps=NORM_EPS),
               lambda case, gen: add_norm_inputs(kind, case, gen), lambda *xs, out: copy_into(out, torch_call(*xs)),
-              torch_call, ref64, nbytes=lambda x, *rest: 4 * x.nbytes + nbytes(*rest) + 4 * x.shape[0] * n_stats,
+              # x and the residual read, the sum and the output written, then the params and stats
+              torch_call, ref64, nbytes=lambda x, residual, *params: 4 * x.nbytes + nbytes(*params) + 4 * x.shape[0] * n_stats,
               make_out=lambda *xs: outputs_like(torch_call(*xs), xs[0].device), rule=("exact",) + ("sum_scaled",) * (1 + n_stats),
               dev_cases=dev_cases, heldout_cases=heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sum_size)
 
