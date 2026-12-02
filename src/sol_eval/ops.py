@@ -8,10 +8,12 @@ from dataclasses import dataclass, replace
 
 import torch
 
+from sol_eval import kda
 from sol_eval.cases import (Case, dev_cases, elementwise_dev_cases, elementwise_heldout_cases, heldout_cases,
                             make_input, make_tensor)
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
+from sol_kernels.kda_fwd import kda_fwd_builder
 from sol_kernels.softmax_bwd import softmax_bwd_builder
 from sol_kernels.softmax_fwd import softmax_fwd_builder
 
@@ -21,8 +23,8 @@ class Op:
     name: str
     build: Callable        # build(*inputs) -> fn, and fn(*inputs, out=) writes out
     make_inputs: Callable  # (case, generator) -> tuple of input tensors
-    torch_fn: Callable     # torch in the same call form as fn, for the checks
-    torch_call: Callable   # torch's usual call, without out=, which is what is timed
+    torch_fn: Callable | None  # torch in the same call form as fn, for the checks; None if torch lacks the op
+    torch_call: Callable   # torch's usual call, without out=, which is what is timed (fla's kernel for KDA)
     ref64: Callable        # (*inputs) -> float64 result
     nbytes: Callable       # (*inputs) -> bytes the op must read and write
     make_out: Callable     # (*inputs) -> an empty output for fn to write
@@ -31,6 +33,7 @@ class Op:
     heldout_cases: Callable
     perf_cases: list       # cases to time
     sum_size: Callable | None = None  # (*inputs) -> per element, the size of the terms of the sum it uses
+    baseline: str = "torch"  # what torch_call runs, for the report
 
 
 # 2^27 bf16 elements is 256 MiB per tensor, far above L2, while the float64
@@ -134,4 +137,7 @@ OPS = {
                       nbytes=lambda Y, dY: 3 * Y.nbytes, make_out=lambda Y, dY: torch.empty_like(Y),
                       rule="sum_scaled", dev_cases=dev_cases, heldout_cases=heldout_cases,
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
+    "kda_fwd": Op("kda_fwd", kda_fwd_builder, kda.make_inputs, None, kda.fla_call, kda.ref64, nbytes=kda.nbytes,
+                  make_out=kda.make_out, rule="fixed", dev_cases=kda.dev_cases, heldout_cases=kda.heldout_cases,
+                  perf_cases=kda.PERF_CASES, sum_size=kda.sum_size, baseline="fla"),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS}

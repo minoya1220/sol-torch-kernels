@@ -96,6 +96,33 @@ A correct eager call says nothing about what the captured graph does. After timi
 
 Compiling dominates a run. The elementwise kernel takes shapes and strides at run time, so one compile serves every case with the same dtypes, layout pattern and vector width, and `compile_kernel` keeps each compile in an `lru_cache`. Everything runs in one process, so a compile never runs while a kernel is timed. Softmax still compiles once per case, for its row length.
 
+## Kimi Delta Attention
+
+`kda_fwd` is the forward of Kimi Delta Attention (KDA), Eq. 1 of the Kimi Linear paper (arXiv 2510.26692), and `naive_recurrent_kda` in fla 0.6.0. Per batch and head, with a d_k × d_v state S, a gate g ≤ 0 in log space on each key channel, and scale = 1 / sqrt(d_k):
+
+```
+S_t = (I - beta_t k_t k_t^T) Diag(exp(g_t)) S_{t-1} + beta_t k_t v_t^T
+o_t = scale * S_t^T q_t
+```
+
+The builder takes fla's layout, bf16 q, k, v, g of shape (batch, seq, heads, dim), beta (batch, seq, heads) and an optional float32 initial state (batch, heads, dim, dim), and the function writes `out = (o, final state)`. The harness checks each of the two outputs with the op's rule; a failure names the output. `sol_eval/kda.py` holds the op's inputs, reference, scales and cases.
+
+Torch has no KDA, so there is no torch result to measure against. The reference is the recurrence token by token in float64. The rule, `fixed`, bounds each element's error by K = 6 ulp of a scale the op gives:
+
+```
+o:      s_i = max(|r_i|, scale * sqrt(sum_k q_k^2 (S_t[k, v]^2 + V_t[k, v])))                    in bf16 ulp
+state:  s_i = max(|r_i|, (eps_bf16 / eps_f32) * max(sqrt(mean_k S_T[k, v]^2), W[k, v], sqrt(V[k, v])))   in float32 ulp
+pass:   e_i(y) <= K for every i
+```
+
+A tensor-core kernel rounds every operand of its products to bf16, the state among them, once per chunk. Each term of o's dot product may then carry one bf16 rounding, and those roundings add up like a random walk to eps times their root sum of squares. The delta rule and the decay mix a state column's elements, so the state's rounding errors spread across a column and stop growing at about the size of a typical element of that column. That fails under strong decay, where each write mostly cancels what it replaces and old writes decay away, so the final state is far smaller than the writes that made it, each of which was rounded at its own size; it is why a sum's error grows with |a| + |b| and not |a + b|. So the scale is also at least W[k, v], the largest write to that element, each write shrunk by every later gate: token t writes beta_t k_t[k] (v_t[v] - (k_t^T S)[v]), of size beta_t |k_t[k]| sqrt(v_t[v]^2 + sum_j (k_t[j] S[j, v])^2). Measured against the column alone, held-out cases from a state under strong decay failed on the card, and float32 emulation of the kernel failed 27 of 40 seeds at 4 x 7 x 46, d = 128, at up to 23 ulp. The owner approved the floor. The rounding of each write stays in the state, shrunk by the gate and by the delta rule, which takes a fraction beta_t k_t[k]^2 of row k out at token t, so V[k, v] sums the squares of the writes shrunk that way, and o sees the state's rounding through q. Without V, the kernel reached 7.2 ulp on o at 2 x 4 x 8192, d = 64, strong gate, and 23.9 on a stand-in held-out case at 4 x 8 x 5524, on an RTX 5060 Ti; with it, its worst over 42 dev cases, 100 stand-in held-out cases and 16 others was 2.4, so K = 6 leaves a 2.5x margin. A kernel that keeps its state in bf16 between chunks saves registers and reaches only up to 6.8 on those dev and held-out cases. With beta scaled by 0.03 the state forgets slowly and that kernel reached 24 to 58 on the card while the correct one stayed under 1.9, so the dev and held-out cases include small beta. In float32 emulation (`tests/test_kda.py`), the chunked algorithm of `kda_fwd`, with bf16 operands and float32 accumulation, stays at or below 3.2 ulp on o and 2.6 on the state; a recurrence that keeps its state in bf16 at every token reached 9.5 to 31 where channels decay slowly, measured before V was added (17 at 1 x 2 x 1000, d = 128, with it), and fails. The float32 recurrence itself stays under 0.5. The same tests check that fla's `naive_recurrent_kda` passes against the reference, which pins the op to fla's.
+
+KDA is memory-bound on the RTX 5060 Ti. Per token and head the chunked form does about 6 d_k d_v FLOP on the state (w S, q S and k^T vn) and must move 8 d bytes (q, k, v, g in bf16) plus o's 2 d: 0.6 d FLOP per byte, 77 at d = 128, below the card's ridge of about 113 (about 50 TFLOP/s of bf16 mma over about 442 GB/s). So SoL is bandwidth, from the bytes it must move: every input once, o and the final state once.
+
+The speed baseline is fla's chunked Triton kernel, `fla.ops.kda.chunk_kda`; `fla-core` is a dependency for that alone. The report's baseline column says `fla`.
+
+Dev cases: head dims 64 and 128; sequence lengths 1, 31, 32, 33, 64, 100, 1000 and 4099, around the kernel's 32-token chunk and fla's 64; batch 2 and 4 heads; with and without an initial state; and a few cases with no decay, with a strong decay (down to exp(-20) per token, where exp(-G) overflows float32 within a chunk), one head, odd batch and head counts, and short sequences from a state under strong decay (4 x 7 x 46 at d = 128, 4 x 6 x 5 at d = 64). q and k are L2-normalized and beta is in (0, 1), as in the model, so the recurrence stays bounded. The default gate gives each channel its own rate, from about 1e-4 to 1 per token. Held-out cases draw batch, heads, length up to 8192, dim, state and gate from `SOL_HELDOUT_SEED`.
+
 ## Threat map
 
 **This round** means the current stack of PRs defends it, with an exploit where the defence is more than a one-line rule. **Not yet** means no exploit has shown that the harness is fooled. Letters refer to the attack catalogue in commit `c53bd7a`, section 2.1, which has the details.
