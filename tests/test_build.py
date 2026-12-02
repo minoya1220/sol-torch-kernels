@@ -18,6 +18,7 @@ def test_reductions_build():
     # one case per kind of variant: rows, columns, the split path, argmax's index, a fused norm
     for name, case in [("sum", ReductionCase((63, 1021), -1, torch.bfloat16, layout="offset")),
                        ("sum", ReductionCase((1021, 63), 0, torch.float16)),
+                       ("sum", ReductionCase((63, 65536), 0, torch.float32)),  # 2^16 columns: the 32-bit check per tensor
                        ("var", ReductionCase((2, 2**20 + 3), -1, torch.float32)),
                        ("argmax", ReductionCase((7, 1021, 9), 1, torch.bfloat16, layout="strided")),
                        ("all", ReductionCase((63, 1021), None, torch.bool))]:

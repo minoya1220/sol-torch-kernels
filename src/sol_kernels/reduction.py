@@ -459,8 +459,13 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     splits = 1 if fused else max(1, min(splits, MAX_SPLITS))
     cache = min(MAX_CACHE, -(-windows // tx)) if fused else 0
     work = [torch.empty(max(splits * n_out, 1), dtype=STATE_DTYPES[t], device=x.device) for t in op.state]
-    for st in kept_st + red_st:  # the furthest element of every tensor is within 32-bit offsets
-        assert sum((n - 1) * abs(s) for n, s in zip(kept_n + red_n, st)) < 2**31
+    # the furthest element of every tensor is within 32-bit offsets: a full-size tensor spans
+    # the kept and the reduced dims, a row output the kept ones, and the index the reduced ones
+    def span(n, st):
+        return sum((m - 1) * abs(s) for m, s in zip(n, st))
+    for k, st in enumerate(kept_st):
+        assert span(kept_n, st) + (span(red_n, red_st[k]) if k < len(full_like) else 0) < 2**31
+    assert span(red_n, red_st[-1]) < 2**31
 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
                                tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params))
