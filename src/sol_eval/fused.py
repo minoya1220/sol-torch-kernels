@@ -12,7 +12,6 @@ size of those terms ("sum_scaled", rule 3 of docs/precision.md); each *_size fun
 says which terms the kernel rounds.
 """
 
-import os
 import random
 from dataclasses import dataclass, replace
 from math import prod
@@ -21,7 +20,7 @@ import torch
 import torch.nn.functional as F
 from torch.optim.adamw import adamw as adamw_step
 
-from sol_eval.cases import DTYPES, Case, dev_cases, heldout_cases, make_tensor
+from sol_eval.cases import DTYPES, Case, dev_cases, heldout_cases, heldout_seed, make_tensor
 from sol_eval.ops import NORM_EPS, NORM_PERF_CASES, Op, layer_norm_sum_size, rms_norm_sum_size
 from sol_kernels.adamw import adamw_builder
 from sol_kernels.fused_ops import (add_norm_bwd_builder, add_norm_fwd_builder, cross_entropy_bwd_builder,
@@ -59,10 +58,7 @@ def tensor(shape, dtype, gen, values="normal", offset=0):
 
 
 def heldout_rng(name):
-    seed = os.environ.get("SOL_HELDOUT_SEED")
-    if not seed:
-        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
-    return random.Random(seed + f"-fused-{name}")
+    return random.Random(heldout_seed() + f"-fused-{name}")
 
 
 def copy_into(out, results):
