@@ -2,7 +2,7 @@
 
 How the harness decides whether a kernel's result is accurate enough. The owner approved these rules. Each one is something a stream can check without the owner.
 
-1. **Reference:** the exact math in float64, written as the formula, never torch's result. Torch is only the speed baseline.
+1. **Reference:** torch's own op, computed in float64. Write the formula out only where torch has no op for it, or where torch's float64 op breaks rule 6 on special values. Torch's op at the input's dtype is the speed baseline.
 2. **Accumulation:** every sum and matmul accumulates in at least fp32. Anything lower fails, whatever the bound says.
 3. **Scale:** error is measured in ulp of the values the algorithm actually rounds, not of the final result. When those differ, fix the scale, as the KDA floor did. Never raise K for one case.
 4. **Tolerance:** K × torch's error where torch exists. Otherwise a fixed ulp count set from a CPU emulation of a correct fp32 algorithm, with a margin of at least 2x over its worst case.
