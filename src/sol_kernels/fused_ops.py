@@ -20,7 +20,6 @@ import torch
 from cutlass import Float32
 
 from sol_kernels.elementwise import CUTE_DTYPES, elementwise_builder
-from sol_kernels.elementwise_ops import gelu, gelu_tanh
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, RMS_NORM, ReductionOp, fmax, lse_combine, lse_update, select,
                                        welford_sum_combine, welford_sum_update)
@@ -41,7 +40,12 @@ def halves(x):
 
 # ---- swiglu and geglu: act(a) * b, for a and b the halves of x ----
 
-# Each activation and its derivative, in the steps torch's forward and backward kernels take.
+# Each activation and its derivative, in float32. gelu and gelu_tanh avoid 1 + erf(z) and
+# 1 + tanh(z), which cancel for negative z: in float32 they leave few correct bits of a small
+# gelu(a), and a * b can scale that small value back up to the output's range. torch's
+# CUDA kernels stay accurate there, so the kernels here use erfc and the logistic form
+# 1 + tanh(u) = 2 / (1 + exp(-2u)). elementwise_ops.gelu and gelu_tanh still use 1 + erf and
+# 1 + tanh; the two could share one version.
 def silu(a):
     return a / (1.0 + cute.math.exp(-a))
 
@@ -51,16 +55,26 @@ def silu_grad(a):
     return s * (1.0 + a * (1.0 - s))
 
 
+def gelu(a):
+    return 0.5 * a * cute.math.erfc(a * -0.7071067811865476)
+
+
 def gelu_grad(a):
-    cdf = 0.5 * (1.0 + cute.math.erf(a * 0.7071067811865476))
+    cdf = 0.5 * cute.math.erfc(a * -0.7071067811865476)
     pdf = cute.math.exp(a * a * -0.5) * 0.3989422804014327  # 1 / sqrt(2 pi)
     return cdf + a * pdf
 
 
+def gelu_tanh(a):
+    u = GELU_BETA * (a + GELU_KAPPA * a * a * a)
+    return a / (1.0 + cute.math.exp(-2.0 * u))  # a (1 + tanh(u)) / 2
+
+
 def gelu_tanh_grad(a):
-    t = cute.math.tanh(GELU_BETA * (a + GELU_KAPPA * a * a * a))
-    left, right = 0.5 * a, 1.0 + t
-    return 0.5 * right + left * (1.0 - t * t) * GELU_BETA * (1.0 + 3.0 * GELU_KAPPA * a * a)
+    u = GELU_BETA * (a + GELU_KAPPA * a * a * a)
+    s = 1.0 / (1.0 + cute.math.exp(-2.0 * u))  # (1 + tanh(u)) / 2
+    s_minus = 1.0 / (1.0 + cute.math.exp(2.0 * u))  # (1 - tanh(u)) / 2
+    return s + 2.0 * a * s * s_minus * GELU_BETA * (1.0 + 3.0 * GELU_KAPPA * a * a)
 
 
 ACTIVATIONS = {"silu": (silu, silu_grad), "gelu": (gelu, gelu_grad), "gelu_tanh": (gelu_tanh, gelu_tanh_grad)}
@@ -125,7 +139,9 @@ def ce_finish(s, n, params):
     counts. With label smoothing eps, torch's loss is (1 - eps) * nll + eps * mean(-log p)."""
     ignore_index, smoothing = params
     lse = s[0] + cute.math.log(s[1])
-    loss = lse - (1.0 - smoothing) * s[2] - smoothing * (s[3] / n)
+    # without smoothing, the row's sum takes no part: 0 times an infinite sum would be NaN
+    smooth = select(smoothing == 0.0, 0.0, smoothing * (s[3] / n))
+    loss = lse - (1.0 - smoothing) * s[2] - smooth
     ignored = s[4] == ignore_index
     return select(ignored, 0.0, loss), lse, select(ignored, 0.0, 1.0)
 
@@ -162,13 +178,15 @@ def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reductio
 @lru_cache(maxsize=None)
 def ce_bwd_function(mean: bool, ignore_index: int, label_smoothing: float):
     """dx = g' (exp(x - lse) - (1 - eps) [j == t] - eps / V), with g' the loss's gradient
-    over the count for a mean, and 0 on a row whose target is ignored."""
+    over the count for a mean. On a row whose target is ignored it is 0 times exp(x - lse), as
+    in torch's log_softmax backward with a zero gradient: NaN where x - lse is."""
     hit = 1.0 - label_smoothing
 
     def f(x, target, lse, col, g, total_weight, smooth):
         scale = g / total_weight if mean else g
-        d = cute.math.exp(x - lse) - select(col == target, hit, 0.0) - smooth
-        return select(target == float(ignore_index), 0.0, scale * d)
+        p = cute.math.exp(x - lse)
+        d = p - select(col == target, hit, 0.0) - smooth
+        return select(target == float(ignore_index), 0.0 * p, scale * d)
 
     return f
 
