@@ -1,6 +1,8 @@
 """CUDA-graph timing, ported from benchmark() in minoya1220/kernels utils/measure.py.
 The harness always calls fn(*inputs, out=out), so the general argument handling is gone."""
 
+import threading
+from contextlib import contextmanager
 from statistics import median
 
 import torch
@@ -72,3 +74,23 @@ def measure(fn, inputs, out) -> float:
     g, _ = capture(fn, inputs, out)
     return time_graph(g)
 
+
+@contextmanager
+def sampled_sm_clock(period: float = 0.01):
+    """Reads the SM clock (MHz) from NVML every `period` seconds on a side thread while the
+    block runs. Yields the list of samples, which is complete once the block ends."""
+    samples, stop = [], threading.Event()
+    device = torch.cuda.current_device()
+
+    def sample():
+        while not stop.is_set():
+            samples.append(torch.cuda.clock_rate(device))
+            stop.wait(period)
+
+    thread = threading.Thread(target=sample)
+    thread.start()
+    try:
+        yield samples
+    finally:
+        stop.set()
+        thread.join()

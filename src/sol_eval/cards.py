@@ -1,16 +1,22 @@
-"""Each card's published limits, the denominators of SoL.
+"""Each card's limits, the denominators of SoL.
 
-SoL is always against the card's published limit, never a measured or sampled clock: the
-published figure is the same on every card of a model, and a card that runs below it shows a
-lower SoL. Compute limits are the dense published rate of the exact instruction a kernel
-uses (bf16 in with fp32 accumulate is not fp16 accumulate, and a sparse rate is never used).
-A figure NVIDIA does not publish is left out, and a kernel that needs it cannot report SoL.
+Bandwidth SoL is against the card's published memory bandwidth, never a measured or
+sampled memory clock: it is the same on every card of a model. Compute SoL is against
+SMs × the FLOPs one SM does per clock on the exact instruction the kernel uses (dense, never
+a sparse rate) × the SM clock sampled while the kernel was timed, as the owner set it: a
+kernel is measured against the clock it actually ran at.
 
 Sources:
   [compare]    https://www.nvidia.com/en-us/geforce/graphics-cards/compare/ ,
                "Compare 50 Series Specs", row "Memory Bandwidth".
-  For compute rates, NVIDIA RTX Blackwell GPU Architecture v1.1, Appendix tables, prints
-  dense/sparse tensor rates for the RTX 5090, 5080, 5070 Ti and 5070, not the 5060 Ti.
+  [whitepaper] NVIDIA RTX Blackwell GPU Architecture v1.1, Appendix tables 3 to 6:
+               https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf
+               "Peak BF16 Tensor TFLOPS with FP32 Accumulate" (dense, the first figure),
+               at the GPU Boost Clock. Over SMs × boost clock it is 512 FLOPs per SM per
+               clock on every card listed: RTX 5090 209.5 / (170 × 2.407 GHz), RTX 5080
+               112.6 / (84 × 2.617), RTX 5070 Ti 87.9 / (70 × 2.452), RTX 5070 61.7 /
+               (48 × 2.512). The 5060 Ti is the same architecture; NVIDIA publishes no tensor
+               rate for it.
 """
 
 from dataclasses import dataclass, field
@@ -21,13 +27,12 @@ import torch
 @dataclass(frozen=True)
 class Card:
     dram_gbps: float                 # published memory bandwidth, GB/s
-    tflops: dict = field(default_factory=dict)  # instruction, such as "bf16_f32acc" -> dense published TFLOPS
+    flops_per_sm_clock: dict = field(default_factory=dict)  # instruction, such as "bf16_f32acc" -> dense FLOPs per SM per clock
 
 
 CARDS = {
-    # [compare] 448 GB/sec. NVIDIA publishes no dense tensor rate for this card (only
-    # "759 AI TOPS", unlabeled), so it has no compute limits.
-    "RTX 5060 Ti": Card(dram_gbps=448),
+    # [compare] 448 GB/sec. [whitepaper] 512 bf16 FLOPs with fp32 accumulate per SM per clock.
+    "RTX 5060 Ti": Card(dram_gbps=448, flops_per_sm_clock={"bf16_f32acc": 512}),
 }
 
 
@@ -36,5 +41,5 @@ def this_card() -> Card:
     name = torch.cuda.get_device_name()
     matches = [key for key in CARDS if key in name]
     if not matches:
-        raise KeyError(f"{name} has no published limits in sol_eval/cards.py; add them, with their source")
+        raise KeyError(f"{name} has no limits in sol_eval/cards.py; add them, with their source")
     return CARDS[max(matches, key=len)]

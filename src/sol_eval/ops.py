@@ -35,6 +35,10 @@ class Op:
     heldout_cases: Callable
     perf_cases: list       # cases to time
     sum_size: Callable | None = None  # (*inputs) -> per element, the size of the terms of the sum it uses
+    # A compute-bound op gives its FLOPs and the instruction it runs on, a key of the card's
+    # flops_per_sm_clock in sol_eval/cards.py, and is then reported against that limit too.
+    flops: Callable | None = None  # (*inputs, **options) -> FLOPs the op must do
+    instruction: str = "bf16_f32acc"
     # Keyword arguments of the call that are not tensors, such as a reduction's dim and
     # keepdim. They go to build, torch_fn, torch_call, ref64, sum_size, make_out and nbytes.
     options: Callable = lambda case: {}
