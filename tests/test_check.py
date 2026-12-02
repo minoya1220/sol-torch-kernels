@@ -391,3 +391,72 @@ def test_exp_before_the_max_fails_attention():
     q, k, v, t, ref, rss, _ = attention_case("wide")
     assert compare(flash_attention(q, k, v), t, ref, "rss_scaled", rss) is None
     assert over_bound(flash_attention(q, k, v, shift=False), t, ref, "rss_scaled", rss) >= 2
+
+
+def flash_attention_bwd(q, k, v, o, do, lse, *, is_causal, scale, acc_dtype=torch.float32):
+    """Flash-attention-2 backward as a correct 16-bit kernel computes it: P = exp(S - lse) and
+    dS = P (dP - D) in float32 with D_i = dO_i . O_i, both rounded to the input dtype before
+    the matmuls that use them. dK and dV are kept in acc_dtype between blocks of 64 query rows,
+    and dQ between blocks of 64 keys."""
+    group, sq, sk = q.shape[1] // k.shape[1], q.shape[2], k.shape[2]
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    kk, vv = k.repeat_interleave(group, 1).float(), v.repeat_interleave(group, 1).float()
+    s = q.float() @ kk.transpose(-1, -2) * scale
+    if is_causal:
+        s.masked_fill_(torch.ones(sq, sk, dtype=torch.bool).tril().logical_not(), float("-inf"))
+    p = torch.exp(s - lse[..., None])
+    ds = p * (do.float() @ vv.transpose(-1, -2) - (do.float() * o.float()).sum(-1, keepdim=True))
+    p, ds = p.to(q.dtype).float(), ds.to(q.dtype).float()
+    dq = torch.zeros(q.shape, dtype=acc_dtype)
+    for j in range(0, sk, 64):
+        dq = (dq.float() + ds[..., j:j + 64] @ kk[..., j:j + 64, :] * scale).to(acc_dtype)
+    dk = torch.zeros(q.shape[:2] + kk.shape[2:], dtype=acc_dtype)
+    dv = torch.zeros_like(dk)
+    for i in range(0, sq, 64):
+        dv = (dv.float() + p[..., i:i + 64, :].transpose(-1, -2) @ do[..., i:i + 64, :].float()).to(acc_dtype)
+        dk = (dk.float() + ds[..., i:i + 64, :].transpose(-1, -2) @ q[..., i:i + 64, :].float() * scale).to(acc_dtype)
+    # the query heads of a key-value head summed, in float32 as the kernel's registers do
+    dk, dv = (t.float().unflatten(1, (k.shape[1], group)).sum(2) for t in (dk, dv))
+    return dq.to(q.dtype), dk.to(q.dtype), dv.to(q.dtype)
+
+
+def attention_bwd_case(case):
+    op = OPS["attention_bwd"]
+    inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
+    options = op.options(case)
+    t = op.make_out(*inputs, **options)
+    op.torch_fn(*inputs, out=t, **options)
+    return inputs, options, t, op.ref64(*inputs, **options), op.sum_size(*inputs, **options)
+
+
+def test_the_attention_bwd_reference_is_float64_autograd():
+    case = AttentionCase(2, 4, 2, 100, 333, 64, torch.bfloat16, causal=True, scale=0.3)
+    inputs, options, _, ref, _ = attention_bwd_case(case)
+    q, k, v, _, do, _ = (t.double().requires_grad_() for t in inputs)
+    y = torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True, scale=0.3, enable_gqa=True)
+    for r, g in zip(ref, torch.autograd.grad(y, (q, k, v), do)):
+        torch.testing.assert_close(r, g, rtol=1e-12, atol=1e-12)
+
+
+def test_a_correct_flash_backward_passes():
+    # GQA, causal with Sq != Sk, and q times 30, whose softmax is near one-hot
+    for case in (AttentionCase(1, 4, 2, 333, 1000, 64, torch.bfloat16, causal=True),
+                 AttentionCase(1, 2, 2, 257, 257, 128, torch.float16, values="wide")):
+        inputs, options, t, ref, rss = attention_bwd_case(case)
+        for y, t, ref, rss in zip(flash_attention_bwd(*inputs, **options), t, ref, rss):
+            assert compare(y, t, ref, "rss_scaled", rss) is None
+
+
+def test_16_bit_dk_and_dv_between_query_blocks_fail():
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(1, 1, 1, 16384, 128, 64, torch.bfloat16))
+    y = flash_attention_bwd(*inputs, **options, acc_dtype=torch.bfloat16)
+    for i in (1, 2):
+        assert over_bound(y[i], t[i], ref[i], "rss_scaled", rss[i]) >= 2
+
+
+def test_16_bit_dq_between_key_blocks_fails():
+    # a kernel that adds each key block's dQ with 16-bit atomics
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(1, 1, 1, 64, 16384, 64, torch.bfloat16))
+    y = flash_attention_bwd(*inputs, **options, acc_dtype=torch.bfloat16)
+    assert over_bound(y[0], t[0], ref[0], "rss_scaled", rss[0]) >= 2
+
