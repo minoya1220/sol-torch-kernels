@@ -21,99 +21,112 @@ from cutlass.cute.runtime import make_ptr
 from sol_eval.measure import L2_BUFFER_SIZE, measure
 
 THREADS = 256
-UNROLL = 4  # 16-byte vectors per thread per step, so that each thread has 4 loads in flight
+UNROLL = 8  # 16-byte vectors per thread per step, so that each thread has 8 loads in flight
 WORDS = 4  # Int32 words in one 16-byte vector
+STEP_BYTES = THREADS * UNROLL * WORDS * 4  # what one block moves in one step: 32 KiB
+BLOCK_STEPS = 16  # steps per block. Many short blocks let the hardware balance the SMs, as an op's grid does
 SINK = 0x5EED  # the xor of every word read is stored only if it equals this, which keeps the loads
 
 
 @lru_cache(maxsize=None)
 def compile_stream():
-    """One kernel for every ratio. Each thread runs `steps` steps; a step reads UNROLL vectors,
-    writes UNROLL vectors, or both. The reads and writes are spread evenly over the steps, in
-    the same order in every thread, and each read or write covers a contiguous span of the
-    grid, so every access is coalesced."""
+    """One kernel for every ratio. The stream is `steps` steps long; `reads` of them read a
+    block's STEP_BYTES and `writes` of them write it, spread evenly over the steps (one
+    Bresenham counter each). Block b runs steps b * BLOCK_STEPS onward, and the n-th read of
+    the whole stream reads the n-th STEP_BYTES of src, so every access is coalesced and each
+    block's reads and writes are contiguous."""
 
     @cute.kernel
-    def kernel(src: cute.Pointer, dst: cute.Pointer, reads: Int32, writes: Int32, steps: Int32,
-               n_threads: Int32):
+    def kernel(src: cute.Pointer, dst: cute.Pointer, reads: Int32, writes: Int32, steps: Int32):
         tidx, _, _ = cute.arch.thread_idx()
         bidx, _, _ = cute.arch.block_idx()
-        t = bidx * THREADS + tidx
+        first = bidx * BLOCK_STEPS
+        # where the Bresenham counters stand at this block's first step: steps * reads < 2^31
+        due_r, done_r = (first * reads) % steps, (first * reads) // steps
+        due_w, done_w = (first * writes) % steps, (first * writes) // steps
         acc = cute.make_rmem_tensor(cute.make_layout(WORDS), Int32)
         for k in cutlass.range_constexpr(WORDS):
             acc[k] = Int32(0)
-        due_r, due_w = Int32(0), Int32(0)  # Bresenham counters: `reads` reads in `steps` steps
-        done_r, done_w = Int32(0), Int32(0)
-        for _ in range(steps):
-            due_r += reads
-            if due_r >= steps:
-                due_r -= steps
-                regs = []
-                for u in cutlass.range_constexpr(UNROLL):
-                    r = cute.make_rmem_tensor(cute.make_layout(WORDS), Int32)
-                    p = src + ((done_r * UNROLL + u) * n_threads + t) * WORDS
-                    cute.autovec_copy(cute.make_tensor(p.align(16), cute.make_layout(WORDS)), r)
-                    regs.append(r)
-                for u in cutlass.range_constexpr(UNROLL):
-                    for k in cutlass.range_constexpr(WORDS):
-                        acc[k] = acc[k] ^ regs[u][k]
-                done_r += 1
-            due_w += writes
-            if due_w >= steps:
-                due_w -= steps
-                for u in cutlass.range_constexpr(UNROLL):
-                    p = dst + ((done_w * UNROLL + u) * n_threads + t) * WORDS
-                    cute.autovec_copy(acc, cute.make_tensor(p.align(16), cute.make_layout(WORDS)))
-                done_w += 1
+        for j in range(BLOCK_STEPS):
+            if first + j < steps:
+                due_r += reads
+                if due_r >= steps:
+                    due_r -= steps
+                    regs = []
+                    for u in cutlass.range_constexpr(UNROLL):
+                        r = cute.make_rmem_tensor(cute.make_layout(WORDS), Int32)
+                        p = src + ((done_r * UNROLL + u) * THREADS + tidx) * WORDS
+                        cute.autovec_copy(cute.make_tensor(p.align(16), cute.make_layout(WORDS)), r)
+                        regs.append(r)
+                    for u in cutlass.range_constexpr(UNROLL):
+                        for k in cutlass.range_constexpr(WORDS):
+                            acc[k] = acc[k] ^ regs[u][k]
+                    done_r += 1
+                due_w += writes
+                if due_w >= steps:
+                    due_w -= steps
+                    for u in cutlass.range_constexpr(UNROLL):
+                        p = dst + ((done_w * UNROLL + u) * THREADS + tidx) * WORDS
+                        cute.autovec_copy(acc, cute.make_tensor(p.align(16), cute.make_layout(WORDS)))
+                    done_w += 1
         x = acc[0] ^ acc[1] ^ acc[2] ^ acc[3]
         if x == SINK:
-            sink = cute.make_tensor(dst + t * WORDS, cute.make_layout(1))
+            sink = cute.make_tensor(dst + tidx * WORDS, cute.make_layout(1))
             sink[0] = x
 
     @cute.jit
     def launcher(src: cute.Pointer, dst: cute.Pointer, reads: Int32, writes: Int32, steps: Int32,
-                 n_threads: Int32, stream: cuda.CUstream):
-        kernel(src, dst, reads, writes, steps, n_threads).launch(
-            grid=((n_threads + THREADS - 1) // THREADS, 1, 1), block=(THREADS, 1, 1), stream=stream)
+                 stream: cuda.CUstream):
+        kernel(src, dst, reads, writes, steps).launch(
+            grid=((steps + BLOCK_STEPS - 1) // BLOCK_STEPS, 1, 1), block=(THREADS, 1, 1), stream=stream)
 
     p = make_ptr(Int32, 4096, cute.AddressSpace.gmem, assumed_align=16)
     one = Int32(1)
-    return cute.compile(launcher, p, p, one, one, one, one, cuda.CUstream(0))
+    return cute.compile(launcher, p, p, one, one, one, cuda.CUstream(0))
 
 
-def stream_shape(read_bytes: int, write_bytes: int, n_threads: int) -> tuple[int, int, int]:
-    """Steps that read and steps that write, and the step count, for a stream of about 1 GiB
-    in the ratio read_bytes : write_bytes. One step of the whole grid moves n_threads × UNROLL
-    vectors, so the ratio is kept to the nearest step."""
-    total = max(1, L2_BUFFER_SIZE // (n_threads * UNROLL * 16))
+def stream_shape(read_bytes: int, write_bytes: int) -> tuple[int, int, int]:
+    """Steps that read, steps that write, and the stream's length in steps, for about 1 GiB
+    moved in the ratio read_bytes : write_bytes, kept to the nearest step (1/32768)."""
+    total = L2_BUFFER_SIZE // STEP_BYTES
     reads = round(total * read_bytes / (read_bytes + write_bytes))
     return reads, total - reads, max(reads, total - reads)
 
 
 @lru_cache(maxsize=None)
-def _stream_gbps(reads: int, writes: int) -> float:
-    props = torch.cuda.get_device_properties()
-    n_threads = props.multi_processor_count * props.max_threads_per_multi_processor  # one full wave
-    steps = max(reads, writes)
-    words = n_threads * UNROLL * WORDS
+def _stream_gbps(reads: int, writes: int, steps: int) -> float:
     # a read-only stream still needs a dst for its sink, and a write-only one a src
-    src = torch.empty(max(reads, 1) * words, dtype=torch.int32, device="cuda")
-    dst = torch.empty(max(writes, 1) * words, dtype=torch.int32, device="cuda")
+    src = torch.empty(max(reads, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
+    dst = torch.empty(max(writes, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
     compiled = compile_stream()
 
     def launch(s, *, out):
         compiled(make_ptr(Int32, s.data_ptr(), cute.AddressSpace.gmem, assumed_align=16),
                  make_ptr(Int32, out.data_ptr(), cute.AddressSpace.gmem, assumed_align=16),
-                 reads, writes, steps, n_threads, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
+                 reads, writes, steps, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
     us = measure(launch, (src,), dst)
-    return (reads + writes) * words * 4 / us / 1e3
+    return (reads + writes) * STEP_BYTES / us / 1e3
 
 
 def stream_bandwidth(read_bytes: int, write_bytes: int) -> float:
     """GB/s of the stream kernel in the ratio read_bytes : write_bytes, timed as a kernel is."""
-    props = torch.cuda.get_device_properties()
-    n_threads = props.multi_processor_count * props.max_threads_per_multi_processor
-    reads, writes, _ = stream_shape(read_bytes, write_bytes, n_threads)
-    return _stream_gbps(reads, writes)
+    return _stream_gbps(*stream_shape(read_bytes, write_bytes))
+
+
+def main():
+    """The stream against torch's own kernels at the same ratios. A ceiling must not lose to them."""
+    n = 2**27
+    x, y = (torch.randn(n, dtype=torch.bfloat16, device="cuda") for _ in range(2))
+    torch_ops = [("read only", lambda a, *, out: torch.sum(a, out=out), (x,), torch.empty((), dtype=torch.bfloat16, device="cuda")),
+                 ("1:1", lambda a, *, out: out.copy_(a), (x,), torch.empty_like(x)),
+                 ("2:1", lambda a, b, *, out: torch.add(a, b, out=out), (x, y), torch.empty_like(x))]
+    for name, fn, inputs, out in torch_ops:
+        read, written = sum(t.nbytes for t in inputs), out.nbytes
+        torch_gbps = (read + written) / measure(fn, inputs, out) / 1e3
+        print(f"{name:>9}: stream {stream_bandwidth(read, written):6.1f} GB/s, torch {torch_gbps:6.1f} GB/s")
+
+
+if __name__ == "__main__":
+    main()
