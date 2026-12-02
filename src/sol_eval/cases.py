@@ -325,11 +325,8 @@ def move_dev_cases(dtypes: tuple) -> list[ReductionCase]:
 
 
 def move_heldout_cases(dtypes: tuple, count: int = 100) -> list[ReductionCase]:
-    """Cases from the same family as move_dev_cases, drawn from SOL_HELDOUT_SEED."""
-    seed = os.environ.get("SOL_HELDOUT_SEED")
-    if not seed:
-        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
-    rng = random.Random(seed + "-move")
+    """Cases from the same family as move_dev_cases, drawn from the held-out seed."""
+    rng = random.Random(heldout_seed() + "-move")
     cases = []
     for _ in range(count):
         ndim = rng.randint(1, 4)
