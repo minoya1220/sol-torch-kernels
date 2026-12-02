@@ -1,5 +1,6 @@
 """The error rule in sol_eval.check, on small CPU tensors."""
 
+import pytest
 import torch
 
 from sol_eval.cases import AttentionCase, Case
@@ -340,3 +341,54 @@ def test_16_bit_dq_between_key_blocks_fails():
     y = flash_attention_bwd(*inputs, **options, acc_dtype=torch.bfloat16)
     assert over_bound(y[0], t[0], ref[0], "rss_scaled", rss[0]) >= 2
 
+
+# gelu and mish backward add terms that cancel near one input, so they are measured against
+# the size of those terms. The formulas follow torch's kernels, evaluated in dtype.
+def gelu_backward(dy, x, dtype):
+    dy, x = dy.to(dtype), x.to(dtype)
+    pdf = torch.exp(-0.5 * x * x) * (0.5 * (2 / torch.pi) ** 0.5)
+    return dy * (0.5 * (1 + torch.erf(x * 0.5**0.5)) + x * pdf)
+
+
+def gelu_tanh_backward(dy, x, dtype):
+    dy, x = dy.to(dtype), x.to(dtype)
+    beta = (2 / torch.pi) ** 0.5
+    t = torch.tanh(beta * (x + 0.044715 * x * x * x))
+    return dy * (0.5 * (1 + t) + 0.5 * x * (1 - t * t) * beta * (1 + 3 * 0.044715 * x * x))
+
+
+def mish_backward(dy, x, dtype):
+    dy, x = dy.to(dtype), x.to(dtype)
+    t = torch.tanh(torch.log1p(torch.exp(x)))
+    return dy * (t + x * torch.sigmoid(x) * (1 - t * t))
+
+
+ACTIVATION_BACKWARDS = {"gelu_backward": gelu_backward, "gelu_tanh_backward": gelu_tanh_backward,
+                        "mish_backward": mish_backward}
+
+
+def activation_backward_case(name, dtype):
+    """Every value of dtype within 0.1 of the input where the terms cancel, and normal ones."""
+    root = {"gelu_backward": -0.7518, "gelu_tanh_backward": -0.7523, "mish_backward": -1.1924}[name]
+    g = torch.Generator().manual_seed(0)
+    near = torch.linspace(root - 0.1, root + 0.1, 4096).to(dtype).unique()
+    x = torch.cat([near, torch.randn(2**16, generator=g).to(dtype), 10 * torch.randn(2**12, generator=g).to(dtype)])
+    dy = torch.randn(x.shape, generator=g).to(dtype)
+    op = OPS[name]
+    return dy, x, op.torch_fn(dy, x), op.ref64(dy, x), op.sum_size(dy, x)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name", ACTIVATION_BACKWARDS)
+def test_a_float32_activation_backward_passes(name, dtype):
+    dy, x, t, ref, size = activation_backward_case(name, dtype)
+    y = ACTIVATION_BACKWARDS[name](dy, x, torch.float32).to(dtype)
+    assert compare(y, t, ref, OPS[name].rule, size) is None
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name", ACTIVATION_BACKWARDS)
+def test_an_activation_backward_in_16_bits_fails(name, dtype):
+    dy, x, t, ref, size = activation_backward_case(name, dtype)
+    y = ACTIVATION_BACKWARDS[name](dy, x, dtype)
+    assert over_bound(y, t, ref, OPS[name].rule, size) >= 2

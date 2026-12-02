@@ -100,6 +100,40 @@ def bwd_sum_size(Y, dY):
     return Y.abs() * (Y * dY).abs().sum(dim=-1, keepdim=True)
 
 
+def gelu_backward_size(dy, x):
+    # dy (cdf + x pdf), with cdf = (1 + erf) / 2: the result adds four terms, and erf near -1
+    # and the two halves near x = -0.75 cancel
+    dy, x = dy.double(), x.double()
+    pdf = torch.exp(-0.5 * x * x) * (0.5 * (2 / torch.pi) ** 0.5)
+    return dy.abs() * (0.5 * (1 + torch.erf(x * 0.5**0.5).abs()) + (x * pdf).abs())
+
+
+def gelu_tanh_backward_size(dy, x):
+    # dy ((1 + t) / 2 + x / 2 (1 - t^2) inner'), whose 1 + t and 1 - t^2 cancel as t nears -1
+    # or 1, and whose two halves cancel near x = -0.75
+    dy, x = dy.double(), x.double()
+    beta, kappa = (2 / torch.pi) ** 0.5, 0.044715
+    t = torch.tanh(beta * (x + kappa * x**3))
+    return dy.abs() * (0.5 * (1 + t.abs()) + (0.5 * x * beta * (1 + 3 * kappa * x * x)).abs() * (1 + t * t))
+
+
+def mish_backward_size(dy, x):
+    # dy (t + x sigmoid(x) (1 - t^2)) with t = tanh(softplus(x)): 1 - t^2 cancels for large
+    # x, and the two halves near x = -1.19
+    dy, x = dy.double(), x.double()
+    t = torch.tanh(F.softplus(x))
+    return dy.abs() * (t.abs() + (x * torch.sigmoid(x)).abs() * (1 + t * t))
+
+
+# The elementwise ops whose result is a sum of terms that can cancel: rule 3 of
+# docs/precision.md measures them against the size of those terms, as sum_scaled does
+ELEMENTWISE_SUM_SIZES = {
+    "gelu_backward": gelu_backward_size,
+    "gelu_tanh_backward": gelu_tanh_backward_size,
+    "mish_backward": mish_backward_size,
+}
+
+
 def elementwise(e: ElementwiseOp) -> Op:
     """The harness op for an entry of sol_kernels.elementwise_ops. Input i of a case comes
     from cases.make_input; a bool input is that tensor > 0. torch, run on meta tensors,
@@ -137,7 +171,8 @@ def elementwise(e: ElementwiseOp) -> Op:
     return Op(e.name, build, make_inputs, e.torch_fn, e.torch_fn, ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + out_meta(*xs).nbytes,
               make_out=lambda *xs: torch.empty_like(out_meta(*xs), device=xs[0].device),
-              rule="exact" if e.exact else "relative",
+              rule="exact" if e.exact else "sum_scaled" if e.name in ELEMENTWISE_SUM_SIZES else "relative",
+              sum_size=ELEMENTWISE_SUM_SIZES.get(e.name),
               dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if torch_accepts(c)],
               heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if torch_accepts(c)],
               perf_cases=perf_cases)
