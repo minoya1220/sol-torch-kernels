@@ -16,6 +16,7 @@ from sol_eval.cases import (AttentionCase, Case, ReductionCase, attention_dev_ca
                             softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases, heldout_cases,
                             make_attention_inputs, make_input, make_reduction_input, make_tensor, reduction_dev_cases,
                             reduction_heldout_cases)
+from sol_kernels.attention_bwd import attention_bwd_builder
 from sol_kernels.attention_fwd import attention_fwd_builder
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
@@ -357,25 +358,33 @@ def attention_torch(q, k, v, *, out, is_causal, scale):
     return out.copy_(attention_torch_call(q, k, v, is_causal=is_causal, scale=scale))
 
 
-def attention_probs64(q, k, v, *, is_causal, scale):
-    """The float64 softmax probabilities P, and the V they weight, for one batch, head and
-    block of query rows at a time, so that P fits on the card at the perf shapes. Yields
-    (batch, head, rows, P, V)."""
+def attention_scores64(q, k, *, is_causal, scale):
+    """The float64 scaled scores S, -inf where the mask hides a key, for one batch, head and
+    block of query rows at a time, so that S fits on the card at the perf shapes. Yields
+    (batch, head, rows, S)."""
     scale = q.shape[-1] ** -0.5 if scale is None else scale
     group = q.shape[1] // k.shape[1]
     sq, sk = q.shape[2], k.shape[2]
     block = max(1, 2**25 // sk)  # 256 MiB of float64 scores
     for b in range(q.shape[0]):
         for h in range(q.shape[1]):
-            kh, vh = k[b, h // group].double(), v[b, h // group].double()
+            kh = k[b, h // group].double()
             for start in range(0, sq, block):
                 rows = slice(start, min(start + block, sq))
                 s = q[b, h, rows].double() @ kh.T * scale
                 if is_causal:  # torch's causal mask: query i sees keys 0..i, also when Sq != Sk
                     i = torch.arange(rows.start, rows.stop, device=q.device)[:, None]
                     s.masked_fill_(torch.arange(sk, device=q.device) > i, float("-inf"))
-                e = (s - s.amax(dim=-1, keepdim=True)).exp()
-                yield b, h, rows, e / e.sum(dim=-1, keepdim=True), vh
+                yield b, h, rows, s
+
+
+def attention_probs64(q, k, v, *, is_causal, scale):
+    """The float64 softmax probabilities P, and the V they weight, a block of query rows at a
+    time as in attention_scores64. Yields (batch, head, rows, P, V)."""
+    group = q.shape[1] // k.shape[1]
+    for b, h, rows, s in attention_scores64(q, k, is_causal=is_causal, scale=scale):
+        e = (s - s.amax(dim=-1, keepdim=True)).exp()
+        yield b, h, rows, e / e.sum(dim=-1, keepdim=True), v[b, h // group].double()
 
 
 def attention_ref64(q, k, v, *, is_causal, scale):
@@ -424,6 +433,84 @@ ATTENTION_PERF_CASES = [AttentionCase(b, h, kv, s, s, d, dtype, causal, seed=1)
                         for causal in (False, True)]
 
 
+
+def attention_bwd_inputs(case: AttentionCase, gen: torch.Generator):
+    """q, k and v, the output O rounded from float64 to the input dtype, its gradient dO, and
+    the float32 log-sum-exp of each row's scaled scores, as the forward saves them."""
+    q, k, v = make_attention_inputs(case, gen)
+    do = torch.randn(q.shape, generator=gen, device=gen.device).to(q.dtype)
+    o = attention_ref64(q, k, v, is_causal=case.causal, scale=case.scale).to(q.dtype)
+    lse = torch.empty(q.shape[:3], dtype=torch.float32, device=q.device)
+    for b, h, rows, s in attention_scores64(q, k, is_causal=case.causal, scale=case.scale):
+        lse[b, h, rows] = s.logsumexp(dim=-1).float()
+    return q, k, v, o, do, lse
+
+
+def attention_bwd_torch(q, k, v, o, do, lse, *, out, is_causal, scale):
+    """torch's gradients at the input dtype: autograd through its forward and backward. It
+    recomputes O and the log-sum-exp itself."""
+    q, k, v = (t.detach().requires_grad_() for t in (q, k, v))
+    with torch.enable_grad():
+        y = attention_torch_call(q, k, v, is_causal=is_causal, scale=scale)
+        for g, t in zip(out, torch.autograd.grad(y, (q, k, v), do)):
+            g.copy_(t)
+
+
+def attention_bwd_torch_call(q, k, v, o, do, lse, *, is_causal, scale):
+    """torch's flash-attention backward alone, on the forward's O and log-sum-exp."""
+    empty = torch.empty(0, device=q.device)
+    return torch.ops.aten._scaled_dot_product_flash_attention_backward(
+        do, q, k, v, o, lse, empty, empty, q.shape[2], k.shape[2], 0.0, is_causal, empty, empty, scale=scale)
+
+
+def attention_grads64(q, k, v, o, do, *, is_causal, scale):
+    """Per block of query rows of attention_probs64: the float64 P, dP = dO V^T, dS = P (dP - D)
+    for D_i = sum_j P_ij dP_ij, the K and V they use and the norm of dO_i O_i over the head dim.
+    Yields (batch, head, kv_head, rows, P, dS, K, norm)."""
+    group = q.shape[1] // k.shape[1]
+    for b, h, rows, p, vh in attention_probs64(q, k, v, is_causal=is_causal, scale=scale):
+        dor = do[b, h, rows].double()
+        dp = dor @ vh.T
+        ds = p * (dp - (p * dp).sum(dim=-1, keepdim=True))
+        norm = (dor * o[b, h, rows].double()).norm(dim=-1, keepdim=True)
+        yield b, h, h // group, rows, p, ds, k[b, h // group].double(), norm
+
+
+def attention_bwd_ref64(q, k, v, o, do, lse, *, is_causal, scale):
+    """dQ = scale dS K, dK = scale dS^T Q and dV = P^T dO in float64, from q, k, v and dO alone."""
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    dq = torch.empty(q.shape, dtype=torch.float64, device=q.device)
+    dk = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    dv = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    for b, h, kvh, rows, p, ds, kh, _ in attention_grads64(q, k, v, o, do, is_causal=is_causal, scale=scale):
+        dq[b, h, rows] = scale * ds @ kh
+        dk[b, kvh] += scale * ds.T @ q[b, h, rows].double()
+        dv[b, kvh] += p.T @ do[b, h, rows].double()
+    return dq, dk, dv
+
+
+def attention_bwd_sum_size(q, k, v, o, do, lse, *, is_causal, scale):
+    """Each gradient is a sum of products, as O is in the forward. A correct 16-bit kernel
+    rounds every P_ij and dS_ij once to the input dtype, and takes D_i from the O it is given,
+    which is off by about eps |O| per element: dS_ij moves by P_ij times eps ||dO_i O_i||. These
+    roundings add up like a random walk, to the root sum of squares of the terms, except
+    D_i's in dQ_i: it is the same for every key of the row, so it adds up as |sum_j P_ij K_j|."""
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    dq = torch.empty(q.shape, dtype=torch.float64, device=q.device)
+    dk = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    dv = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    for b, h, kvh, rows, p, ds, kh, norm in attention_grads64(q, k, v, o, do, is_causal=is_causal, scale=scale):
+        qr, dor = q[b, h, rows].double(), do[b, h, rows].double()
+        dq[b, h, rows] = scale * (ds * ds @ (kh * kh) + (norm * (p @ kh)) ** 2).sqrt()
+        dk[b, kvh] += scale**2 * (ds * ds + (p * norm) ** 2).T @ (qr * qr)
+        dv[b, kvh] += (p * p).T @ (dor * dor)
+    return dq, dk.sqrt(), dv.sqrt()
+
+
+def attention_bwd_flops(q, k, v, o, do, lse, *, is_causal, scale):
+    """Five matmuls over the scored pairs: S = Q K^T again, dP = dO V^T, dV, dK and dQ."""
+    return attention_flops(q, k, v, is_causal=is_causal, scale=scale) * 5 // 2
+
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
@@ -441,4 +528,13 @@ OPS = {
                         instruction=lambda q, k, v: MMA_F32ACC[q.dtype],
                         options=lambda case: {"is_causal": case.causal, "scale": case.scale},
                         torch_backend=attention_backend),
+    "attention_bwd": Op("attention_bwd", attention_bwd_builder, attention_bwd_inputs, attention_bwd_torch,
+                        attention_bwd_torch_call, attention_bwd_ref64,
+                        make_out=lambda q, k, v, o, do, lse, **opts: (torch.empty_like(q), torch.empty_like(k),
+                                                                      torch.empty_like(v)),
+                        rule=("rss_scaled",) * 3, dev_cases=attention_dev_cases, heldout_cases=attention_heldout_cases,
+                        perf_cases=ATTENTION_PERF_CASES, sum_size=attention_bwd_sum_size, flops=attention_bwd_flops,
+                        instruction=lambda q, k, v, o, do, lse: MMA_F32ACC[q.dtype],
+                        options=lambda case: {"is_causal": case.causal, "scale": case.scale},
+                        torch_backend=lambda q, k, v, o, do, lse, **opts: attention_backend(q, k, v, **opts)),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
