@@ -79,6 +79,22 @@ def pow2(k):  # 2^k for -126 <= k <= 127, exactly
     return float_of((k + 127) << 23)
 
 
+# cumsum carries its sum as (s, c): c holds the rounding error of every add so far (TwoSum), and
+# the stored value is s + c. A scan's prefix passes through many adds at the full size of the
+# running sum (lanes, warps, tiles, chunks), and a plain float32 sum lost up to 4.8 ulps of it on
+# long rows of positive values; compensated, every element is within about half an ulp. Where s
+# is inf or NaN, c is meaningless and s is stored.
+def sum_combine(a, b):
+    s = a[0] + b[0]
+    b_part = s - a[0]
+    return s, a[1] + b[1] + ((a[0] - (s - b_part)) + (b[0] - b_part))
+
+
+def sum_finish(s):
+    finite = (bits_of(s[0]) & 0x7F800000) != 0x7F800000
+    return (select(finite, s[0] + s[1], s[0]),)
+
+
 def prod_finish(s):
     """m * 2^e in three steps of the same sign, so that only the last can round."""
     e = cutlass.max(cutlass.min(s[1], Int32(300)), Int32(-300))
@@ -88,8 +104,9 @@ def prod_finish(s):
 
 
 SCAN_OPS = [
-    ScanOp("cumsum", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0],),
-           lambda a, b: (a[0] + b[0],), first, lambda x, dim: torch.cumsum(x, dim)),
+    ScanOp("cumsum", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
+           lambda s, xs, i: sum_combine(s, (xs[0], Float32(0.0))), sum_combine, sum_finish,
+           lambda x, dim: torch.cumsum(x, dim)),
     ScanOp("cumprod", (Float32, Int32), lambda: (Float32(1.0), Int32(0)),
            lambda s, xs, i: prod_combine(s, normalized(xs[0], Int32(0))), prod_combine, prod_finish,
            lambda x, dim: torch.cumprod(x, dim)),
