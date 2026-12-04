@@ -116,8 +116,8 @@ def gather(x, index, out, dim, wrap=False):
 
 
 def take_along_dim(x, indices, out, dim):
-    """gather on x and indices broadcast to the output's shape, except along dim; a negative index
-    counts from the end."""
+    """gather on x and indices broadcast to the output's shape, except along dim; every index is
+    taken modulo x's size along dim, as torch's take_along_dim does, so none is out of range."""
     dim %= x.dim()
     shape = list(out.shape)
     shape[dim] = x.shape[dim]

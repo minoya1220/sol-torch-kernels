@@ -393,11 +393,11 @@ def expand_inputs(case, gen):
 
 
 def gather_inputs(case, gen, wrap=False):
-    """x and an index of x's shape but index_count(n) along dim; with wrap, some entries count
-    from the end."""
+    """x and an index of x's shape but index_count(n) along dim; with wrap, entries lie in
+    [-2n, 2n), since take_along_dim takes every index modulo n."""
     x = make_reduction_input(case, gen)
     n = x.shape[case.dim]
-    return x, random_index(gen, with_dim(x.shape, case.dim, index_count(n)), -n if wrap else 0, n)
+    return x, random_index(gen, with_dim(x.shape, case.dim, index_count(n)), -2 * n if wrap else 0, 2 * n if wrap else n)
 
 
 def index_select_inputs(case, gen):
@@ -668,6 +668,8 @@ def embedding_backward_inputs(case, gen):
 
 
 def embedding_backward(grad, indices):
+    if grad.shape[-1] == 0:  # torch's CUDA kernel faults with an illegal address on rows of no elements
+        return grad.new_zeros(num_weights(grad), 0)
     return torch.ops.aten.embedding_dense_backward(grad, indices, num_weights(grad), -1, False)
 
 

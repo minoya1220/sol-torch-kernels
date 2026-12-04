@@ -31,11 +31,12 @@ def test_reductions_build():
 
 
 def test_data_movement_builds():
-    # one case per kind of variant: a tiled transpose, an indexed copy, a scatter reduction with
+    # one case per kind of variant: a tiled transpose, an indexed copy, one that wraps its index, a scatter reduction with
     # its count, inner, outer and split scans, the compacting masked_select
     for name, case in [("contiguous", ReductionCase((63, 1021), 0, torch.bfloat16, layout="strided")),
                        ("cat", ReductionCase((7, 1021, 9), 1, torch.float16)),
                        ("gather", ReductionCase((63, 1021), -1, torch.int64)),
+                       ("take_along_dim", ReductionCase((63, 1021), 0, torch.float32)),
                        ("embedding", ReductionCase((63, 1021), None, torch.bfloat16)),
                        ("scatter_reduce_mean_exclude_self", ReductionCase((63, 1021), 0, torch.bfloat16)),
                        ("embedding_backward", ReductionCase((7, 63, 100), None, torch.bfloat16)),
