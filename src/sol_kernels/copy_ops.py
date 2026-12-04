@@ -13,6 +13,7 @@ undefined, as torch documents for scatter; the cases use indices without duplica
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import product
+from math import prod
 
 import torch
 import torch.nn.functional as F
@@ -81,13 +82,47 @@ def flip(x, out, dims):
     return [Piece(tuple(x.shape), View(0, offset, strides), whole(out, 1))]
 
 
+def flat_boxes(shape, a, b) -> list:
+    """The boxes, as (start, lengths) per dim, that cover elements a to b - 1 of shape in
+    row-major order: at most two per dim."""
+    if a >= b:
+        return []
+    if not shape:
+        return [((), ())]
+    inner = prod(shape[1:])
+    (i0, r0), (i1, r1) = divmod(a, inner), divmod(b, inner)
+    if i0 == i1:
+        return [((i0, *s), (1, *n)) for s, n in flat_boxes(shape[1:], r0, r1)]
+    boxes = []
+    if r0:
+        boxes += [((i0, *s), (1, *n)) for s, n in flat_boxes(shape[1:], r0, inner)]
+        i0 += 1
+    if i1 > i0:
+        boxes.append(((i0,) + (0,) * (len(shape) - 1), (i1 - i0, *shape[1:])))
+    if r1:
+        boxes += [((i1, *s), (1, *n)) for s, n in flat_boxes(shape[1:], 0, r1)]
+    return boxes
+
+
 def roll(x, out, shifts, dims):
     """For each rolled dim, out[k:] = x[:n - k] and out[:k] = x[n - k:], for k = shift mod n.
     Rolling several dims writes every combination of those ranges. Without dims, torch rolls the
-    flattened tensor, which needs a tensor that flattens to one stride."""
+    flattened tensor into a contiguous result: x's elements in row-major order from 0 to n - k
+    go to k onward, and the rest to the start, each range as the boxes of x's shape it covers."""
+    if dims is None and x.dim() == 0:
+        return roll(x.view(1), out.view(1), shifts, None)
     if dims is None:
-        assert x.is_contiguous(), "roll without dims takes a contiguous tensor"
-        return roll(x.view(-1), out.view(-1), shifts, (0,))
+        assert out.is_contiguous()
+        n = x.numel()
+        shift = (shifts if isinstance(shifts, int) else sum(shifts)) % max(n, 1)
+        flat = [prod(x.shape[d + 1:]) for d in range(x.dim())]
+        pieces = []
+        for a, b, move in ((0, n - shift, shift), (n - shift, n, shift - n)):
+            for start, lengths in flat_boxes(tuple(x.shape), a, b):
+                src = sum(c * s for c, s in zip(start, x.stride()))
+                dst = sum(c * s for c, s in zip(start, flat)) + move
+                pieces.append(Piece(lengths, View(0, src, tuple(x.stride())), View(1, dst, tuple(flat))))
+        return pieces
     ranges = []  # per dim, (length, src start, dst start) of each range
     for d in range(x.dim()):
         n = x.shape[d]
