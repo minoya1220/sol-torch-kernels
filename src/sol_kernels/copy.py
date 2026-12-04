@@ -11,7 +11,8 @@ A piece may also take one coordinate from an index tensor: along one dim, the co
 src side (gather, index_select, embedding) or on the dst side (scatter) is read from an int64
 tensor that broadcasts to the piece's shape. That side's view has stride 0 along the dim,
 and the kernel adds index * the dim's stride. An index outside [0, n) traps the kernel, as
-torch's CUDA kernels fail a device assert; a negative one is first wrapped where torch wraps it.
+torch's CUDA kernels fail a device assert, except in take_along_dim, where torch takes every
+index modulo n.
 
 A piece may instead reduce into a float32 dst (scatter_add, scatter_reduce, the embedding
 backward): each src element, widened to float32, is added to its dst element with an atomic add,
@@ -73,16 +74,19 @@ class Piece:
     indexed: str = "src"       # the side whose coordinate along the dim comes from index
     bound: int = 0             # the dim's size on that side; an index must lie in [0, bound)
     dim_stride: int = 0        # that side's stride along the dim
-    wrap: bool = False         # an index in [-bound, 0) counts from the end, as in take_along_dim
+    wrap: bool = False         # take every index modulo bound, as take_along_dim does
     reduce: str | None = None  # None to copy; else "add", "mul", "max", "min" or "count" into a float32 dst
 
 
 @cute.jit
 def index_offset(k, bound: Int32, dim_stride: Int32, wrap: cutlass.Constexpr):
-    """The element offset of index k along a dim of `bound` elements; traps if k is out of range."""
+    """The element offset of index k along a dim of `bound` elements; traps if k is out of range,
+    or with wrap takes k modulo bound, as torch's % does (a result in [0, bound))."""
     if cutlass.const_expr(wrap):
-        if k < 0:
-            k = k + Int64(bound)
+        if bound > 0:
+            k = k % Int64(bound)
+            if k < 0:
+                k = k + Int64(bound)
     if (k < 0) | (k >= bound):
         trap()
     return Int32(k) * dim_stride
