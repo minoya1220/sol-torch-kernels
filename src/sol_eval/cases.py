@@ -179,7 +179,7 @@ class ReductionCase:
     dtype: torch.dtype
     keepdim: bool = False
     layout: str = "contiguous"
-    values: str = "normal"  # make_tensor's, or "ties" (small integers) or "shifted" (1000 + randn)
+    values: str = "normal"  # make_tensor's, or "ties" (small integers), "shifted" (1000 + randn) or "near_one"
     seed: int = 0
     correction: int = 1
 
@@ -251,7 +251,7 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
     """The case's input, in its layout. Callers seed gen with case.seed."""
     shape = list(case.shape)
     dtype = torch.float32 if case.dtype == torch.bool else case.dtype
-    values = "normal" if case.values in ("ties", "shifted") else case.values
+    values = "normal" if case.values in ("ties", "shifted", "near_one") else case.values
     alloc = list(shape)  # the shape that is allocated, before the view
     if case.layout == "padded":
         alloc[-1] += 3
@@ -271,4 +271,55 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
         x.copy_((x * 2).round())
     elif case.values == "shifted":  # a mean far from 0: a variance taken as E[x^2] - E[x]^2 loses its digits
         x.add_(1000)
+    elif case.values == "near_one":  # products that neither vanish nor overflow over thousands of factors
+        x.mul_(0.01).add_(1)
     return x != 0 if case.dtype == torch.bool else x
+
+
+# the copies and indexing ops also take integers and bools, which they move without looking
+MOVE_DTYPES = DTYPES + (torch.int64, torch.bool)
+FLOAT_VALUES = ("wide", "special", "edge", "ties", "near_one")
+
+
+def move_dev_cases(dtypes: tuple) -> list[ReductionCase]:
+    """Cases for the copies, indexing ops, scatters and scans: the dim inner and outer, short to
+    very long (the scans' split path), non-contiguous and unaligned inputs, length-1 and empty
+    dims, and the value kinds. Each op keeps the ones torch takes."""
+    cases = []
+    for d in dtypes:
+        cases += [ReductionCase((63, n), -1, d) for n in (1, 3, 17, 100, 1021, 4099, 65536)]
+        cases += [ReductionCase((n, 63), 0, d) for n in (3, 17, 1021, 65536)]
+        cases += [
+            ReductionCase((7, 1021, 9), 1, d),
+            ReductionCase((5, 6, 7, 8), 2, d),
+            ReductionCase((1021, 1021), 0, d),
+            ReductionCase((63, 1021), None, d),
+            ReductionCase((2, 2**20 + 3), -1, d),  # a few long lines: split across blocks
+            ReductionCase((2**20 + 3, 5), 0, d),
+            ReductionCase((2**22,), 0, d),
+            ReductionCase((1, 1021), 0, d),  # length-1 dims
+            ReductionCase((5, 1, 7), 1, d),
+            ReductionCase((63, 0), -1, d),  # empty dims
+            ReductionCase((0, 63), 0, d),
+            ReductionCase((0, 63), -1, d),
+        ]
+        for dim in (-1, 0):
+            cases += [ReductionCase((63, 1021), dim, d, layout=layout) for layout in REDUCTION_LAYOUTS[1:]]
+            if d.is_floating_point:
+                cases += [ReductionCase((63, 1021), dim, d, values=v) for v in FLOAT_VALUES]
+    return cases
+
+
+def move_heldout_cases(dtypes: tuple, count: int = 100) -> list[ReductionCase]:
+    """Cases from the same family as move_dev_cases, drawn from the held-out seed."""
+    rng = random.Random(heldout_seed() + "-move")
+    cases = []
+    for _ in range(count):
+        ndim = rng.randint(1, 4)
+        shape = tuple(max(1, round(2 ** rng.uniform(0, 22 / ndim))) if rng.random() < 0.9 else 1 for _ in range(ndim))
+        dim = None if rng.random() < 0.1 else rng.randrange(-ndim, ndim)
+        dtype = rng.choice(dtypes)
+        layouts = REDUCTION_LAYOUTS if ndim > 1 else ("contiguous", "offset", "padded", "strided")
+        values = rng.choice(("normal", "normal") + (FLOAT_VALUES if dtype.is_floating_point else ()))
+        cases.append(ReductionCase(shape, dim, dtype, layout=rng.choice(layouts), values=values, seed=rng.getrandbits(63)))
+    return cases

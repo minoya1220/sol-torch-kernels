@@ -2,7 +2,7 @@
 
 import torch
 
-from sol_eval.cases import Case
+from sol_eval.cases import Case, ReductionCase
 from sol_eval.check import K, compare, error
 from sol_eval.ops import OPS
 
@@ -191,3 +191,92 @@ def test_a_variance_from_the_mean_of_squares_fails():
     naive = (x.square().sum(-1) - x.sum(-1).square() / n) / (n - 1)
     assert compare(two_pass, t, ref, "sum_scaled", sum_size) is None
     assert over_bound(naive, t, ref, "sum_scaled", sum_size) >= 2
+
+
+def scan_case(name, values, dtype, n=4099):
+    """Rows of a scan op's own inputs, torch's result, the reference and the sum sizes."""
+    op = OPS[name]
+    (x,) = op.make_inputs(ReductionCase((63, n), -1, dtype, values=values), torch.Generator().manual_seed(0))
+    o = {"dim": -1}
+    t = op.make_out(x, **o)
+    op.torch_fn(x, out=t, **o)
+    return x, t, op.ref64(x, **o), op.sum_size(x, **o)
+
+
+def scan_in(x, step, dtype, chains=1):
+    """An inclusive scan along the last dim with the running state kept in dtype. With chains > 1,
+    the row is cut into `chains` stretches, each scanned from the identity, and each stretch's
+    result then combined with the total of the stretches before it, as a multi-block kernel does."""
+    x = x.float()
+    out = torch.empty_like(x)
+    cut = -(-x.shape[1] // chains)
+    carry = None
+    for start in range(0, x.shape[1], cut):
+        s = None
+        for k in range(start, min(start + cut, x.shape[1])):
+            s = x[:, k].to(dtype).float() if s is None else step(s, x[:, k]).to(dtype).float()
+            out[:, k] = s if carry is None else step(carry, s).to(dtype).float()
+        carry = out[:, min(start + cut, x.shape[1]) - 1]
+    return out
+
+
+def test_a_float32_cumsum_in_another_order_passes_and_a_16_bit_one_fails():
+    for dtype in (torch.bfloat16, torch.float32):
+        x, t, ref, sum_size = scan_case("cumsum", "normal", dtype)
+        y = scan_in(x, torch.add, torch.float32, chains=16).to(dtype)
+        assert compare(y, t, ref, "sum_scaled", sum_size) is None
+        assert over_bound(scan_in(x, torch.add, torch.bfloat16).to(dtype), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_a_float32_cumprod_in_another_order_passes_and_a_16_bit_one_fails():
+    # factors near 1, so that the products neither vanish nor overflow along 4099 elements
+    x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32)
+    assert compare(scan_in(x, torch.mul, torch.float32, chains=16), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_in(x, torch.mul, torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_a_cumprod_bound_grows_no_faster_than_its_error():
+    # The bound allows (j - 1) / 2 float32 ulps at the j-th product; a product 16 ulps off at its
+    # 8th element is more than any correct float32 product of 8 factors can be.
+    x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32, n=8)
+    y = t.clone()
+    y[:, -1] *= 1 + 16 * torch.finfo(torch.float32).eps
+    assert compare(y, t, ref, "sum_scaled", sum_size) is not None
+
+
+def test_a_16_bit_logcumsumexp_state_fails():
+    x, t, ref, sum_size = scan_case("logcumsumexp", "normal", torch.float32)
+    step = lambda a, b: torch.logaddexp(a, b)
+    assert compare(scan_in(x, step, torch.float32, chains=16), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_in(x, step, torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def scatter_add_case():
+    """1024 src rows scattered into 4 rows: about 256 terms per place."""
+    op = OPS["scatter_add"]
+    gen = torch.Generator().manual_seed(0)
+    x = torch.randn(4, 64, generator=gen).bfloat16()
+    index = torch.randint(0, 4, (1024, 64), generator=gen)
+    src = torch.randn(1024, 64, generator=gen).bfloat16()
+    o = {"dim": 0}
+    t = op.make_out(x, index, src, **o)
+    op.torch_fn(x, index, src, out=t, **o)
+    return x, index, src, t, op.ref64(x, index, src, **o), op.sum_size(x, index, src, **o)
+
+
+def scatter_add_in(x, index, src, dtype, order):
+    """scatter_add along dim 0 with each place's running sum kept in dtype, adding the src rows
+    in the given order, as atomics might land."""
+    out = x.to(dtype).clone()
+    for i in order.tolist():
+        out.scatter_add_(0, index[i:i + 1], src[i:i + 1].to(dtype))
+    return out.to(x.dtype)
+
+
+def test_a_float32_scatter_add_in_any_order_passes_and_a_16_bit_one_fails():
+    # torch's own CUDA scatter_add on bf16 adds in bf16, so the check takes torch's float32
+    # result rounded to bf16 as torch's result, and a bf16 accumulation fails against it.
+    x, index, src, t, ref, sum_size = scatter_add_case()
+    order = torch.randperm(1024, generator=torch.Generator().manual_seed(1))
+    assert compare(scatter_add_in(x, index, src, torch.float32, order), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scatter_add_in(x, index, src, torch.bfloat16, order), t, ref, "sum_scaled", sum_size) >= 2

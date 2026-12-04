@@ -1,0 +1,127 @@
+"""Torch scans written as states and combine functions for scan_builder.
+
+Each entry gives the parts of its state, the identity state, how one element is folded in, how
+the state of a stretch merges with the state of the stretch after it, how a state turns into the
+values stored, and torch's call. Every function takes and returns DSL values: Float32 for values,
+Int32 for indices and counts. sol_eval.ops turns each entry into an op the harness checks and
+times.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import cutlass
+import torch
+from cutlass import Float32, Int32
+
+from sol_kernels.cute_utils import bits_of, float_of
+from sol_kernels.reduction_ops import lse_combine, lse_update, select
+
+INF = float("inf")
+
+
+@dataclass(frozen=True)
+class ScanOp:
+    name: str
+    state: tuple         # the DSL type of each part of the state
+    init: Callable       # () -> the state that combine leaves unchanged
+    update: Callable     # (state, xs, i) -> the state with element i of the line folded in
+    combine: Callable    # (earlier, later) -> the state of both stretches
+    finish: Callable     # state -> the values stored at the element
+    torch_call: Callable  # (*inputs, **options) -> torch's result
+    compact: bool = False  # store input 0 where input 1 is set, at the count before it (masked_select)
+
+
+def first(s):
+    return (s[0],)
+
+
+# cummax and cummin with their index, as torch picks them: the later element wins a tie, a NaN
+# wins over any number, and a later NaN over an earlier one. The state is (value, index); the
+# identity has index -1 and loses to everything.
+def scan_pick(better):
+    def combine(a, b):
+        a_nan, b_nan = a[0] != a[0], b[0] != b[0]
+        wins = (a[1] < 0) | ((b[1] >= 0) & (b_nan | (~a_nan & better(b[0], a[0]))))
+        return select(wins, b[0], a[0]), Int32(cutlass.select_(wins, Int32(b[1]), Int32(a[1])))
+
+    return combine
+
+
+cummax_combine = scan_pick(lambda b, a: b >= a)
+cummin_combine = scan_pick(lambda b, a: b <= a)
+
+# cumprod carries its product as m * 2^e, with m in [0.5, 1) and e an Int32, so that no product
+# of a stretch of the line underflows or overflows where the running product does not: in a scan,
+# a stretch's product can be tiny while the product before it is large, and a float32 product of
+# the stretch would round as a subnormal, or turn 0 and then NaN against an inf before it. Each
+# product of mantissas is one rounding; moving the exponent out is exact. 0, inf and NaN keep
+# their own value as m.
+def pick_int(cond, a, b):
+    return Int32(cutlass.select_(cond, Int32(a), Int32(b)))
+
+
+def normalized(m, e):
+    sub = (bits_of(m) & 0x7F800000) == 0  # 0 or subnormal: scale a subnormal into the normal range
+    m2 = select(sub, m * 16777216.0, m)
+    b = bits_of(m2)
+    ex = (b >> 23) & 0xFF
+    keep = (m == 0.0) | (ex == 0xFF)
+    mantissa = float_of((b & -2139095041) | 0x3F000000)  # the sign and fraction bits of m, exponent -1
+    return select(keep, m, mantissa), pick_int(keep, e, e - pick_int(sub, 24, 0) + ex - 126)
+
+
+def prod_combine(a, b):
+    return normalized(a[0] * b[0], a[1] + b[1])
+
+
+def pow2(k):  # 2^k for -126 <= k <= 127, exactly
+    return float_of((k + 127) << 23)
+
+
+# cumsum carries its sum as (s, c): c holds the rounding error of every add so far (TwoSum), and
+# the stored value is s + c. A scan's prefix passes through many adds at the full size of the
+# running sum (lanes, warps, tiles, chunks), and a plain float32 sum lost up to 4.8 ulps of it on
+# long rows of positive values; compensated, every element is within about half an ulp. Where s
+# is inf or NaN, c is meaningless and s is stored.
+def sum_combine(a, b):
+    s = a[0] + b[0]
+    b_part = s - a[0]
+    return s, a[1] + b[1] + ((a[0] - (s - b_part)) + (b[0] - b_part))
+
+
+def sum_finish(s):
+    finite = (bits_of(s[0]) & 0x7F800000) != 0x7F800000
+    return (select(finite, s[0] + s[1], s[0]),)
+
+
+def prod_finish(s):
+    """m * 2^e in three steps of the same sign, so that only the last can round."""
+    e = cutlass.max(cutlass.min(s[1], Int32(300)), Int32(-300))
+    a = e // 3
+    b = (e - a) // 2
+    return (s[0] * pow2(a) * pow2(b) * pow2(e - a - b),)
+
+
+SCAN_OPS = [
+    ScanOp("cumsum", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
+           lambda s, xs, i: sum_combine(s, (xs[0], Float32(0.0))), sum_combine, sum_finish,
+           lambda x, dim: torch.cumsum(x, dim)),
+    ScanOp("cumprod", (Float32, Int32), lambda: (Float32(1.0), Int32(0)),
+           lambda s, xs, i: prod_combine(s, normalized(xs[0], Int32(0))), prod_combine, prod_finish,
+           lambda x, dim: torch.cumprod(x, dim)),
+    ScanOp("cummax", (Float32, Int32), lambda: (Float32(-INF), Int32(-1)),
+           lambda s, xs, i: cummax_combine(s, (xs[0], Int32(i))), cummax_combine, lambda s: s,
+           lambda x, dim: tuple(torch.cummax(x, dim))),
+    ScanOp("cummin", (Float32, Int32), lambda: (Float32(INF), Int32(-1)),
+           lambda s, xs, i: cummin_combine(s, (xs[0], Int32(i))), cummin_combine, lambda s: s,
+           lambda x, dim: tuple(torch.cummin(x, dim))),
+    ScanOp("logcumsumexp", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update, lse_combine,
+           lambda s: (s[0] + cutlass.cute.math.log(s[1]),), lambda x, dim: torch.logcumsumexp(x, dim)),
+]
+
+# the count of set mask elements before each, and each selected element stored at that count
+MASKED_SELECT = ScanOp("masked_select", (Int32,), lambda: (Int32(0),),
+                       lambda s, xs, i: (s[0] + Int32(cutlass.select_(xs[1] != 0.0, Int32(1), Int32(0))),),
+                       lambda a, b: (a[0] + b[0],), first, lambda x, mask: torch.masked_select(x, mask),
+                       compact=True)
