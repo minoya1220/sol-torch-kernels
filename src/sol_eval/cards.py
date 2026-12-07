@@ -12,7 +12,8 @@ Sources:
   [whitepaper] NVIDIA RTX Blackwell GPU Architecture v1.1, Appendix tables 3 to 6:
                https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf
                "Peak BF16 Tensor TFLOPS with FP32 Accumulate" (dense, the first figure),
-               at the GPU Boost Clock. Over SMs × boost clock it is 512 FLOPs per SM per
+               at the GPU Boost Clock. "Peak FP16 Tensor TFLOPS with FP32 Accumulate" equals it
+               (RTX 5090: 209.5 for both). Over SMs × boost clock it is 512 FLOPs per SM per
                clock on every card listed: RTX 5090 209.5 / (170 × 2.407 GHz), RTX 5080
                112.6 / (84 × 2.617), RTX 5070 Ti 87.9 / (70 × 2.452), RTX 5070 61.7 /
                (48 × 2.512). The 5060 Ti is the same architecture; NVIDIA publishes no tensor
@@ -31,8 +32,8 @@ class Card:
 
 
 CARDS = {
-    # [compare] 448 GB/sec. [whitepaper] 512 bf16 FLOPs with fp32 accumulate per SM per clock.
-    "RTX 5060 Ti": Card(dram_gbps=448, flops_per_sm_clock={"bf16_f32acc": 512}),
+    # [compare] 448 GB/sec. [whitepaper] 512 bf16 or fp16 FLOPs with fp32 accumulate per SM per clock.
+    "RTX 5060 Ti": Card(dram_gbps=448, flops_per_sm_clock={"bf16_f32acc": 512, "fp16_f32acc": 512}),
 }
 
 
