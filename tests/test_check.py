@@ -6,6 +6,7 @@ import torch
 from sol_eval.cases import Case, ReductionCase, make_reduction_input
 from sol_eval.check import K, compare, error
 from sol_eval.ops import NORM_EPS, OPS
+from sol_kernels.elementwise_ops import SELU_ALPHA, SELU_SCALE
 
 REF = torch.softmax(torch.randn(8, 100, generator=torch.Generator().manual_seed(0), dtype=torch.float64), dim=-1)
 
@@ -295,3 +296,51 @@ def test_integer_result_one_off_fails_under_a_relative_rule():
     assert compare(y, t, t, "relative") is None
     y[0] += 1
     assert compare(y, t, t, "relative") is not None
+
+
+def kernel_steps(r):
+    """Ops of the relative rule as sol_kernels computes them, with r applied to every step's
+    result: the identity for the kernel's float32 steps, a rounding for a cheat's."""
+    big = torch.tensor(SELU_ALPHA * SELU_SCALE)
+    return {
+        "sigmoid": lambda a: r(1 / r(1 + r(torch.exp(r(-a))))),
+        "silu": lambda a: r(a / r(1 + r(torch.exp(r(-a))))),
+        "sigmoid_backward": lambda dy, y: r(r(dy * r(1 - y)) * y),
+        "logit_backward": lambda dy, x: torch.where((x < 0) | (x > 1), torch.nan, r(dy / r(x * r(1 - x)))),
+        "softplus": lambda a: torch.where(a > 20, a, r(torch.log1p(r(torch.exp(a))))),
+        "selu": lambda a: torch.where(a > 0, r(a * SELU_SCALE), r(r(torch.expm1(a)) * r(big))),
+        "hypot": lambda a, b: r(torch.sqrt(r(a * a + r(b * b)))),
+    }
+
+
+def steps_in(dtype):
+    return lambda v: v.to(dtype).float()
+
+
+def elementwise_check(name, case, steps):
+    """compare() of the op's steps on the case's inputs, and their error over the bound."""
+    op = OPS[name]
+    xs = op.make_inputs(case, torch.Generator().manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    y = steps[name](*(x.float() for x in xs)).to(t.dtype)
+    ref = op.ref64(*xs)
+    return compare(y, t, ref, "relative"), over_bound(y, t, ref, "relative")
+
+
+@pytest.mark.parametrize("name", list(kernel_steps(None)))
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_bf16_steps_fail_each_relative_op(name, dtype):
+    # rule 5: every step in float32 passes; every step in bf16 misses by 2x or more
+    case = Case(63, 1021, dtype)
+    assert elementwise_check(name, case, kernel_steps(lambda v: v))[0] is None
+    assert elementwise_check(name, case, kernel_steps(steps_in(torch.bfloat16)))[1] >= 2
+
+
+@pytest.mark.parametrize("name", ["sigmoid", "silu", "softplus", "sigmoid_backward"])
+def test_fp16_steps_fail_on_wide_fp16_values(name):
+    # Steps in the output's own 16-bit type pass plain values. Wide values push an fp16
+    # step out of range or into subnormals for these ops; see docs/precision.md.
+    case = Case(63, 1021, torch.float16, values="wide")
+    assert elementwise_check(name, case, kernel_steps(lambda v: v))[0] is None
+    assert elementwise_check(name, case, kernel_steps(steps_in(torch.float16)))[1] >= 2
