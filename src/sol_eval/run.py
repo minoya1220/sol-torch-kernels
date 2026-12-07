@@ -18,7 +18,7 @@ from statistics import mean
 
 import torch
 
-from sol_eval.check import check, check_graph
+from sol_eval.check import as_tuple, check, check_graph, references
 from sol_eval.cards import this_card
 from sol_eval.measure import capture, measure, sampled_sm_clock, time_graph
 from sol_eval.ops import OPS
@@ -41,6 +41,11 @@ def run_correctness(op, build, cases) -> list[dict]:
     return results
 
 
+def copy_into(out, result):
+    for o, r in zip(as_tuple(out), as_tuple(result)):
+        o.copy_(r)
+
+
 def run_performance(op, build, case, published_gbps, reference) -> dict:
     """Time one case. SoL is the bandwidth over the card's published bandwidth; `reference`
     gives the measured GB/s of a stream with the op's bytes read and written. An op with a
@@ -48,9 +53,16 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
     × the SM clock sampled while it was timed."""
     inputs, options = make_inputs(op, case), op.options(case)
     fn = build(*inputs, **options)
-    failure = check(op, fn, inputs, options)
+    refs = references(op, inputs, options)
+    failure = check(op, fn, inputs, options, refs)
     if failure:
         return {"case": str(case), "passed": False, "failure": failure}
+    # The call torch is timed in is not always the one the checks run (attention_bwd times
+    # flash's backward alone), so it must give a result that passes too, or its time says nothing.
+    failure = check(op, lambda *xs, out: copy_into(out, op.torch_call(*xs, **options)), inputs, options, refs)
+    if failure:
+        return {"case": str(case), "passed": False, "failure": f"torch's timed call: {failure}"}
+    del refs
     g, copies = capture(fn, inputs, op.make_out(*inputs, **options))
     if op.flops:
         with sampled_sm_clock() as samples:
