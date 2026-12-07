@@ -697,16 +697,23 @@ def attention_bwd_sum_size(q, k, v, o, do, lse, *, is_causal, scale):
     rounds every P_ij and dS_ij once to the input dtype, and takes D_i from the O it is given,
     which is off by about eps |O| per element: dS_ij moves by P_ij times eps ||dO_i O_i||. These
     roundings add up like a random walk, to the root sum of squares of the terms, except
-    D_i's in dQ_i: it is the same for every key of the row, so it adds up as |sum_j P_ij K_j|."""
+    D_i's in dQ_i: it is the same for every key of the row, so it adds up as |sum_j P_ij K_j|.
+    Below the dtype's smallest normal, rounding is no longer relative but in fixed steps, the
+    smallest normal's ulp: a P or dS there may be off by as much as one at the smallest normal
+    is. In fp16 (smallest normal 6.1e-5) that decides keys whose dS terms are all subnormal."""
     scale = q.shape[-1] ** -0.5 if scale is None else scale
+    tiny = torch.finfo(q.dtype).tiny
     dq = torch.empty(q.shape, dtype=torch.float64, device=q.device)
     dk = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
     dv = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
     for b, h, kvh, rows, p, ds, kh, norm in attention_grads64(q, k, v, o, do, is_causal=is_causal, scale=scale):
         qr, dor = q[b, h, rows].double(), do[b, h, rows].double()
-        dq[b, h, rows] = scale * (ds * ds @ (kh * kh) + (norm * (p @ kh)) ** 2).sqrt()
-        dk[b, kvh] += scale**2 * (ds * ds + (p * norm) ** 2).T @ (qr * qr)
-        dv[b, kvh] += (p * p).T @ (dor * dor)
+        # what rounding P and dS may move them by, in units of eps; a value that is exactly 0,
+        # as P is where the causal mask hides a key, rounds exactly
+        p_r, ds_r = (torch.where(x == 0, 0.0, x.abs().clamp_min(tiny)) for x in (p, ds))
+        dq[b, h, rows] = scale * (ds_r * ds_r @ (kh * kh) + (norm * (p @ kh)) ** 2).sqrt()
+        dk[b, kvh] += scale**2 * (ds_r * ds_r + (p * norm) ** 2).T @ (qr * qr)
+        dv[b, kvh] += (p_r * p_r).T @ (dor * dor)
     return dq, dk.sqrt(), dv.sqrt()
 
 
