@@ -40,6 +40,9 @@ class ReductionOp:
     epilogue: Callable | None = None  # (xs, values, params) -> one element of the full-size output,
                                       # or a tuple with one element of each
     full_outputs: int = 1  # how many full-size outputs the epilogue writes
+    columns: Callable | None = None  # (xs, values, params) -> a fused op's terms at one element,
+                                     # each summed over the rows into a column output
+    column_outputs: int = 0
     bool_input: bool = False  # also checked on bool inputs
 
 

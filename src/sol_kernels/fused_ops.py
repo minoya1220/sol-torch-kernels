@@ -13,6 +13,7 @@ RoPE and the AdamW step have their own kernels (rope.py, adamw.py). sol_eval/fus
 these into ops the harness checks and times.
 """
 
+from dataclasses import replace
 from functools import lru_cache
 
 import cutlass.cute as cute
@@ -280,14 +281,28 @@ def add_layer_norm_dx(xs, v, p):
     return r * (w * dy - v[0] - (s - mu) * r * r * (v[1] - mu * v[0])) + ds
 
 
-ADD_NORM_DX = {
-    kind: ReductionOp(f"add_{kind}_norm_dx", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
+# The weight's gradient sum(dy (s - mu) r) and the bias's sum(dy) over the rows, as column
+# sums of the same pass; rms has no mu and no bias.
+def add_rms_norm_dw(xs, v, p):
+    dy, s, w, ds, r = xs
+    return (dy * s * r,)
+
+
+def add_layer_norm_dw(xs, v, p):
+    dy, s, w, ds, mu, r = xs
+    return dy * (s - mu) * r, dy
+
+
+ADD_NORM_BWD = {
+    kind: ReductionOp(f"add_{kind}_norm_bwd", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
                       lambda s, xs, i: (s[0] + xs[2] * xs[0], s[1] + xs[2] * xs[0] * xs[1]),
                       lambda a, b: (a[0] + b[0], a[1] + b[1]), lambda s, n, p: (s[0] / n, s[1] / n), None,
-                      reduce_inputs=3, epilogue=epilogue)
-    for kind, epilogue in (("rms", add_rms_norm_dx), ("layer", add_layer_norm_dx))
+                      reduce_inputs=3, epilogue=epilogue, columns=columns, column_outputs=n_col)
+    for kind, epilogue, columns, n_col in (("rms", add_rms_norm_dx, add_rms_norm_dw, 1),
+                                           ("layer", add_layer_norm_dx, add_layer_norm_dw, 2))
 }
-# the weight's gradient sum(dy (s - mu) r) and the bias's sum(dy) over the rows; rms has no mu
+# where one pass doesn't fit: the same row pass without the column sums, then the column sums
+# as a reduction over the rows
 ADD_NORM_DW = {
     "rms": ReductionOp("add_rms_norm_dw", (Float32,), lambda: (Float32(0.0),),
                        lambda s, xs, i: (s[0] + xs[0] * xs[1] * xs[2],), lambda a, b: (a[0] + b[0],),
@@ -303,10 +318,17 @@ def add_norm_bwd_builder(kind: str, dy, ds, s, w, *stats):
     ds (the sum's), from the saved sum s and statistics: the gradient of x (which is also the
     residual's), then the weight's, then for layer the bias's. stats is (rstd,) for rms and
     (mean, rstd) for layer, each with a trailing dim of 1."""
-    rows = tuple(range(s.dim() - 1))
-    dx = reduction_builder(ADD_NORM_DX[kind], dy, s, w, ds, *stats, dims=(s.dim() - 1,), outs_like=(meta(s.shape, s.dtype),))
-    dw = reduction_builder(ADD_NORM_DW[kind], dy, s, *stats, dims=rows,
-                           outs_like=(meta(w.shape, w.dtype),) * len(ADD_NORM_DW[kind].state))
+    op = ADD_NORM_BWD[kind]
+    last, n_col = s.dim() - 1, op.column_outputs
+    one_pass = reduction_builder(op, dy, s, w, ds, *stats, dims=(last,),
+                                 outs_like=(meta(s.shape, s.dtype),) + (meta(w.shape, w.dtype),) * n_col)
+    if one_pass is not None:
+        return lambda dy, ds, s, w, *stats, out: one_pass(dy, s, w, ds, *stats, out=out)
+
+    dx = reduction_builder(replace(op, columns=None, column_outputs=0), dy, s, w, ds, *stats, dims=(last,),
+                           outs_like=(meta(s.shape, s.dtype),))
+    dw = reduction_builder(ADD_NORM_DW[kind], dy, s, *stats, dims=tuple(range(last)),
+                           outs_like=(meta(w.shape, w.dtype),) * n_col)
 
     def fn(dy, ds, s, w, *stats, out):
         dx(dy, s, w, ds, *stats, out=out[:1])
