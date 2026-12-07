@@ -126,9 +126,12 @@ def elementwise(e: ElementwiseOp) -> Op:
 
     def ref64(*xs):
         # an integer or bool output is checked against torch exactly and needs no reference
-        if not out_meta(*xs).is_floating_point():
+        out = out_meta(*xs)
+        if not out.is_floating_point():
             return e.torch_fn(*xs)
-        return e.torch_fn(*(x if x.dtype == torch.bool else x.double() for x in xs))
+        # torch converts each input to the output's dtype before computing, so an int64 too
+        # large for fp16 is inf there, and the reference takes the same values
+        return e.torch_fn(*(x if x.dtype == torch.bool else x.to(out.dtype).double() for x in xs))
 
     def wanted(case):
         """Whether the op is checked on this case: torch must accept the inputs' dtypes in the
