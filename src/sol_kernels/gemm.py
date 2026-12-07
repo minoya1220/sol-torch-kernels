@@ -78,10 +78,11 @@ def vector_width(t: torch.Tensor, contiguous_dim: int) -> int:
 
 @lru_cache(maxsize=None)
 def compile_kernel(dtype: torch.dtype, a_k_major: bool, b_k_major: bool, vec_a: int, vec_b: int, vec_c: int,
-                   tile: Tile, epilogue: Callable | None, extra_dtypes: tuple):
+                   tile: Tile, epilogue: Callable | None, extra_dtypes: tuple, extra_zeros: tuple):
     """The kernel for one variant. A is (M, K, L), B is (N, K, L) and the output (M, N, L), CuTe's
     order; a_k_major says A has stride 1 along K (else along M), b_k_major the same for B (else
-    along N). Shapes, strides and addresses are run-time values."""
+    along N). Shapes, strides and addresses are run-time values, except that extra_zeros says
+    which of each extra's strides along (M, N, L) are 0, which the kernel then knows."""
     elem = CUTE_DTYPES[dtype]
     threads = 32 * tile.warps_m * tile.warps_n
     bM, bN, bK = tile.m, tile.n, tile.k
@@ -267,11 +268,11 @@ def compile_kernel(dtype: torch.dtype, a_k_major: bool, b_k_major: bool, vec_a: 
                 if cutlass.const_expr(epilogue is not None):
                     m, n = tDcC[i]
                     xs = []
+                    # Past the edges, where nothing is stored, an extra is read at the edge, so that the
+                    # read needs no branch: then a bias's rows, all at one address, load once.
+                    m_in, n_in = cutlass.select_(m < M, m, M - 1), cutlass.select_(n < N, n, N - 1)
                     for j in cutlass.range_constexpr(len(extra_types)):
-                        x = Float32(0.0)
-                        if (m < M) & (n < N):  # an extra has no element past the edges
-                            x = extras[j][m, n, batch].to(Float32)
-                        xs.append(x)
+                        xs.append(extras[j][m_in, n_in, batch].to(Float32))
                     y = epilogue(y, *xs)
                 rOut[i] = y.to(elem)
             # each copy holds vec_c outputs of one row, all inside or all outside, as vec_c divides N
@@ -297,7 +298,8 @@ def compile_kernel(dtype: torch.dtype, a_k_major: bool, b_k_major: bool, vec_a: 
                                                    else (1, b_row, b_batch)))
         mC = cute.make_tensor(pC, cute.make_layout(
             (M, N, L), stride=(cute.assume(c_strides[0], divby=vec_c), 1, cute.assume(c_strides[1], divby=vec_c))))
-        extras = tuple(cute.make_tensor(p, cute.make_layout((M, N, L), stride=s)) for p, s in zip(pExtras, extra_strides))
+        extras = tuple(cute.make_tensor(p, cute.make_layout((M, N, L), stride=tuple(0 if z else x for z, x in zip(zs, s))))
+                       for p, s, zs in zip(pExtras, extra_strides, extra_zeros))
 
         sA_layout, sA_swizzle = smem_layout(a_k_major, bM)
         sB_layout, sB_swizzle = smem_layout(b_k_major, bN)
@@ -401,7 +403,7 @@ def gemm_builder(a: torch.Tensor, b: torch.Tensor, *extras: torch.Tensor, out_li
     while vec_c > 1 and (N % vec_c or c_strides[0] % vec_c or c_strides[1] % vec_c):
         vec_c //= 2
     compiled = compile_kernel(a.dtype, a_k_major, b_k_major, vec_a, vec_b, vec_c, tile, epilogue,
-                              tuple(x.dtype for x in extras))
+                              tuple(x.dtype for x in extras), tuple(tuple(s == 0 for s in t) for t in extra_strides))
     raster = raster_factor(-(-N // tile.n))
     elem = CUTE_DTYPES[a.dtype]
     extra_types = [ELEMENTWISE_DTYPES[x.dtype] for x in extras]
