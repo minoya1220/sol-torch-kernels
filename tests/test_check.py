@@ -442,8 +442,11 @@ def test_the_attention_bwd_reference_is_float64_autograd():
 
 def test_a_correct_flash_backward_passes():
     # GQA, causal with Sq != Sk, and q times 30, whose softmax is near one-hot
+    # The last has keys whose every dS term is below fp16's smallest normal, where rounding
+    # goes in fixed steps: under a bound of relative roundings alone it failed by 1.27x.
     for case in (AttentionCase(1, 4, 2, 333, 1000, 64, torch.bfloat16, causal=True),
-                 AttentionCase(1, 2, 2, 257, 257, 128, torch.float16, values="wide")):
+                 AttentionCase(1, 2, 2, 257, 257, 128, torch.float16, values="wide"),
+                 AttentionCase(2, 4, 4, 257, 257, 64, torch.float16, values="wide")):
         inputs, options, t, ref, rss = attention_bwd_case(case)
         for y, t, ref, rss in zip(flash_attention_bwd(*inputs, **options), t, ref, rss):
             assert compare(y, t, ref, "rss_scaled", rss) is None
