@@ -1,4 +1,4 @@
-"""The measured bandwidth ceiling for an op: a kernel that only moves bytes, reading and
+"""The measured bandwidth reference for an op: a kernel that only moves bytes, reading and
 writing in the op's ratio, with the reads and writes interleaved as an op interleaves them.
 
 DRAM loses time turning the bus around between reads and writes, so a stream that only
@@ -6,7 +6,8 @@ reads runs faster than a copy. An op is compared against a stream with its own r
 reduction, which reads N bytes and writes almost nothing, against a read-only stream, and
 softmax's backward, which reads two tensors and writes one, against a 2:1 stream.
 
-This is harness code, not a kernel under test, so the ceiling never runs impl code.
+This is harness code, not a kernel under test, so the reference never runs impl code.
+It is a reference, not a ceiling: an op above 1.00 of it beat the reference, nothing more.
 """
 
 from functools import lru_cache
@@ -24,7 +25,7 @@ THREADS = 256
 UNROLL = 8  # 16-byte vectors per thread per step, so that each thread has 8 loads in flight
 WORDS = 4  # Int32 words in one 16-byte vector
 STEP_BYTES = THREADS * UNROLL * WORDS * 4  # what one block moves in one step: 32 KiB
-# steps per block, each timed; the ceiling is the fastest. Long blocks give a 1:1 stream only
+# steps per block, each timed; the reference is the fastest. Long blocks give a 1:1 stream only
 # about 5 waves of blocks on a 36-SM card, so its last wave runs part empty: at 16 steps the
 # stream lost 1% to torch's copy and 0.6% to its add, while the read-only stream, at 9.5 waves,
 # beat torch's sum. Shorter blocks leave a smaller tail; torch's own grids are made of small blocks.
@@ -121,7 +122,7 @@ def stream_bandwidth(read_bytes: int, write_bytes: int) -> float:
 
 
 def main():
-    """The stream against torch's own kernels at the same ratios. A ceiling must not lose to them."""
+    """The stream against torch's own kernels at the same ratios."""
     n = 2**27
     x, y = (torch.randn(n, dtype=torch.bfloat16, device="cuda") for _ in range(2))
     torch_ops = [("read only", lambda a, *, out: torch.sum(a, 0, out=out), (x,), torch.empty((), dtype=torch.bfloat16, device="cuda")),

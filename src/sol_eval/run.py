@@ -41,8 +41,8 @@ def run_correctness(op, build, cases) -> list[dict]:
     return results
 
 
-def run_performance(op, build, case, published_gbps, ceiling) -> dict:
-    """Time one case. SoL is the bandwidth over the card's published bandwidth; `ceiling`
+def run_performance(op, build, case, published_gbps, reference) -> dict:
+    """Time one case. SoL is the bandwidth over the card's published bandwidth; `reference`
     gives the measured GB/s of a stream with the op's bytes read and written. An op with a
     FLOP count also gets compute SoL: its FLOP/s over SMs × the card's FLOPs per SM per clock
     × the SM clock sampled while it was timed."""
@@ -66,9 +66,9 @@ def run_performance(op, build, case, published_gbps, ceiling) -> dict:
     nbytes = op.nbytes(*inputs, **options)
     out = op.make_out(*inputs, **options)
     written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
-    gbps, ceiling_gbps = nbytes / us / 1e3, ceiling(nbytes - written, written)
+    gbps, reference_gbps = nbytes / us / 1e3, reference(nbytes - written, written)
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
-              "sol": gbps / published_gbps, "ceiling_gbps": ceiling_gbps, "of_ceiling": gbps / ceiling_gbps,
+              "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
               "torch_us": torch_us, "speedup": torch_us / us}
     if op.flops:
         sm_mhz = mean(samples)
@@ -109,12 +109,12 @@ def print_op(report):
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
     compute = any("compute_sol" in r for r in report["performance"])
-    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ceiling':>8} {'of ceil':>8} {'torch us':>9} {'speedup':>8}"
+    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8} {'torch us':>9} {'speedup':>8}"
           + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8}" if compute else ""))
     for r in report["performance"]:
         if r["passed"]:
-            print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['ceiling_gbps']:>8.0f} "
-                  f"{r['of_ceiling']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
+            print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
+                  f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
                   + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
@@ -122,16 +122,16 @@ def print_op(report):
 
 def print_summary(reports):
     """One line per op, where the time went, then every failure."""
-    print(f"{'op':<14} {'correct':>9}  {'SoL':>11}  {'of ceiling':>11}  {'speedup':>11}  {'compute SoL':>11}  {'SM MHz':>9}")
+    print(f"{'op':<14} {'correct':>9}  {'SoL':>11}  {'of reference':>12}  {'speedup':>11}  {'compute SoL':>11}  {'SM MHz':>9}")
     for report in reports:
         correctness, perf = report["correctness"], report["performance"]
         timed = [r for r in perf if r["passed"]]
-        sol, of_ceiling, speedup, compute_sol = (
+        sol, of_reference, speedup, compute_sol = (
             f"{min(r[k] for r in timed):.2f}-{max(r[k] for r in timed):.2f}" if timed and k in timed[0] else "-"
-            for k in ("sol", "of_ceiling", "speedup", "compute_sol"))
+            for k in ("sol", "of_reference", "speedup", "compute_sol"))
         sm_mhz = f"{min(r['sm_mhz'] for r in timed):.0f}-{max(r['sm_mhz'] for r in timed):.0f}" if timed and "sm_mhz" in timed[0] else "-"
         passed = sum(r["passed"] for r in correctness)
-        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>11}  {of_ceiling:>11}  {speedup:>11}  {compute_sol:>11}  {sm_mhz:>9}")
+        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>11}  {of_reference:>12}  {speedup:>11}  {compute_sol:>11}  {sm_mhz:>9}")
     compile_s, run_s = sum(r["compile_s"] for r in reports), sum(r["run_s"] for r in reports)
     print(f"{compile_s:.0f} s compiling, {run_s:.0f} s checking and timing")
     for report in reports:
@@ -155,7 +155,7 @@ def main() -> int:
     reports = [run_op(OPS[name], args.heldout, published) for name in names]
 
     print(f"{torch.cuda.get_device_name()}, published bandwidth {published:.0f} GB/s (SoL is against this); "
-          f"copy ceiling {stream_bandwidth(1, 1):.0f} GB/s")
+          f"copy reference {stream_bandwidth(1, 1):.0f} GB/s")
     if args.all:
         print_summary(reports)
     else:
