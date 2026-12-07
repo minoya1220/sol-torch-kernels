@@ -21,10 +21,10 @@ from sol_kernels.attention_bwd import attention_bwd_builder
 from sol_kernels.attention_fwd import attention_fwd_builder
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
+from sol_kernels.norm_bwd import layer_norm_bwd_builder, rms_norm_bwd_builder
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (AMAX_BWD, LAYER_NORM, NORM_INF_BWD, REDUCTION_OPS, RMS_NORM, STD_BWD, VAR_BWD,
-                                       ReductionOp, layer_norm_bwd_builder, rms_norm_bwd_builder, sgn,
-                                       softmax_bwd_builder, softmax_fwd_builder)
+                                       ReductionOp, sgn, softmax_bwd_builder, softmax_fwd_builder)
 from sol_kernels.elementwise_ops import select as elementwise_select
 
 
