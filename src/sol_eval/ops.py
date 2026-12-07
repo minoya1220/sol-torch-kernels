@@ -94,6 +94,13 @@ def bwd_sum_size(Y, dY):
     return Y.abs() * (Y * dY).abs().sum(dim=-1, keepdim=True)
 
 
+def empty_on(meta: torch.Tensor, device) -> torch.Tensor:
+    """An empty tensor on the device with the meta tensor's strides, which the kernel is
+    built for. empty_like recomputes them: a cast of one padded row has a row stride past
+    its length on meta, and not after empty_like."""
+    return torch.empty_strided(meta.shape, meta.stride(), dtype=meta.dtype, device=device)
+
+
 def elementwise(e: ElementwiseOp) -> Op:
     """The harness op for an entry of sol_kernels.elementwise_ops. Input i of a case comes
     from cases.make_input; a bool input is that tensor > 0. torch, run on meta tensors,
@@ -146,7 +153,7 @@ def elementwise(e: ElementwiseOp) -> Op:
 
     return Op(e.name, build, make_inputs, e.torch_fn, e.torch_fn, ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + out_meta(*xs).nbytes,
-              make_out=lambda *xs: torch.empty_like(out_meta(*xs), device=xs[0].device),
+              make_out=lambda *xs: empty_on(out_meta(*xs), xs[0].device),
               rule="exact" if e.exact else "relative",
               dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if wanted(c)],
               heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if wanted(c)],
