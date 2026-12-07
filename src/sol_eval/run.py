@@ -209,8 +209,9 @@ def run_ops(names, heldout, published_gbps, jobs) -> list[dict]:
     16 GiB card, and it is timed with no other process on the GPU or a CPU core."""
     if jobs == 1:
         return [run_op(OPS[name], heldout, published_gbps) for name in names]
-    # spawn, not fork: a forked child cannot use the CUDA context its parent made
-    with multiprocessing.get_context("spawn").Pool(jobs) as pool:
+    # spawn, not fork: a forked child cannot use the CUDA context its parent made. The phase
+    # marks this process's wait, which gaps would otherwise report as time in no range.
+    with phase("workers"), multiprocessing.get_context("spawn").Pool(jobs) as pool:
         checked = pool.map(check_op, [(name, heldout) for name in names], chunksize=1)
         pool.close()
         pool.join()

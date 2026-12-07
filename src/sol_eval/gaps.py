@@ -8,7 +8,8 @@
 The GPU is busy while any kernel, copy, memset or graph runs, from any process. A gap is a
 stretch of at least --min-ms with none. The harness marks what each process is doing with
 NVTX ranges named "phase|op|kind" (see `phase` in run.py), paired per thread: cases, inputs, compile, check,
-torch.compile, timing, graph check, reference. Time in no range is start-up, imports, or Python
+torch.compile, timing, graph check, reference, and under --jobs, workers: the parent waiting
+for the worker processes. Time in no range is start-up, imports, or Python
 between phases.
 
 "By phase" gives, for each phase, the idle time during which at least one process was in
