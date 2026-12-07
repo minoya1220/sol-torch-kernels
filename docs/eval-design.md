@@ -27,7 +27,7 @@ The builder derives the vector width from the real pointer alignment of its tens
 
 For each case the harness computes:
 
-- `r`: the op in float64 on the case's input values, upcast (`torch.softmax(X.double())`, and the closed form `Y * (dY - sum(Y * dY))` for the backward);
+- `r`: the op in float64 on the case's input values, upcast (`torch.softmax(X.double())`, and the closed form `Y * (dY - sum(Y * dY))` for the backward). An elementwise op's inputs are first converted to the output's dtype, as torch converts them before computing: an int64 too large for fp16 is inf in both;
 - `t`: torch's own result at the case's dtype;
 - `y`: the kernel's result.
 
