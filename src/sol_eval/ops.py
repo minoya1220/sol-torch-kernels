@@ -11,8 +11,8 @@ from math import prod
 import torch
 
 from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
-                            heldout_cases, make_input, make_reduction_input, make_tensor, reduction_dev_cases,
-                            reduction_heldout_cases)
+                            heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
+                            reduction_dev_cases, reduction_heldout_cases)
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.reduction import reduction_builder
@@ -258,7 +258,7 @@ def reduction(r: ReductionOp) -> Op:
               sum_size=sum_size if r.name in REDUCTION_SUM_SIZES else None, options=options)
 
 
-# layer_norm and rms_norm over the last dim of the softmax cases, with a weight (and a bias)
+# layer_norm and rms_norm over the last dim of the softmax cases and shifted rows, with a weight (and a bias)
 # of the row's length. They return the statistics their backward reads.
 NORM_EPS = 1e-5
 NORM_PERF_CASES = [Case(PERF_ELEMENTS // n, n, torch.bfloat16) for n in (128, 1024, 4096, 8192, 32768)]
@@ -338,7 +338,7 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + sum(t.nbytes for t in out_meta(*xs)), make_out=make_out,
               rule=("sum_scaled",) * len(out_meta(*norm_inputs(Case(2, 2, torch.float32), torch.Generator(), n_params))),
-              dev_cases=dev_cases, heldout_cases=heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
+              dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
 OPS = {

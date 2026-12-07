@@ -37,7 +37,7 @@ class Case:
     cols: int
     dtype: torch.dtype
     offset: int = 0         # elements between the start of the allocation and the tensor
-    values: str = "normal"  # "normal", "wide", "special", "posinf" or "edge"
+    values: str = "normal"  # "normal", "wide", "special", "posinf", "edge" or "shifted"
     seed: int = 0
     layouts: tuple = ()  # one per elementwise input; none means every input is contiguous
     dtypes: tuple = ()   # one per elementwise input; none means every input has `dtype`
@@ -66,6 +66,12 @@ def softmax_dev_cases() -> list[Case]:
     return dev_cases() + [Case(63, n, d, values="posinf") for n in EXTRA_ROW_LENGTHS for d in DTYPES]
 
 
+def norm_dev_cases() -> list[Case]:
+    """The dev cases, plus rows whose mean is far from 0 (1000 + randn), where a variance
+    taken as E[x^2] - E[x]^2 loses its digits. layer_norm and rms_norm take these."""
+    return dev_cases() + [Case(63, n, d, values="shifted") for n in EXTRA_ROW_LENGTHS for d in DTYPES]
+
+
 def heldout_seed() -> str:
     """The held-out seed: 4, as the owner set it, unless SOL_HELDOUT_SEED gives another."""
     return os.environ.get("SOL_HELDOUT_SEED") or "4"
@@ -84,6 +90,12 @@ def heldout_cases(count: int = 100) -> list[Case]:
         values = rng.choice(("normal", "normal", "wide", "special"))
         cases.append(Case(rows, cols, dtype, offset, values, seed=rng.getrandbits(63)))
     return cases
+
+
+def norm_heldout_cases(count: int = 100) -> list[Case]:
+    """heldout_cases, with about one case in four turned into shifted rows."""
+    rng = random.Random(heldout_seed() + "-norm")
+    return [replace(case, values=rng.choice((case.values,) * 3 + ("shifted",))) for case in heldout_cases(count)]
 
 
 def elementwise_dev_cases(arity: int) -> list[Case]:
@@ -157,6 +169,8 @@ def make_tensor(case: Case, gen: torch.Generator) -> torch.Tensor:
         u = torch.rand(x.shape, generator=gen, device=gen.device)
         for i, v in enumerate((float("inf"), float("-inf"), float("nan"), 0.0, -0.0)):
             x[(u >= 0.01 * i) & (u < 0.01 * (i + 1))] = v
+    elif case.values == "shifted":  # a mean far from 0: a variance taken as E[x^2] - E[x]^2 loses its digits
+        x.add_(1000)
     return x
 
 
