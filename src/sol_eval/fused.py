@@ -386,6 +386,8 @@ def rope_dev_cases():
                 for layout in ("contiguous", "qkv", "offset"):
                     cases.append(FusedCase(shape, d, layout=layout, options=(("offset", 5), ("interleaved", interleaved))))
             cases.append(FusedCase(shape, d, values="wide", options=(("offset", 0), ("interleaved", False))))
+            for interleaved in (False, True):  # inf, -inf and NaN in q and k
+                cases.append(FusedCase(shape, d, values="edge", options=(("offset", 0), ("interleaved", interleaved))))
     return cases
 
 
@@ -397,7 +399,7 @@ def rope_heldout_cases(count=100):
         shape = (rng.randint(1, 4), rng.randint(1, 300), hk * rng.choice((1, 2, 4)), hk,
                  rng.choice((2, 6, 16, 32, 64, 80, 96, 128, 256)))
         options = (("offset", rng.choice((0, 0, rng.randint(1, 1000)))), ("interleaved", rng.random() < 0.5))
-        cases.append(FusedCase(shape, rng.choice(DTYPES), rng.choice(("normal", "normal", "wide")),
+        cases.append(FusedCase(shape, rng.choice(DTYPES), rng.choice(("normal", "normal", "wide", "edge")),
                                rng.choice(("contiguous", "qkv", "offset")), options, rng.getrandbits(63)))
     return cases
 
@@ -486,7 +488,6 @@ def add_norm_fwd(kind):
 
 def add_norm_bwd(kind):
     def make_inputs(case, gen):
-        case = replace(case, values="normal" if case.values == "special" else case.values)
         x, residual, *params = add_norm_inputs(kind, case, gen)
         s = x + residual
         dy, ds = (make_tensor(replace(case, values="normal", offset=0), gen) for _ in range(2))
@@ -552,6 +553,10 @@ def adamw_inputs(case, gen):
     scale = 100.0 if case.values == "wide" else 1.0
     params = [torch.randn(n, generator=gen, device=gen.device).to(case.dtype) for n in case.shape]
     grads = [(torch.randn(n, generator=gen, device=gen.device) * 0.1 * scale).to(case.dtype) for n in case.shape]
+    if case.values == "edge":  # an overflowed backward leaves inf, -inf and NaN in the gradients
+        for g in grads:
+            u = torch.rand(g.shape, generator=gen, device=gen.device)
+            g[u < 0.01], g[(u >= 0.01) & (u < 0.02)], g[(u >= 0.02) & (u < 0.03)] = float("inf"), float("-inf"), float("nan")
     exp_avgs = [torch.randn(n, generator=gen, device=gen.device) * 0.01 * scale for n in case.shape]
     exp_avg_sqs = [torch.rand(n, generator=gen, device=gen.device) * 1e-3 * scale**2 for n in case.shape]
     return *params, *grads, *exp_avgs, *exp_avg_sqs
@@ -623,6 +628,7 @@ def adamw_dev_cases():
     for d in DTYPES:
         cases += [adamw_case((1, 37, 1000, 4099, 65536), d), adamw_case((1000, 37), d, step=1),
                   adamw_case((1000, 37), d, weight_decay=0.0, lr=1e-2), adamw_case((4099,), d, values="wide"),
+                  adamw_case((4099, 37), d, values="edge"),
                   adamw_case(tuple(range(1, 40, 2)), d)]  # 20 tensors: more than one launch
     return cases
 
@@ -632,7 +638,7 @@ def adamw_heldout_cases(count=50):
     cases = []
     for _ in range(count):
         lengths = [max(1, round(2 ** rng.uniform(0, 18))) for _ in range(rng.randint(1, 40))]
-        cases.append(adamw_case(lengths, rng.choice(DTYPES), rng.choice(("normal", "normal", "wide")), rng.getrandbits(63),
+        cases.append(adamw_case(lengths, rng.choice(DTYPES), rng.choice(("normal", "normal", "wide", "edge")), rng.getrandbits(63),
                                 lr=rng.choice((1e-4, 1e-3, 1e-2)), weight_decay=rng.choice((0.0, 0.01, 0.1)),
                                 step=rng.choice((1, 2, 10, 1000))))
     return cases
