@@ -127,37 +127,46 @@ def glu_bwd_builder(dy: torch.Tensor, x: torch.Tensor, act: str):
 
 # ---- cross-entropy over the last dim of logits x [N, V], with an int64 target [N] ----
 
-# One row's state: the running max and sum of exp(x - max), the target's logit, the row's sum
-# for label smoothing, and the target. Every element of a row carries the row's target, so
-# the max over them is the target; the one element whose column equals it gives its logit.
-def ce_update(s, xs, i):
-    x, target = xs
-    m, e = lse_update(s[:2], (x,), i)
-    return m, e, select(Float32(i) == target, x, s[2]), s[3] + x, fmax(s[4], target)
+# One row's state: the running max and sum of exp(x - max), the target's logit, and with label
+# smoothing the row's sum. Every element of a row carries the row's target; the one element
+# whose column equals it gives its logit. An ignored target matches no column, so its row's
+# loss is lse, and the pass over the rows drops it.
+@lru_cache(maxsize=None)
+def ce_rows_op(smoothing: bool) -> ReductionOp:
+    def update(s, xs, i):
+        x, target = xs
+        m, e = lse_update(s[:2], (x,), i)
+        hit = select(Float32(i) == target, x, s[2])
+        return (m, e, hit, s[3] + x) if smoothing else (m, e, hit)
+
+    def combine(a, b):
+        return *lse_combine(a[:2], b[:2]), *(u + v for u, v in zip(a[2:], b[2:]))
+
+    def finish(s, n, params):
+        """The row's loss and its log-sum-exp. With label smoothing eps, torch's loss is
+        (1 - eps) * nll + eps * mean(-log p)."""
+        eps = params[0]
+        lse = s[0] + cute.math.log(s[1])
+        if smoothing:
+            return lse - (1.0 - eps) * s[2] - eps * (s[3] / n), lse
+        return lse - s[2], lse
+
+    parts = 4 if smoothing else 3
+    return ReductionOp("cross_entropy_rows", (Float32,) * parts,
+                       lambda: (Float32(-float("inf")),) + (Float32(0.0),) * (parts - 1),
+                       update, combine, finish, None, reduce_inputs=2)
 
 
-def ce_combine(a, b):
-    return *lse_combine(a[:2], b[:2]), a[2] + b[2], a[3] + b[3], fmax(a[4], b[4])
+# the losses of the rows whose target is not ignore_index, and their count, which is torch's
+# total_weight; finish gives the mean or the sum, and the count
+@lru_cache(maxsize=None)
+def ce_batch_op(ignore_index: int) -> ReductionOp:
+    def update(s, xs, i):
+        counts = xs[1] != float(ignore_index)
+        return s[0] + select(counts, xs[0], 0.0), s[1] + select(counts, 1.0, 0.0)
 
-
-def ce_finish(s, n, params):
-    """The row's loss (0 where the target is ignore_index), its log-sum-exp, and whether it
-    counts. With label smoothing eps, torch's loss is (1 - eps) * nll + eps * mean(-log p)."""
-    ignore_index, smoothing = params
-    lse = s[0] + cute.math.log(s[1])
-    # without smoothing, the row's sum takes no part: 0 times an infinite sum would be NaN
-    smooth = select(smoothing == 0.0, 0.0, smoothing * (s[3] / n))
-    loss = lse - (1.0 - smoothing) * s[2] - smooth
-    ignored = s[4] == ignore_index
-    return select(ignored, 0.0, loss), lse, select(ignored, 0.0, 1.0)
-
-
-CE_ROWS = ReductionOp("cross_entropy_rows", (Float32,) * 5,
-                      lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
-                      ce_update, ce_combine, ce_finish, None, reduce_inputs=2)
-# the rows' losses and counts: the mean or the sum, and the count, which is torch's total_weight
-CE_BATCH = ReductionOp("cross_entropy_batch", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
-                       lambda s, xs, i: (s[0] + xs[0], s[1] + xs[1]), lambda a, b: (a[0] + b[0], a[1] + b[1]),
+    return ReductionOp("cross_entropy_batch", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)), update,
+                       lambda a, b: (a[0] + b[0], a[1] + b[1]),
                        lambda s, n, p: (select(p[0] != 0.0, s[0] / s[1], s[0]), s[1]), None, reduce_inputs=2)
 
 
@@ -176,16 +185,16 @@ def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reductio
     rows not ignored, as nll_loss's total_weight."""
     check_targets(x, target, ignore_index)
     n = x.shape[0]
-    rows = reduction_builder(CE_ROWS, x, target[:, None], dims=(1,),
-                             outs_like=(meta(n, torch.float32),) * 3, params=(ignore_index, label_smoothing))
-    loss_rows, valid = (torch.empty(n, dtype=torch.float32, device=x.device) for _ in range(2))
-    batch = reduction_builder(CE_BATCH, loss_rows, valid, dims=(0,),
+    rows = reduction_builder(ce_rows_op(label_smoothing != 0.0), x, target[:, None], dims=(1,),
+                             outs_like=(meta(n, torch.float32),) * 2, params=(label_smoothing,))
+    loss_rows = torch.empty(n, dtype=torch.float32, device=x.device)
+    batch = reduction_builder(ce_batch_op(ignore_index), loss_rows, target, dims=(0,),
                               outs_like=(meta((), x.dtype), meta((), torch.float32)), params=(reduction == "mean",))
 
     def fn(x, target, *, out):
         loss, lse, total_weight = out
-        rows(x, target[:, None], out=(loss_rows, lse, valid))
-        batch(loss_rows, valid, out=(loss, total_weight))
+        rows(x, target[:, None], out=(loss_rows, lse))
+        batch(loss_rows, target, out=(loss, total_weight))
         return out
 
     return fn
