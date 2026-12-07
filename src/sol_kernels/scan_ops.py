@@ -15,7 +15,7 @@ import torch
 from cutlass import Float32, Int32
 
 from sol_kernels.cute_utils import bits_of, float_of
-from sol_kernels.reduction_ops import lse_combine, lse_update, select
+from sol_kernels.reduction_ops import fmax, fmin, select
 
 INF = float("inf")
 
@@ -93,15 +93,21 @@ def pow2(k):  # 2^k for -126 <= k <= 127, exactly
     return float_of((k + 127) << 23)
 
 
+def two_sum(a, b):
+    """a + b and its rounding error, exactly."""
+    s = a + b
+    b_part = s - a
+    return s, (a - (s - b_part)) + (b - b_part)
+
+
 # cumsum carries its sum as (s, c): c holds the rounding error of every add so far (TwoSum), and
 # the stored value is s + c. A scan's prefix passes through many adds at the full size of the
 # running sum (lanes, warps, tiles, chunks), and a plain float32 sum lost up to 4.8 ulps of it on
 # long rows of positive values; compensated, every element is within about half an ulp. Where s
 # is inf or NaN, c is meaningless and s is stored.
 def sum_combine(a, b):
-    s = a[0] + b[0]
-    b_part = s - a[0]
-    return s, a[1] + b[1] + ((a[0] - (s - b_part)) + (b[0] - b_part))
+    s, err = two_sum(a[0], b[0])
+    return s, a[1] + b[1] + err
 
 
 def sum_finish(s):
@@ -117,6 +123,35 @@ def prod_finish(s):
     return ((s[0] + s[1]) * pow2(a) * pow2(b) * pow2(e - a - b),)
 
 
+# logcumsumexp carries (m, s, c): the largest element so far, the sum s of exp(x - m) over the
+# elements so far and the rounding error c of that sum, as cumsum does, and stores m + log(s + c).
+# Without c, a line walked by one thread (the outer mode) adds thousands of terms near 1 to s one
+# after another, and on long columns of values near 1 lost 25 float32 ulps of the result. Moving
+# s to a new m multiplies it by exp(old m - m), whose rounding error an fma gives.
+def rescaled(s, c, e):
+    p = s * e
+    return p, c * e + cutlass.cute.math.fma(s, e, -p)
+
+
+def lse_c_update(st, xs, i):
+    x = xs[0]
+    m = fmax(st[0], x)
+    small = fmin(st[0], x)
+    e = select(small == m, 1.0, cutlass.cute.math.exp(small - m))  # also when both are -inf or inf
+    grow = x > st[0]
+    moved_s, moved_c = rescaled(st[1], st[2], e)
+    s, err = two_sum(select(grow, moved_s, st[1]), select(grow, Float32(1.0), e))
+    return m, s, select(grow, moved_c, st[2]) + err
+
+
+def lse_c_combine(a, b):
+    m = fmax(a[0], b[0])
+    sa, ca = rescaled(a[1], a[2], select(a[0] == m, 1.0, cutlass.cute.math.exp(a[0] - m)))
+    sb, cb = rescaled(b[1], b[2], select(b[0] == m, 1.0, cutlass.cute.math.exp(b[0] - m)))
+    s, err = two_sum(sa, sb)
+    return m, s, ca + cb + err
+
+
 SCAN_OPS = [
     ScanOp("cumsum", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
            lambda s, xs, i: sum_combine(s, (xs[0], Float32(0.0))), sum_combine, sum_finish,
@@ -130,8 +165,9 @@ SCAN_OPS = [
     ScanOp("cummin", (Float32, Int32), lambda: (Float32(INF), Int32(-1)),
            lambda s, xs, i: cummin_combine(s, (xs[0], Int32(i))), cummin_combine, lambda s: s,
            lambda x, dim: tuple(torch.cummin(x, dim))),
-    ScanOp("logcumsumexp", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update, lse_combine,
-           lambda s: (s[0] + cutlass.cute.math.log(s[1]),), lambda x, dim: torch.logcumsumexp(x, dim)),
+    ScanOp("logcumsumexp", (Float32, Float32, Float32), lambda: (Float32(-INF), Float32(0.0), Float32(0.0)),
+           lse_c_update, lse_c_combine, lambda s: (s[0] + cutlass.cute.math.log(s[1] + s[2]),),
+           lambda x, dim: torch.logcumsumexp(x, dim)),
 ]
 
 # the count of set mask elements before each, and each selected element stored at that count
