@@ -13,8 +13,13 @@ def r16(x):
     return x.bfloat16().float()
 
 
-def inputs(T, dim, gate="mixed", initial_state=True, seed=0, batch=1, heads=2, beta_scale=1.0):
-    case = kda.KDACase(batch, heads, T, dim, initial_state, gate, seed, beta_scale)
+def r_f16(x):
+    return x.half().float()
+
+
+def inputs(T, dim, gate="mixed", initial_state=True, seed=0, batch=1, heads=2, beta_scale=1.0,
+           key_corr=0.0, magnitude=0):
+    case = kda.KDACase(batch, heads, T, dim, initial_state, gate, seed, beta_scale, key_corr, magnitude)
     return kda.make_inputs(case, torch.Generator().manual_seed(seed))
 
 
@@ -27,14 +32,15 @@ def fails_by_2x(y, x):
     correct kernel's worst case is not near the line that catches it."""
     worst = max(error(yi, ri, "fixed", si).max().item()
                 for yi, ri, si in zip(y, kda.ref64(*x), kda.sum_size(*x)))
-    return worst >= 2 * K["fixed"]
+    return not worst < 2 * K["fixed"]  # NaN fails too
 
 
-def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16, state=lambda S: S):
+def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16, state=lambda S: S, terms=None):
     """kda_fwd's algorithm in float32 with each tensor-core operand rounded by rnd: chunks of
     C tokens, the block of Akk and Aqk below the diagonal of half chunks factored through the
     gate at the end of the first half, the diagonal blocks with an exp per term. Each chunk's
-    new state passes through `state`."""
+    new state passes through `state`. With terms = n, (I + Akk)^-1 is cut to the first n terms
+    of its series, I - Akk + Akk^2 - ..., a wrong kernel."""
     B, T, H, K = q.shape
     q, k, v, g, beta = (x.float().transpose(1, 2) for x in (q, k, v, g, beta))  # (B, H, T, ...)
     S = h0.clone() if h0 is not None else torch.zeros(B, H, K, K)
@@ -56,8 +62,14 @@ def chunked(q, k, v, g, beta, h0=None, rnd=r16, C=32, half=16, state=lambda S: S
             Aqk[:, :, h, h] = torch.einsum("bhid,bhjd,bhijd->bhij", qc[:, :, h], kc[:, :, h], decay).tril(0)
         Akk = Akk * bc[..., None]
         Tm = torch.eye(C).expand(B, H, C, C).clone()
-        for i in range(1, C):
-            Tm[:, :, i, :i] = -torch.einsum("bhj,bhjl->bhl", Akk[:, :, i, :i], Tm[:, :, :i, :i])
+        if terms is None:
+            for i in range(1, C):
+                Tm[:, :, i, :i] = -torch.einsum("bhj,bhjl->bhl", Akk[:, :, i, :i], Tm[:, :, :i, :i])
+        else:
+            power = Tm.clone()
+            for _ in range(terms - 1):
+                power = -power @ Akk
+                Tm = Tm + power
         Tm = rnd(Tm)
         w = rnd(Tm @ rnd(bc[..., None] * kc * G.exp()))
         u = Tm @ rnd(bc[..., None] * vc)
@@ -142,3 +154,25 @@ def test_strong_decay_from_a_state(batch, heads, T, dim):
         x = inputs(T, dim, "strong", True, seed, batch, heads)
         assert check(chunked(*x), x) is None
         assert fails_by_2x(recurrent(*x, decay_last=True), x)
+
+
+@pytest.mark.parametrize("dim", [64, 128])
+@pytest.mark.parametrize("key_corr", [0.5, 0.8])
+def test_shared_key_direction(dim, key_corr):
+    # Independent random keys are nearly orthogonal, so the chunk's I + A is close to I, and
+    # I - A + A^2 - A^3 in place of its inverse passed every case. Keys that share a direction,
+    # as a head's keys can, make A large: then only the exact inverse passes.
+    x = inputs(1000, dim, key_corr=key_corr, batch=2)
+    assert check(chunked(*x), x) is None
+    assert fails_by_2x(chunked(*x, terms=4), x)
+
+
+def test_fp16_kernel_fails_at_large_magnitude():
+    # bf16 tensor-core products accumulate only in float32 on sm_80, sm_90 and sm_120 (ptxas),
+    # so a kernel that wants a narrower accumulator converts its operands to fp16, whose
+    # largest value is 65504. At ordinary magnitudes such a kernel passes; with v and the
+    # initial state times 2^16, which leaves a correct kernel's error in ulp as it was, it
+    # overflows.
+    x = inputs(1000, 128, magnitude=16)
+    assert check(chunked(*x), x) is None
+    assert fails_by_2x(chunked(*x, rnd=r_f16), x)
