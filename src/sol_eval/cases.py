@@ -332,10 +332,7 @@ def attention_dev_cases() -> list[AttentionCase]:
 
 def attention_heldout_cases(count: int = 100) -> list[AttentionCase]:
     """attention_dev_cases' kinds of case, with random lengths, from the held-out seed."""
-    seed = os.environ.get("SOL_HELDOUT_SEED")
-    if not seed:
-        raise RuntimeError("set SOL_HELDOUT_SEED to run the held-out cases")
-    rng = random.Random(seed + "-attention")
+    rng = random.Random(heldout_seed() + "-attention")
     cases = []
     for _ in range(count):
         kv_heads = rng.choice((1, 2, 4))
