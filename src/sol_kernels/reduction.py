@@ -145,16 +145,23 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         for k in cutlass.range_constexpr(lo, n):
             r = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
             src = starts[k] + pos * step[k]
-            if inside:
-                aligned = vec * full_sizes[k]
-                if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
-                    cute.autovec_copy(cute.make_tensor(src.align(aligned), cute.make_layout(vec)), r)
-                else:
-                    cute.autovec_copy(cute.make_tensor(src, cute.make_layout(vec, stride=step[k])), r)
-            else:
+            if cutlass.const_expr(steps[k] == 0):
+                # a tensor broadcast along the axis, such as cross-entropy's target: one load,
+                # where a strided copy would load the same element vec times
+                v = cute.make_tensor(src, cute.make_layout(1))[0]
                 for i in cutlass.range_constexpr(vec):
-                    if in_line(pos + i, length):
-                        r[i] = cute.make_tensor(starts[k] + (pos + i) * step[k], cute.make_layout(1))[0]
+                    r[i] = v
+            else:
+                if inside:
+                    aligned = vec * full_sizes[k]
+                    if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
+                        cute.autovec_copy(cute.make_tensor(src.align(aligned), cute.make_layout(vec)), r)
+                    else:
+                        cute.autovec_copy(cute.make_tensor(src, cute.make_layout(vec, stride=step[k])), r)
+                else:
+                    for i in cutlass.range_constexpr(vec):
+                        if in_line(pos + i, length):
+                            r[i] = cute.make_tensor(starts[k] + (pos + i) * step[k], cute.make_layout(1))[0]
             regs.append(r)
         return regs, inside
 
