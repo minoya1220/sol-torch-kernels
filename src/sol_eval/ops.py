@@ -48,6 +48,9 @@ class Op:
     # Keyword arguments of the call that are not tensors, such as a reduction's dim and
     # keepdim. They go to build, torch_fn, torch_call, ref64, sum_size, make_out and nbytes.
     options: Callable = lambda case: {}
+    # torch's call to time, (*inputs, out=, **options) -> its result, where torch_call cannot be
+    # captured in a graph: masked_select waits on the device to size its output.
+    torch_timed: Callable | None = None
 
 
 # 2^27 bf16 elements is 256 MiB per tensor, far above L2, while the float64
@@ -588,10 +591,18 @@ def masked_select_out(x, mask):  # its size depends on the mask, so meta tensors
     return torch.empty(int(mask.broadcast_to(x.shape).sum()), dtype=x.dtype, device=x.device)
 
 
-MASKED_SELECT_OP = move(
+def masked_select_timed(x, mask, *, out):
+    """torch's masked_select with the output's size known, as the kernel has it: the harness
+    counts the mask on the host before either is timed, so neither waits on the device."""
+    where = torch.nonzero_static(mask.broadcast_to(x.shape).reshape(-1), size=out.numel())[:, 0]
+    return torch.index_select(x.reshape(-1), 0, where)
+
+
+MASKED_SELECT_OP = replace(move(
     "masked_select", masked_select_inputs, lambda case: {}, MASKED_SELECT.torch_call,
     lambda x, mask: scan_builder(MASKED_SELECT, x, mask, dim=None, outs_like=(masked_select_out(x, mask),)),
-    "exact", MOVE_DTYPES, [ReductionCase((2**14, 2**13), None, torch.bfloat16)], make_out=masked_select_out)
+    "exact", MOVE_DTYPES, [ReductionCase((2**14, 2**13), None, torch.bfloat16)], make_out=masked_select_out),
+    torch_timed=masked_select_timed)
 
 
 # Scatter reductions. torch's CUDA scatter_add on bf16 and fp16 adds in that dtype, which rule 2

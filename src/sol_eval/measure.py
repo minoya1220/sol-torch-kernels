@@ -94,27 +94,3 @@ def sampled_sm_clock(period: float = 0.01):
     finally:
         stop.set()
         thread.join()
-
-
-def measure_eager(fn, inputs, out, *, warmup=20, repeats=5) -> float:
-    """Median time of one call of fn(*inputs, out=out), in microseconds, from ITERS calls launched
-    one after another without a graph, cycling through the same copies as capture. Only for a
-    torch call that a graph cannot hold because it waits on the device, as masked_select does
-    to size its output; the time then includes that wait, which is part of torch's call."""
-    copies = make_copies(inputs, out, ITERS)
-    for i in range(warmup):
-        x, y = copies[i % len(copies)]
-        fn(*x, out=y)
-    torch.cuda.synchronize()
-    start = torch.cuda.Event(enable_timing=True)
-    end = torch.cuda.Event(enable_timing=True)
-    times = []
-    for _ in range(repeats):
-        start.record()
-        for i in range(ITERS):
-            x, y = copies[i % len(copies)]
-            fn(*x, out=y)
-        end.record()
-        torch.cuda.synchronize()
-        times.append(start.elapsed_time(end) * 1000 / ITERS)
-    return median(times)

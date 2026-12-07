@@ -20,7 +20,7 @@ import torch
 
 from sol_eval.check import check, check_graph
 from sol_eval.cards import this_card
-from sol_eval.measure import capture, measure, measure_eager, sampled_sm_clock, time_graph
+from sol_eval.measure import capture, measure, sampled_sm_clock, time_graph
 from sol_eval.ops import OPS
 from sol_eval.stream import stream_bandwidth
 
@@ -62,23 +62,20 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
         return {"case": str(case), "passed": False, "failure": failure}
     # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
     # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
+    # An op whose usual call cannot be captured gives the call to time instead.
     def torch_fn(*xs, out):
+        if op.torch_timed:
+            return op.torch_timed(*xs, out=out, **options)
         return op.torch_call(*xs, **options)
 
-    torch_timing = "graph"
-    try:
-        torch_us = measure(torch_fn, inputs, op.make_out(*inputs, **options))
-    except RuntimeError as e:  # torch's call waits on the device, which a graph cannot capture
-        if "captur" not in str(e).lower():
-            raise
-        torch_us, torch_timing = measure_eager(torch_fn, inputs, op.make_out(*inputs, **options)), "eager"
+    torch_us = measure(torch_fn, inputs, op.make_out(*inputs, **options))
     nbytes = op.nbytes(*inputs, **options)
     out = op.make_out(*inputs, **options)
     written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
     gbps, reference_gbps = nbytes / us / 1e3, reference(nbytes - written, written)
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
-              "torch_us": torch_us, "torch_timing": torch_timing, "speedup": torch_us / us}
+              "torch_us": torch_us, "speedup": torch_us / us}
     if op.flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
