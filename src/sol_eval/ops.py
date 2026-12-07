@@ -343,6 +343,13 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+# torch's error on each element sets the bound there, so torch must accumulate its matmuls in
+# float32. With these on, as they are by default, cuBLAS may reduce in bf16 or fp16: on a long
+# K, torch's error grew from 0.5 ulp to 323 (bf16) and 55 (fp16), and a split-K with 16-bit
+# partials passed. Off, torch is checked and timed as a float32 accumulation.
+torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
+torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+
 BF16, FP16 = torch.bfloat16, torch.float16
 # Square in both dtypes and with each operand transposed; tall-skinny and short-wide; K short
 # and K long; sizes off every tile; and the shapes that are bound by reading a matrix: a
