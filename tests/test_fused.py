@@ -9,7 +9,7 @@ from sol_eval.cases import Case
 from sol_eval.check import as_tuple, check, compare_all, references
 from sol_eval.fused import FUSED_OPS as OPS
 from sol_eval.fused import FusedCase, adamw_case, ce_case, lists
-from sol_kernels.fused_ops import halves
+from sol_kernels.fused_ops import cross_entropy_fwd_builder, halves
 from test_check import over_bound
 
 
@@ -133,6 +133,13 @@ def test_cross_entropy_backward_bound():
 
     assert compare_all(op, kernel(lse), refs) is None
     assert worst(op, kernel(lse.bfloat16().float()), refs) >= 2
+
+
+def test_cross_entropy_rejects_out_of_range_target():
+    # torch raises on such a target; the kernel would give a loss of lse
+    x, target = torch.randn(4, 10), torch.tensor([0, 9, -100, 10])
+    with pytest.raises(AssertionError, match="outside"):
+        cross_entropy_fwd_builder(x, target, reduction="mean", ignore_index=-100, label_smoothing=0.0)
 
 
 # ---- RoPE: float32 tables against tables in bfloat16 ----

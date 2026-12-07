@@ -161,10 +161,20 @@ CE_BATCH = ReductionOp("cross_entropy_batch", (Float32, Float32), lambda: (Float
                        lambda s, n, p: (select(p[0] != 0.0, s[0] / s[1], s[0]), s[1]), None, reduce_inputs=2)
 
 
+def check_targets(x, target, ignore_index):
+    """torch raises on a target outside [0, V) that is not ignore_index, where the kernels
+    would give a loss of lse. They compare a target with the column in float32, which is exact
+    below 2^24 columns. The targets are checked when the kernel is built."""
+    assert x.shape[1] < 2**24, f"{x.shape[1]} classes: the kernels compare columns in float32"
+    in_range = (target == ignore_index) | ((target >= 0) & (target < x.shape[1]))
+    assert in_range.all(), "a target is outside [0, V) and is not ignore_index"
+
+
 def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reduction: str, ignore_index: int,
                               label_smoothing: float):
     """The loss, each row's log-sum-exp in float32 (what the backward reads) and the count of
     rows not ignored, as nll_loss's total_weight."""
+    check_targets(x, target, ignore_index)
     n = x.shape[0]
     rows = reduction_builder(CE_ROWS, x, target[:, None], dims=(1,),
                              outs_like=(meta(n, torch.float32),) * 3, params=(ignore_index, label_smoothing))
@@ -201,6 +211,7 @@ def cross_entropy_bwd_builder(x, target, lse, total_weight, g, *, reduction: str
                               label_smoothing: float):
     """The logits' gradient from the forward's saved log-sum-exp and count. The column index
     and eps / V come in as tensors, so cases of every vocabulary share one compile."""
+    check_targets(x, target, ignore_index)
     v = x.shape[1]
     cols = torch.arange(v, dtype=torch.float32, device=x.device)
     smooth = torch.tensor(label_smoothing / v, dtype=torch.float32, device=x.device)
