@@ -130,7 +130,7 @@ def mish_backward_size(dy, x):
 
 
 # The elementwise ops whose result is a sum of terms that can cancel: rule 3 of
-# docs/precision.md measures them against the size of those terms, as sum_scaled does
+# docs/precision.md measures them against the size of those terms (terms_scaled)
 ELEMENTWISE_SUM_SIZES = {
     "gelu_backward": gelu_backward_size,
     "gelu_tanh_backward": gelu_tanh_backward_size,
@@ -175,7 +175,7 @@ def elementwise(e: ElementwiseOp) -> Op:
     return Op(e.name, build, make_inputs, e.torch_fn, e.torch_fn, ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + out_meta(*xs).nbytes,
               make_out=lambda *xs: torch.empty_like(out_meta(*xs), device=xs[0].device),
-              rule="exact" if e.exact else "sum_scaled" if e.name in ELEMENTWISE_SUM_SIZES else "relative",
+              rule="exact" if e.exact else "terms_scaled" if e.name in ELEMENTWISE_SUM_SIZES else "relative",
               sum_size=ELEMENTWISE_SUM_SIZES.get(e.name),
               dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if torch_accepts(c)],
               heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if torch_accepts(c)],

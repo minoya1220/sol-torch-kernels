@@ -7,15 +7,18 @@ import torch
 # K per error rule. "max_scaled" (softmax forward) measures small entries against the largest
 # one; "relative" (elementwise ops) measures every entry against itself; "sum_scaled" (softmax
 # backward) measures every entry against the larger of itself and the size of the sum it uses;
+# "terms_scaled" (elementwise ops whose formula adds terms that cancel, as gelu's backward does)
+# measures as sum_scaled does, at the elementwise K: there is no sum to reorder;
 # "rss_scaled" (attention) against the larger of itself and the root sum of squares of the
 # terms of its sum.
-K = {"max_scaled": 4, "sum_scaled": 4, "relative": 2, "rss_scaled": 4}
+K = {"max_scaled": 4, "sum_scaled": 4, "terms_scaled": 2, "relative": 2, "rss_scaled": 4}
 
 
 def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor | None = None) -> torch.Tensor:
     """Error of each element of x, in units of eps of x's dtype, over the elements where ref
-    rounded to x's dtype is finite. For "sum_scaled", sum_size gives, per element, the size of
-    the summed terms its value depends on; for "rss_scaled", their root sum of squares."""
+    rounded to x's dtype is finite. For "sum_scaled" and "terms_scaled", sum_size gives, per
+    element, the size of the summed terms its value depends on; for "rss_scaled", their root
+    sum of squares."""
     info = torch.finfo(x.dtype)
     finite = ref.to(x.dtype).isfinite()
     r = ref[finite]
@@ -23,7 +26,7 @@ def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor 
     if rule == "max_scaled" and r.numel() > 0:
         floor = max(info.eps * r.abs().max().item(), info.tiny)
     scale = r.abs()
-    if rule == "sum_scaled":
+    if rule in ("sum_scaled", "terms_scaled"):
         # the sum may carry a float32 sum's rounding error, whatever x's dtype
         scale = torch.maximum(scale, torch.finfo(torch.float32).eps / info.eps * sum_size[finite])
     if rule == "rss_scaled":
