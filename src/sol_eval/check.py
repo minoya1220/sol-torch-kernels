@@ -93,12 +93,13 @@ def compare_all(op, y, references) -> str | None:
     return None
 
 
-def check(op, fn, inputs, options) -> str | None:
+def check(op, fn, inputs, options, refs=None) -> str | None:
     """Run fn once on inputs and compare its outputs; None if it passes. options are the
-    case's non-tensor arguments, which fn was built with."""
+    case's non-tensor arguments, which fn was built with. refs, if given, are references()
+    for these inputs, so that two calls checked on the same inputs compute them once."""
     y = op.make_out(*inputs, **options)
     fn(*inputs, out=y)
-    return compare_all(op, y, references(op, inputs, options))
+    return compare_all(op, y, refs or references(op, inputs, options))
 
 
 def poison(y: torch.Tensor, t: torch.Tensor):
