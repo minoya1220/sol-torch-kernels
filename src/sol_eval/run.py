@@ -75,7 +75,7 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
     if op.flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
-        limit = sms * this_card().flops_per_sm_clock[op.instruction] * sm_mhz * 1e6
+        limit = sms * this_card().flops_per_sm_clock[op.instruction(*inputs)] * sm_mhz * 1e6
         flop_s = op.flops(*inputs, **options) / us * 1e6
         result.update(tflops=flop_s / 1e12, sm_mhz=sm_mhz, compute_sol=flop_s / limit)
     return result
