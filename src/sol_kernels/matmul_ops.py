@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
+import cutlass.cute as cute
 import torch
 import torch.nn.functional as F
 from cutlass import Float32
@@ -20,6 +21,13 @@ from sol_kernels.gemm import gemm_builder
 ACTIVATIONS = {e.name: e for e in ELEMENTWISE_OPS if e.name in ("relu", "gelu", "silu")}
 # the largest |f'(x)| of each activation, by which it can grow an error in its argument
 SLOPES = {"relu": 1.0, "gelu": 1.13, "silu": 1.1}
+# Faster forms for the epilogue. In elementwise_ops, silu divides with IEEE division, which
+# took 10% of linear + bias + silu on the card; rcp.approx is within 1 ulp of float32. gelu's
+# erf with fast math took 0.7% off linear + bias + gelu.
+EPILOGUE_ACTS = {
+    "silu": lambda a: a * cute.arch.rcp_approx(1.0 + cute.math.exp(-a)),
+    "gelu": lambda a: a * 0.5 * (1.0 + cute.math.erf(a * 0.7071067811865476, fastmath=True)),
+}
 
 
 @dataclass(frozen=True)
@@ -89,7 +97,7 @@ def epilogue(alpha: float, beta: float, adds: bool, act: str | None) -> Callable
     value compiles its own kernel."""
     if alpha == 1 and not adds and act is None:
         return None
-    f = ACTIVATIONS[act].f if act else None
+    f = EPILOGUE_ACTS.get(act, ACTIVATIONS[act].f) if act else None
 
     def apply(acc, *extras):
         y = acc if alpha == 1 else acc * Float32(alpha)
