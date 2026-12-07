@@ -70,6 +70,8 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
               "torch_us": torch_us, "speedup": torch_us / us}
+    if op.torch_backend:  # the speedup is against this kernel
+        result["torch_backend"] = op.torch_backend(*inputs, **options)
     if op.flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
@@ -115,7 +117,8 @@ def print_op(report):
         if r["passed"]:
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
                   f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
-                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
+                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else "")
+                  + (f"  torch: {r['torch_backend']}" if "torch_backend" in r else ""))
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
 
