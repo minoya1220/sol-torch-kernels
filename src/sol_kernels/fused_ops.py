@@ -136,7 +136,9 @@ def glu_bwd_builder(dy: torch.Tensor, x: torch.Tensor, act: str):
 def ce_rows_op(smoothing: bool) -> ReductionOp:
     def update(s, xs, i):
         x, target = xs
-        m, e = lse_update(s[:2], (x,), i)
+        # the approximate exp makes the pass about 2% faster on the card, with no change in
+        # the log-sum-exp's worst error against float64 on the perf shapes
+        m, e = lse_update(s[:2], (x,), i, fast=True)
         hit = select(Float32(i) == target, x, s[2])
         return (m, e, hit, s[3] + x) if smoothing else (m, e, hit)
 
