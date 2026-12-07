@@ -393,11 +393,14 @@ def test_exp_before_the_max_fails_attention():
     assert over_bound(flash_attention(q, k, v, shift=False), t, ref, "rss_scaled", rss) >= 2
 
 
-def flash_attention_bwd(q, k, v, o, do, lse, *, is_causal, scale, acc_dtype=torch.float32, ftz=False):
+def flash_attention_bwd(q, k, v, o, do, lse, *, is_causal, scale, acc_dtype=torch.float32, ftz=False,
+                        fp16_dp=False, d_dtype=torch.float32):
     """Flash-attention-2 backward as a correct 16-bit kernel computes it: P = exp(S - lse) and
     dS = P (dP - D) in float32 with D_i = dO_i . O_i, both rounded to the input dtype before
     the matmuls that use them. dK and dV are kept in acc_dtype between blocks of 64 query rows,
-    and dQ between blocks of 64 keys. ftz flushes subnormal P to 0, as fastmath's exp2 does."""
+    and dQ between blocks of 64 keys. ftz flushes subnormal P to 0, as fastmath's exp2 does;
+    fp16_dp accumulates dO V^T in fp16, rounding after every 16 products, as an fp16 mma.sync
+    with an fp16 accumulator does; D is summed over the head dim left to right in d_dtype."""
     group, sq, sk = q.shape[1] // k.shape[1], q.shape[2], k.shape[2]
     scale = q.shape[-1] ** -0.5 if scale is None else scale
     kk, vv = k.repeat_interleave(group, 1).float(), v.repeat_interleave(group, 1).float()
@@ -407,7 +410,15 @@ def flash_attention_bwd(q, k, v, o, do, lse, *, is_causal, scale, acc_dtype=torc
     p = torch.exp(s - lse[..., None])
     if ftz:
         p[p < torch.finfo(torch.float32).tiny] = 0.0
-    ds = p * (do.float() @ vv.transpose(-1, -2) - (do.float() * o.float()).sum(-1, keepdim=True))
+    if fp16_dp:
+        dp = torch.zeros(s.shape)
+        for c in range(0, q.shape[-1], 16):
+            dp = (dp + do[..., c:c + 16].float() @ vv[..., c:c + 16].transpose(-1, -2)).half().float()
+    else:
+        dp = do.float() @ vv.transpose(-1, -2)
+    terms = do.float() * o.float()
+    d = sequential_sum(terms.flatten(0, -2), d_dtype).view(terms.shape[:-1]) if d_dtype != torch.float32 else terms.sum(-1)
+    ds = p * (dp - d[..., None])
     p, ds = p.to(q.dtype).float(), ds.to(q.dtype).float()
     dq = torch.zeros(q.shape, dtype=acc_dtype)
     for j in range(0, sk, 64):
@@ -458,6 +469,26 @@ def test_flushing_subnormal_p_fails_the_attention_backward():
                                                                     values="wide"))
     assert compare(flash_attention_bwd(*inputs, **options)[1], t[1], ref[1], "rss_scaled", rss[1]) is None
     assert over_bound(flash_attention_bwd(*inputs, **options, ftz=True)[1], t[1], ref[1], "rss_scaled", rss[1]) >= 2
+
+
+def test_an_fp16_accumulator_for_dp_fails_the_attention_backward():
+    # On normal fp16 inputs it can pass (0.72 of the bound), as for the forward's scores; on
+    # wide ones dQ is far over.
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(2, 4, 4, 257, 257, 64, torch.float16,
+                                                                    values="wide"))
+    assert compare(flash_attention_bwd(*inputs, **options)[0], t[0], ref[0], "rss_scaled", rss[0]) is None
+    assert over_bound(flash_attention_bwd(*inputs, **options, fp16_dp=True)[0], t[0], ref[0], "rss_scaled", rss[0]) >= 2
+
+
+def test_d_summed_in_16_bits_fails_the_attention_backward():
+    # Every error of D_i reaches each dS_ij of the row. On normal bf16 inputs it can pass
+    # (0.91); at head dim 128 on wide ones dQ and dK are over by 2x and more.
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(2, 4, 4, 257, 257, 128, torch.bfloat16,
+                                                                    values="wide"))
+    y_ok, y = flash_attention_bwd(*inputs, **options), flash_attention_bwd(*inputs, **options, d_dtype=torch.bfloat16)
+    for i in (0, 1):
+        assert compare(y_ok[i], t[i], ref[i], "rss_scaled", rss[i]) is None
+        assert over_bound(y[i], t[i], ref[i], "rss_scaled", rss[i]) >= 2
 
 
 def test_16_bit_dk_and_dv_between_query_blocks_fail():
