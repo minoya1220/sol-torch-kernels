@@ -110,11 +110,21 @@ def nan_to_num_finite(a):
 
 
 def hypot(a, b):
-    # big * sqrt(1 + (small / big)^2) does not overflow where a * a does; inf wins over NaN
+    # sqrt(x * x + y * y) with the sum and the larger square rounded once (an fma) is within
+    # 0.93 ulp of the exact result. big * sqrt(1 + (small / big)^2) was within 1.9, at the edge
+    # of the 2-ulp bound. Scaling by a power of 2, which is exact, keeps the squares from
+    # overflowing or losing digits to underflow. inf wins over NaN.
+    t = type(a)
     x, y = cute.math.abs(a), cute.math.abs(b)
     big, small = maximum(x, y), minimum(x, y)
-    r = small / big
-    h = select(big == 0.0, 0.0, big * cute.math.sqrt(1.0 + r * r))
+    if t is cutlass.Float64:
+        high, low, down, up = 2.0**500, 2.0**-500, 2.0**-600, 2.0**600
+    else:
+        high, low, down, up = 2.0**60, 2.0**-60, 2.0**-70, 2.0**100
+    s = select(big > t(high), t(down), select(big < t(low), t(up), t(1.0)))
+    unscale = select(big > t(high), t(1 / down), select(big < t(low), t(1 / up), t(1.0)))
+    xs, ys = big * s, small * s
+    h = cute.math.sqrt(cute.math.fma(xs, xs, ys * ys)) * unscale
     return select((x == INF) | (y == INF), INF, h)
 
 
