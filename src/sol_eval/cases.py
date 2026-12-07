@@ -142,7 +142,8 @@ def elementwise_dev_cases(arity: int) -> list[Case]:
     between the shortest and the longest, and the same on fewer row lengths for the dtypes
     only elementwise ops take; then, on one odd shape, edge values for every dtype,
     subnormals for every float dtype and each layout for one dtype of each size; then some
-    mixed dtypes. A layout is on each input alone, and on every input at once."""
+    mixed dtypes, two of them with edge values. A layout is on each input alone, and on every
+    input at once."""
     def pow2_dropped(c):  # a contiguous case of plain values on a dropped power-of-two length
         pow2 = c.cols >= 128 and c.cols & (c.cols - 1) == 0
         return pow2 and c.cols not in ELEMENTWISE_POW2_ROW_LENGTHS and c.offset == 0 and c.values == "normal"
@@ -164,6 +165,9 @@ def elementwise_dev_cases(arity: int) -> list[Case]:
     if arity > 1:
         for a, b in MIXED_DTYPES:
             cases.append(Case(63, 1021, a, dtypes=(a, b, a)[:arity]))
+        # an integer's limits beside a float's inf and NaN: int64 limits are inf in fp16
+        for a, b in ((torch.bfloat16, torch.int8), (torch.float16, torch.int64)):
+            cases.append(Case(63, 1021, a, values="edge", dtypes=(a, b, a)[:arity]))
     return cases
 
 
