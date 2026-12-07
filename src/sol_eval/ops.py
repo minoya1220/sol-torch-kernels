@@ -758,5 +758,6 @@ OPS = {
                         perf_cases=ATTENTION_PERF_CASES, sum_size=attention_bwd_sum_size, flops=attention_bwd_flops,
                         instruction=lambda q, k, v, o, do, lse: MMA_F32ACC[q.dtype],
                         options=lambda case: {"is_causal": case.causal, "scale": case.scale},
-                        torch_backend=lambda q, k, v, o, do, lse, **opts: attention_backend(q, k, v, **opts)),
+                        # the timed call is flash's backward, whatever the forward would dispatch to
+                        torch_backend=lambda *xs, **opts: "flash_attention"),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
