@@ -10,10 +10,10 @@ from math import prod
 
 import torch
 
-from sol_eval.cases import (Case, MatmulCase, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases,
-                            elementwise_heldout_cases, heldout_cases, make_input, make_matmul_operands, make_reduction_input,
-                            make_tensor, matmul_dev_cases, matmul_heldout_cases, norm_dev_cases, norm_heldout_cases,
-                            reduction_dev_cases, reduction_heldout_cases)
+from sol_eval.cases import (Case, MatmulCase, ReductionCase, dev_cases, elementwise_dev_cases,
+                            elementwise_heldout_cases, heldout_cases, make_input, make_matmul_operands,
+                            make_reduction_input, make_tensor, matmul_dev_cases, matmul_heldout_cases, norm_dev_cases,
+                            norm_heldout_cases, reduction_dev_cases, reduction_heldout_cases, softmax_dev_cases)
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.matmul_ops import MATMUL_OPS, SLOPES, MatmulOp, matmul_builder
@@ -393,8 +393,8 @@ def matmul(m: MatmulOp) -> Op:
               lambda *xs, out, **o: out.copy_(m.torch_call(*xs, **o)), m.torch_call, ref64,
               nbytes=lambda *xs, **o: sum(x.nbytes for x in xs) + out_meta(*xs, **o).nbytes,
               make_out=lambda *xs, **o: torch.empty_like(out_meta(*xs, **o), device=xs[0].device),
-              rule="sum_scaled", dev_cases=lambda: matmul_dev_cases(m.batch, m.c_layouts),
-              heldout_cases=lambda: matmul_heldout_cases(m.batch, m.c_layouts), perf_cases=MATMUL_PERF_CASES[m.name],
+              rule="sum_scaled", dev_cases=lambda: matmul_dev_cases(m.batch, m.c_layouts, m.scaled),
+              heldout_cases=lambda: matmul_heldout_cases(m.batch, m.c_layouts, m.scaled), perf_cases=MATMUL_PERF_CASES[m.name],
               sum_size=sum_size, flops=flops,
               options=lambda case: {"alpha": case.alpha, "beta": case.beta} if m.scaled else {})
 
