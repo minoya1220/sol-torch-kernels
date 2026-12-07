@@ -286,10 +286,10 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
 
 
-def scan_case(name, values, dtype, n=4099):
+def scan_case(name, values, dtype, n=4099, rows=63):
     """Rows of a scan op's own inputs, torch's result, the reference and the sum sizes."""
     op = OPS[name]
-    (x,) = op.make_inputs(ReductionCase((63, n), -1, dtype, values=values), torch.Generator().manual_seed(0))
+    (x,) = op.make_inputs(ReductionCase((rows, n), -1, dtype, values=values), torch.Generator().manual_seed(0))
     o = {"dim": -1}
     t = op.make_out(x, **o)
     op.torch_fn(x, out=t, **o)
@@ -321,27 +321,99 @@ def test_a_float32_cumsum_in_another_order_passes_and_a_16_bit_one_fails():
         assert over_bound(scan_in(x, torch.add, torch.bfloat16).to(dtype), t, ref, "sum_scaled", sum_size) >= 2
 
 
+def scan_states(x, elem, combine, finish, dtype=torch.float32, chains=64, carry_dtype=None):
+    """An inclusive scan along the last dim of a state, as a multi-block kernel takes it: the row
+    is cut into `chains` stretches, each folded from its first element, and each result combined
+    with the state of the stretches before it, the carry. The state is kept in dtype, and the
+    carry in carry_dtype if given."""
+    x = x.float()
+    n = x.shape[1]
+    cut = -(-n // chains)
+
+    def kept(state, d):
+        return tuple(t.to(d).float() for t in state)
+
+    out = torch.empty_like(x)
+    carry = None
+    for start in range(0, n, cut):
+        s = None
+        for k in range(start, min(start + cut, n)):
+            s = elem(x[:, k]) if s is None else kept(combine(s, elem(x[:, k])), dtype)
+            out[:, k] = finish(s if carry is None else combine(carry, s))
+        carry = kept(s if carry is None else combine(carry, s), carry_dtype or dtype)
+    return out
+
+
+def prod_with_error(a, b):
+    """(p, c): a product and the rounding error of the products so far, which an fma gives."""
+    p = a[0] * b[0]
+    return p, (a[0].double() * b[0].double() - p.double()).float() + (a[0] * b[1] + a[1] * b[0])
+
+
+PROD = (lambda v: (v, torch.zeros_like(v)), prod_with_error, lambda s: s[0] + s[1])
+
+
+def lse_combine(a, b):
+    m = torch.maximum(a[0], b[0])
+    return m, a[1] * (a[0] - m).exp() + b[1] * (b[0] - m).exp()
+
+
+LSE = (lambda v: (v, torch.ones_like(v)), lse_combine, lambda s: s[0] + s[1].log())
+
+
 def test_a_float32_cumprod_in_another_order_passes_and_a_16_bit_one_fails():
     # factors near 1, so that the products neither vanish nor overflow along 4099 elements
     x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32)
-    assert compare(scan_in(x, torch.mul, torch.float32, chains=16), t, ref, "sum_scaled", sum_size) is None
-    assert over_bound(scan_in(x, torch.mul, torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+    assert compare(scan_states(x, *PROD), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_states(x, *PROD, dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
 
 
-def test_a_cumprod_bound_grows_no_faster_than_its_error():
-    # The bound allows (j - 1) / 2 float32 ulps at the j-th product; a product 16 ulps off at its
-    # 8th element is more than any correct float32 product of 8 factors can be.
+def split_with_carry(x, scan64, combine64, carry_dtype, chains=256):
+    """A split line as a multi-block kernel takes it, with each stretch's own scan exact and the
+    carry, the state of the stretches before, kept in carry_dtype."""
+    x = x.double()
+    out = torch.empty_like(x)
+    cut = -(-x.shape[1] // chains)
+    carry = None
+    for start in range(0, x.shape[1], cut):
+        s = scan64(x[:, start:start + cut])
+        out[:, start:start + cut] = s if carry is None else combine64(carry[:, None], s)
+        total = s[:, -1] if carry is None else combine64(carry, s[:, -1])
+        carry = total.to(carry_dtype).double()
+    return out.float()
+
+
+# On split lines of 2^20 + 3, as in the dev cases. The review found that the old bounds, which
+# grew with the count of elements, let a carry kept in bf16 pass at 0.40 (cumprod) and 0.28
+# (logcumsumexp) of them. The right carry here is float64, standing in for the kernel's: a float32
+# product with its rounding error, or logcumsumexp's float32 (max, sum) state taken to the log once.
+def test_a_cumprod_with_a_16_bit_carry_fails():
+    x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32, n=2**20 + 3, rows=2)
+    split = lambda d: split_with_carry(x, lambda v: v.cumprod(-1), torch.mul, d)
+    assert compare(split(torch.float64), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(split(torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_a_cumprod_a_few_ulps_off_fails():
+    # The bound is 4 float32 ulps of the product, at any count of factors: a correct float32
+    # algorithm carries each product's rounding error.
     x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32, n=8)
     y = t.clone()
     y[:, -1] *= 1 + 16 * torch.finfo(torch.float32).eps
     assert compare(y, t, ref, "sum_scaled", sum_size) is not None
 
 
-def test_a_16_bit_logcumsumexp_state_fails():
+def test_a_float32_logcumsumexp_in_another_order_passes_and_a_16_bit_one_fails():
     x, t, ref, sum_size = scan_case("logcumsumexp", "normal", torch.float32)
-    step = lambda a, b: torch.logaddexp(a, b)
-    assert compare(scan_in(x, step, torch.float32, chains=16), t, ref, "sum_scaled", sum_size) is None
-    assert over_bound(scan_in(x, step, torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+    assert compare(scan_states(x, *LSE), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_states(x, *LSE, dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_a_logcumsumexp_with_a_16_bit_carry_fails():
+    x, t, ref, sum_size = scan_case("logcumsumexp", "normal", torch.float32, n=2**20 + 3, rows=2)
+    split = lambda d: split_with_carry(x, lambda v: v.logcumsumexp(-1), torch.logaddexp, d)
+    assert compare(split(torch.float64), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(split(torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
 
 
 def scatter_add_case():

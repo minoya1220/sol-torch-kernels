@@ -42,6 +42,7 @@ def test_data_movement_builds():
                        ("embedding_backward", ReductionCase((7, 63, 100), None, torch.bfloat16)),
                        ("cumsum", ReductionCase((63, 1021), -1, torch.bfloat16, layout="offset")),
                        ("cummax", ReductionCase((1021, 63), 0, torch.float32)),
+                       ("cumprod", ReductionCase((2, 2**20 + 3), -1, torch.float32, values="near_one")),
                        ("logcumsumexp", ReductionCase((2, 2**20 + 3), -1, torch.float32)),
                        ("masked_select", ReductionCase((63, 1021), None, torch.bfloat16))]:
         op = OPS[name]

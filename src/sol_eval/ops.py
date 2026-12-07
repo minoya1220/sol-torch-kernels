@@ -545,25 +545,16 @@ def copy_op(c: CopyOp) -> Op:
 
 
 
-# The size of the terms each float output of a scan depends on, as for the reductions: a
-# cumsum carries a float32 sum's error of the terms so far. The other two grow with the count j
-# of elements so far, as a correct float32 algorithm's error does (rule 7 of docs/precision.md):
-# a product of j factors carries up to j - 1 roundings of half a float32 ulp of itself, and a
-# logcumsumexp is log(s) for a sum s of j positive terms, whose up to j - 1 roundings of half an
-# ulp of s each move log(s) by up to half a float32 ulp of 1. The extra half is the last
-# rounding's.
-def position(x, dim):
-    """Each element's count of elements so far along dim, from 1."""
-    n = x.shape[dim]
-    shape = [1] * x.dim()
-    shape[dim] = n
-    return torch.arange(1, n + 1, dtype=torch.float64, device=x.device).view(shape)
-
-
+# The size of the terms each float output of a scan depends on, as for the reductions. None of
+# them grows with the count of elements so far, since a correct float32 algorithm's error does not
+# (rule 7 of docs/precision.md): a cumsum carries a float32 sum's error of the terms so far, a
+# cumprod a float32 rounding of itself, as the kernel carries each product's rounding error, and a
+# logcumsumexp, log(s) for a sum s of positive terms, a float32 rounding of 1, as logsumexp does.
+# A bound that grew with the count let a stretch's carry kept in 16 bits pass on long lines.
 SCAN_SUM_SIZES = {
     "cumsum": lambda x, dim: x.abs().cumsum(dim),
-    "cumprod": lambda x, dim: (position(x, dim) - 1) / 2 * x.cumprod(dim).abs(),
-    "logcumsumexp": lambda x, dim: (position(x, dim) + 1) / 2 * torch.ones_like(x),
+    "cumprod": lambda x, dim: x.cumprod(dim).abs(),
+    "logcumsumexp": lambda x, dim: torch.ones_like(x),
 }
 # bf16 at 2^27 elements: rows, a few very long rows (the split path), columns, and one line
 SCAN_PERF_CASES = [ReductionCase((2**15, 2**12), -1, torch.bfloat16), ReductionCase((2**4, 2**23), -1, torch.bfloat16),

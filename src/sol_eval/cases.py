@@ -321,6 +321,9 @@ def move_dev_cases(dtypes: tuple) -> list[ReductionCase]:
             cases += [ReductionCase((63, 1021), dim, d, layout=layout) for layout in REDUCTION_LAYOUTS[1:]]
             if d.is_floating_point:
                 cases += [ReductionCase((63, 1021), dim, d, values=v) for v in FLOAT_VALUES]
+        if d.is_floating_point:  # split lines whose products neither vanish nor overflow
+            cases += [ReductionCase((2, 2**20 + 3), -1, d, values="near_one"),
+                      ReductionCase((2**20 + 3, 5), 0, d, values="near_one")]
     return cases
 
 
