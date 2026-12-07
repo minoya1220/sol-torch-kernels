@@ -1,6 +1,7 @@
 """The fused ops' error bounds (rule 5 of docs/precision.md): each kernel's algorithm, run in
-float32 on the CPU, passes, and a known cheat fails by at least 2x. Then a GPU check that the
-AdamW kernel holds over several steps."""
+float32 on the CPU (rms_norm's backward on the GPU, where torch has its only kernel), passes,
+and a known cheat fails by at least 2x. Then a GPU check that the AdamW kernel holds over
+several steps."""
 
 import pytest
 import torch
@@ -20,9 +21,9 @@ def worst(op, y, refs):
                if rule != "exact")
 
 
-def setup(name, case):
+def setup(name, case, device="cpu"):
     op = OPS[name]
-    inputs, options = op.make_inputs(case, torch.Generator().manual_seed(0)), op.options(case)
+    inputs, options = op.make_inputs(case, torch.Generator(device).manual_seed(0)), op.options(case)
     return op, inputs, options, references(op, inputs, options)
 
 
@@ -30,10 +31,10 @@ def blocked_sum(x, dtype, chains=256):
     """Sums over the last dim as a kernel takes them: chains partial sums kept in dtype, then
     added left to right."""
     x = torch.nn.functional.pad(x.float(), (0, -x.shape[-1] % chains)).unflatten(-1, (-1, chains))
-    s = torch.zeros(x.shape[:-2] + (chains,), dtype=dtype)
+    s = torch.zeros(x.shape[:-2] + (chains,), dtype=dtype, device=x.device)
     for k in range(x.shape[-2]):
         s = (s.float() + x[..., k, :]).to(dtype)
-    total = torch.zeros(x.shape[:-2], dtype=dtype)
+    total = torch.zeros(x.shape[:-2], dtype=dtype, device=x.device)
     for k in range(chains):
         total = (total.float() + s[..., k].float()).to(dtype)
     return total.float()
@@ -175,17 +176,19 @@ def test_add_rms_norm_forward_bound(n):
 
 # ---- residual add and norm backward: the row sums in float32 against bfloat16 ----
 
-@pytest.mark.parametrize("kind", ["layer"])  # torch has no CPU kernel for rms_norm's backward
+@pytest.mark.parametrize("kind", ["layer", pytest.param("rms", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="torch has no CPU kernel for rms_norm's backward"))])
 def test_add_norm_backward_bound(kind):
-    op, (dy, ds, s, w, *stats), _, refs = setup(f"add_{kind}_norm_bwd", Case(63, 4099, torch.float32, values="wide"))
+    device = "cuda" if kind == "rms" else "cpu"
+    op, (dy, ds, s, w, *stats), _, refs = setup(f"add_{kind}_norm_bwd", Case(63, 4099, torch.float32, values="wide"), device)
     mu, r = stats if kind == "layer" else (torch.zeros_like(stats[0]), stats[0])
 
     def kernel(sum_dtype):
-        c0 = blocked_sum(w * dy, sum_dtype)[:, None] / s.shape[1]
+        c0 = blocked_sum(w * dy, sum_dtype)[:, None] / s.shape[1] if kind == "layer" else 0.0
         c1 = blocked_sum(w * dy * s, sum_dtype)[:, None] / s.shape[1]
         dx = r * (w * dy - c0 - (s - mu) * r * r * (c1 - mu * c0)) + ds
-        cols = [blocked_sum(t.t(), sum_dtype) for t in (dy * (s - mu) * r, dy)]
-        return (dx, *cols)
+        cols = [dy * (s - mu) * r] + ([dy] if kind == "layer" else [])  # dw, and db for layer
+        return (dx, *(blocked_sum(t.t(), sum_dtype) for t in cols))
 
     assert compare_all(op, kernel(torch.float32), refs) is None
     assert worst(op, kernel(torch.bfloat16), refs) >= 2
@@ -218,16 +221,18 @@ def test_adamw_bound(dtype):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_adamw_holds_over_steps():
     """Five steps of the kernel, each checked against torch.optim.AdamW in float64 from the
-    same state, the kernel's state after the step before."""
+    same state, the kernel's state after the step before. Each step is also taken in place, as
+    an optimizer takes it, and must give the same bits."""
     op = OPS["adamw"]
     for dtype in (torch.bfloat16, torch.float32):
         case = adamw_case((1000, 37, 4099, 65536), dtype, step=1)
         xs = op.make_inputs(case, torch.Generator("cuda").manual_seed(0))
+        n = len(case.shape)
         for step in range(1, 6):
             options = op.options(case) | {"step": step}
             fn = op.build(*xs, **options)
             assert check(op, fn, xs, options) is None, f"{dtype} step {step}"
             out = op.make_out(*xs, **options)
             fn(*xs, out=out)
-            n = len(case.shape)
-            xs = out[:n] + xs[n:2 * n] + out[n:]  # the same gradients, the new parameters and moments
+            fn(*xs, out=xs[:n] + xs[2 * n:])  # the parameters and moments, written over
+            assert all(torch.equal(a, b) for a, b in zip(out, xs[:n] + xs[2 * n:])), f"{dtype} step {step} in place"
