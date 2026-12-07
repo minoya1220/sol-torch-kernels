@@ -176,20 +176,37 @@ def softplus(a, beta=1.0, threshold=20.0):
     return select(a * beta > threshold, a, cute.math.log1p(cute.math.exp(a * beta)) / beta)
 
 
+# Below these, exp(-x) overflows and exp(x) underflows to 0 in float64, as the reference
+# computes them. Above them, a float32 exp that underflows to 0 is still positive in the
+# reference, so an infinite dy times it is infinite there, where torch's float32 gives NaN.
+EXP_NEG_OVERFLOWS_64 = -709.782712893384
+EXP_UNDERFLOWS_64 = -745.1332191019411
+
+
+def lost_to_underflow(small, x, dy, bound):
+    """Where small is 0 only because the compute type underflowed, and dy is infinite."""
+    return (small == 0.0) & (x >= bound) & (cute.math.abs(dy) == INF)
+
+
 def silu_backward(dy, x):
     s = 1.0 / (1.0 + cute.math.exp(-x))
-    return dy * s * (1.0 + x * (1.0 - s))
+    lost = lost_to_underflow(s, x, dy, EXP_NEG_OVERFLOWS_64)
+    return select(lost, dy * (1.0 + x), dy * s * (1.0 + x * (1.0 - s)))
 
 
 def softplus_backward(dy, x, beta=1.0, threshold=20.0):
     z = cute.math.exp(x * beta)
-    return select(x * beta > threshold, dy, dy * z / (z + 1.0))
+    lost = lost_to_underflow(z, x * beta, dy, EXP_UNDERFLOWS_64)
+    return select(x * beta > threshold, dy, select(lost, dy, dy * z / (z + 1.0)))
 
 
 def elu_backward(dy, x, alpha=1.0, scale=1.0, input_scale=1.0):
     t = type(x)
     negcoef = t(alpha) * t(scale)
-    return select(x <= 0.0, dy * t(input_scale) * negcoef * cute.math.exp(x * t(input_scale)), dy * t(scale))
+    e = cute.math.exp(x * t(input_scale))
+    lost = lost_to_underflow(e, x * t(input_scale), dy, EXP_UNDERFLOWS_64)
+    neg = select(lost, dy * t(input_scale) * negcoef, dy * t(input_scale) * negcoef * e)
+    return select(x <= 0.0, neg, dy * t(scale))
 
 
 def hardswish_backward(dy, x):
