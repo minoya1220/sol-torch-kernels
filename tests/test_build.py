@@ -30,6 +30,9 @@ def test_reductions_build():
                  "amax_bwd", "var_bwd", "std_bwd", "norm_inf_bwd", "norm2_bwd", "logsumexp_bwd"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
+    for name in ("layer_norm_bwd", "rms_norm_bwd"):  # rows too long for the one-pass kernel take two
+        op = OPS[name]
+        assert callable(op.build(*op.make_inputs(Case(63, 16384, torch.bfloat16), torch.Generator().manual_seed(0))))
 
 
 # each head dim has its own tile sizes, and causal its own mask
