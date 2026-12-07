@@ -46,3 +46,9 @@ def test_mma_peak_loop_builds(dtype):
     import cutlass
     from sol_eval.mma_peak import compile_loop
     assert compile_loop(getattr(cutlass, dtype)) is not None
+
+
+def test_every_op_draws_heldout_cases_without_a_seed(monkeypatch):
+    monkeypatch.delenv("SOL_HELDOUT_SEED", raising=False)  # seed 4 is the default
+    for op in OPS.values():
+        assert op.heldout_cases(), op.name
