@@ -51,12 +51,14 @@ def scan_pick(better):
 cummax_combine = scan_pick(lambda b, a: b >= a)
 cummin_combine = scan_pick(lambda b, a: b <= a)
 
-# cumprod carries its product as m * 2^e, with m in [0.5, 1) and e an Int32, so that no product
-# of a stretch of the line underflows or overflows where the running product does not: in a scan,
-# a stretch's product can be tiny while the product before it is large, and a float32 product of
-# the stretch would round as a subnormal, or turn 0 and then NaN against an inf before it. Each
-# product of mantissas is one rounding; moving the exponent out is exact. 0, inf and NaN keep
-# their own value as m.
+# cumprod carries its product as (m + c) * 2^e, with m in [0.5, 1), e an Int32 and c the rounding
+# error of the products of mantissas so far, so that no product of a stretch of the line
+# underflows or overflows where the running product does not: in a scan, a stretch's product can
+# be tiny while the product before it is large, and a float32 product of the stretch would round
+# as a subnormal, or turn 0 and then NaN against an inf before it. Moving the exponent out is
+# exact, and each product's rounding error, from an fma, goes into c, so that a long line keeps
+# about half an ulp where a plain float32 product loses one rounding per factor. 0, inf and NaN
+# keep their own value as m, with c 0.
 def pick_int(cond, a, b):
     return Int32(cutlass.select_(cond, Int32(a), Int32(b)))
 
@@ -71,8 +73,20 @@ def normalized(m, e):
     return select(keep, m, mantissa), pick_int(keep, e, e - pick_int(sub, 24, 0) + ex - 126)
 
 
+def prod_element(xs):
+    m, e = normalized(xs[0], Int32(0))
+    return m, Float32(0.0), e
+
+
 def prod_combine(a, b):
-    return normalized(a[0] * b[0], a[1] + b[1])
+    """Both mantissas are in [0.5, 1), or 1 (the identity), or 0, inf or NaN, so their product
+    is in [0.25, 1) or one of those, and one doubling brings it back to [0.5, 1)."""
+    p = a[0] * b[0]
+    c = cutlass.cute.math.fma(a[0], b[0], -p) + (a[0] * b[1] + a[1] * b[0])
+    special = (p == 0.0) | ((bits_of(p) & 0x7F800000) == 0x7F800000)
+    small = ~special & (cutlass.cute.math.abs(p) < 0.5)
+    return (select(small, p * 2.0, p), select(special, Float32(0.0), select(small, c * 2.0, c)),
+            a[2] + b[2] - pick_int(small, 1, 0))
 
 
 def pow2(k):  # 2^k for -126 <= k <= 127, exactly
@@ -96,19 +110,19 @@ def sum_finish(s):
 
 
 def prod_finish(s):
-    """m * 2^e in three steps of the same sign, so that only the last can round."""
-    e = cutlass.max(cutlass.min(s[1], Int32(300)), Int32(-300))
+    """(m + c) * 2^e in three steps of the same sign, so that only the last can round."""
+    e = cutlass.max(cutlass.min(s[2], Int32(300)), Int32(-300))
     a = e // 3
     b = (e - a) // 2
-    return (s[0] * pow2(a) * pow2(b) * pow2(e - a - b),)
+    return ((s[0] + s[1]) * pow2(a) * pow2(b) * pow2(e - a - b),)
 
 
 SCAN_OPS = [
     ScanOp("cumsum", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
            lambda s, xs, i: sum_combine(s, (xs[0], Float32(0.0))), sum_combine, sum_finish,
            lambda x, dim: torch.cumsum(x, dim)),
-    ScanOp("cumprod", (Float32, Int32), lambda: (Float32(1.0), Int32(0)),
-           lambda s, xs, i: prod_combine(s, normalized(xs[0], Int32(0))), prod_combine, prod_finish,
+    ScanOp("cumprod", (Float32, Float32, Int32), lambda: (Float32(1.0), Float32(0.0), Int32(0)),
+           lambda s, xs, i: prod_combine(s, prod_element(xs)), prod_combine, prod_finish,
            lambda x, dim: torch.cumprod(x, dim)),
     ScanOp("cummax", (Float32, Int32), lambda: (Float32(-INF), Int32(-1)),
            lambda s, xs, i: cummax_combine(s, (xs[0], Int32(i))), cummax_combine, lambda s: s,
