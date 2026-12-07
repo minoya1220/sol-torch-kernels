@@ -1,5 +1,7 @@
 """The error rule in sol_eval.check, on small CPU tensors."""
 
+from itertools import pairwise
+
 import pytest
 import torch
 
@@ -286,11 +288,11 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
 
 
-def matmul_case(dtype):
-    """A long K, off every tile, where a 16-bit accumulator's rounding grows with the number of
-    tiles it adds up."""
+def matmul_case(dtype, m=64, n=64, k=16411):
+    """By default a long K, off every tile, where a 16-bit accumulator's rounding grows with the
+    number of tiles it adds up."""
     op = OPS["mm"]
-    a, b = op.make_inputs(MatmulCase(0, 64, 64, 16411, dtype), torch.Generator().manual_seed(0))
+    a, b = op.make_inputs(MatmulCase(0, m, n, k, dtype), torch.Generator().manual_seed(0))
     t = op.make_out(a, b)
     op.torch_fn(a, b, out=t)
     return a, b, t, op.ref64(a, b), op.sum_size(a, b)
@@ -327,3 +329,68 @@ def test_a_16_bit_accumulator_fails_matmul():
 def test_dropping_one_k_fails_matmul():
     a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
     assert over_bound(tiled_matmul(a, b, drop=1), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def split_k(a, b, splits, part_dtype):
+    """a @ b with K cut into `splits` even parts, each summed in float32 and stored in
+    part_dtype, as a split-K kernel that writes its partial products in the output dtype does,
+    then added in float32."""
+    k = a.shape[1]
+    edges = [round(i * k / splits) for i in range(splits + 1)]
+    acc = torch.zeros(a.shape[0], b.shape[1])
+    for s, e in pairwise(edges):
+        acc += (a[:, s:e].float() @ b[s:e].float()).to(part_dtype).float()
+    return acc.to(a.dtype)
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+def test_a_split_k_with_16_bit_partials_fails_matmul(dtype):
+    a, b, t, ref, sum_size = matmul_case(dtype)
+    assert compare(split_k(a, b, 4, torch.float32), t, ref, "sum_scaled", sum_size) is None
+    for splits in (2, 4):
+        assert over_bound(split_k(a, b, splits, dtype), t, ref, "sum_scaled", sum_size) >= 2
+
+
+# The matrix-vector dev shapes: with 300 outputs, a split in two landed 1.3 to 1.9 times over
+# the bound on some seeds
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("m, n", ((1, 4099), (4099, 1)))
+def test_a_split_k_fails_a_matrix_times_a_vector(dtype, m, n):
+    a, b, t, ref, sum_size = matmul_case(dtype, m, n, 511)
+    assert compare(split_k(a, b, 2, torch.float32), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(split_k(a, b, 2, dtype), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def epilogue_case(name, dtype, **case):
+    op = OPS[name]
+    case = MatmulCase(0, 257, 129, 100, dtype, **case)
+    xs = op.make_inputs(case, torch.Generator().manual_seed(0))
+    options = op.options(case)
+    t = op.make_out(*xs, **options)
+    op.torch_fn(*xs, out=t, **options)
+    return xs, t, op.ref64(*xs, **options), op.sum_size(*xs, **options)
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("c_layout, alpha, beta", (("matrix", 1.0, 1.0), ("matrix", 0.5, -2.0), ("row", 1.0, 1.0),
+                                                   ("column", 0.5, -2.0)))
+def test_rounding_the_product_before_adding_c_fails_addmm(dtype, c_layout, alpha, beta):
+    (c, a, b), t, ref, sum_size = epilogue_case("addmm", dtype, c_layout=c_layout, alpha=alpha, beta=beta)
+    acc = a.float() @ b.float()
+    assert compare((alpha * acc + beta * c.float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
+    rounded = alpha * acc.to(dtype).float() + beta * c.float()
+    assert over_bound(rounded.to(dtype), t, ref, "sum_scaled", sum_size) >= 2
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name", ("linear_bias", "linear_bias_relu", "linear_bias_gelu", "linear_bias_silu"))
+def test_rounding_the_product_before_adding_the_bias_fails_linear(dtype, name):
+    act = {"linear_bias": lambda z: z, "linear_bias_relu": torch.relu, "linear_bias_gelu": torch.nn.functional.gelu,
+           "linear_bias_silu": torch.nn.functional.silu}[name]
+    (x, w, bias), t, ref, sum_size = epilogue_case(name, dtype, b_layout="column", c_layout="row")
+    z = x.float() @ w.float().T
+    assert compare(act(z + bias.float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
+    # rounding where the activation's input is, as torch's two calls do, passes
+    assert compare(act((z + bias.float()).to(dtype).float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
+    rounded = act(z.to(dtype).float() + bias.float())
+    assert over_bound(rounded.to(dtype), t, ref, "sum_scaled", sum_size) >= 2
