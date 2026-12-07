@@ -32,18 +32,28 @@ class KDACase:
     gate: str = "mixed"          # "mixed", "none" or "strong"; see make_inputs
     seed: int = 0
     beta_scale: float = 1.0      # beta times this: small beta, where the state forgets slowly
+    key_corr: float = 0.0        # keys of a head share a direction, with this much weight
+    magnitude: int = 0           # v and the initial state times 2^magnitude
 
     def __str__(self):
         state = "-h0" if self.initial_state else ""
         beta = f"-beta{self.beta_scale:g}" if self.beta_scale != 1.0 else ""
-        return f"{self.batch}x{self.heads}x{self.seq}-d{self.dim}{state}-{self.gate}{beta}"
+        corr = f"-corr{self.key_corr:g}" if self.key_corr else ""
+        mag = f"-x2^{self.magnitude}" if self.magnitude else ""
+        return f"{self.batch}x{self.heads}x{self.seq}-d{self.dim}{state}-{self.gate}{beta}{corr}{mag}"
 
 
 def make_inputs(case: KDACase, gen: torch.Generator):
     """q, k, v, g, beta and, if the case has one, the initial state, in fla's layout:
     (batch, seq, heads, dim), beta (batch, seq, heads), the state (batch, heads, d_k, d_v).
     q and k are L2-normalised and beta is in (0, 1), as in the Kimi Linear model, so that
-    I - beta k k^T has eigenvalues in [0, 1] and the recurrence stays bounded."""
+    I - beta k k^T has eigenvalues in [0, 1] and the recurrence stays bounded.
+
+    Independent random keys are nearly orthogonal, which makes the chunk's I + A close to I.
+    With key_corr = rho, each key is rho times a direction its head shares plus sqrt(1 - rho^2)
+    times its own: I + A is then far from I, and only an exact inverse of it gets the state
+    right. The recurrence is linear in v and the state, so magnitude scales both by an exact
+    power of two and leaves a correct kernel's error, in ulp, as it was."""
     B, T, H, D = case.batch, case.seq, case.heads, case.dim
 
     def randn(*shape):
@@ -67,10 +77,16 @@ def make_inputs(case: KDACase, gen: torch.Generator):
         g = -20 * torch.rand(B, T, H, D, generator=gen, device=gen.device)
     else:
         raise ValueError(case.gate)
+    h0 = randn(B, H, D, D) if case.initial_state else None
+    if case.key_corr:  # drawn after the others, so that cases without it are as they were
+        rho = case.key_corr
+        shared = F.normalize(randn(B, 1, H, D), dim=-1)
+        k = F.normalize(rho * shared + (1 - rho**2) ** 0.5 * k.float(), dim=-1).bfloat16()
+    if case.magnitude:
+        v = (v.float() * 2.0**case.magnitude).bfloat16()
+        h0 = h0 * 2.0**case.magnitude if h0 is not None else None
     inputs = (q, k, v, g.bfloat16(), beta)
-    if case.initial_state:
-        inputs += (randn(B, H, D, D),)
-    return inputs
+    return inputs + (h0,) if h0 is not None else inputs
 
 
 def recurrence64(q, k, v, g, beta, h0=None):
@@ -172,6 +188,16 @@ def dev_cases() -> list[KDACase]:
     for d in (64, 128):
         cases.append(KDACase(2, 4, 4099, d, True, beta_scale=0.03))
     cases.append(KDACase(2, 4, 4099, 128, True, gate="none", beta_scale=0.03))
+    for d in (64, 128):
+        # keys that share a direction: only an exact inverse of the chunk's I + A gets these
+        # right. Past about 0.8 the same bf16 rounding of a key repeats token after token, and a
+        # correct kernel's error grows faster than the scale counts (see docs/eval-design.md).
+        cases.append(KDACase(2, 4, 1000, d, True, key_corr=0.5))
+        cases.append(KDACase(2, 4, 4099, d, True, key_corr=0.8))
+        cases.append(KDACase(2, 4, 1000, d, True, gate="none", key_corr=0.8))
+        # v and the state times 2^16: fp16 operands, the only way to a narrower accumulator on
+        # these cards, overflow
+        cases.append(KDACase(2, 4, 1000, d, True, magnitude=16))
     return cases
 
 
@@ -190,6 +216,11 @@ def heldout_cases(count: int = 100) -> list[KDACase]:
         cases.append(KDACase(batch=rng.randint(1, 4), heads=rng.randint(1, 8), seq=round(2 ** rng.uniform(10, 13)),
                              dim=rng.choice((64, 128)), initial_state=True, gate=rng.choice(("mixed", "none")),
                              seed=rng.getrandbits(63), beta_scale=rng.choice((0.03, 0.1))))
+    for _ in range(count // 10):  # keys that share a direction, drawn last for the same reason
+        cases.append(KDACase(batch=rng.randint(1, 4), heads=rng.randint(1, 8), seq=round(2 ** rng.uniform(6, 12)),
+                             dim=rng.choice((64, 128)), initial_state=rng.random() < 0.5,
+                             gate=rng.choice(("mixed", "mixed", "none", "strong")), seed=rng.getrandbits(63),
+                             key_corr=round(rng.uniform(0.5, 0.8), 2)))
     return cases
 
 
