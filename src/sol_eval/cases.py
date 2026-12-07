@@ -42,7 +42,7 @@ class Case:
     cols: int
     dtype: torch.dtype
     offset: int = 0         # elements between the start of the allocation and the tensor
-    values: str = "normal"  # "normal", "wide", "special", "posinf", "edge" or "shifted"
+    values: str = "normal"  # "normal", "wide", "special", "posinf", "edge", "subnormal" or "shifted"
     seed: int = 0
     layouts: tuple = ()  # one per elementwise input; none means every input is contiguous
     dtypes: tuple = ()   # one per elementwise input; none means every input has `dtype`
@@ -97,7 +97,7 @@ def case_kind(case: Case, speed: bool = False) -> str:
         return "layouts"
     if case.dtypes:
         return "mixed dtypes"
-    if case.values == "edge":
+    if case.values in ("edge", "subnormal"):
         return "edge values"
     if case.dtype in EXTRA_DTYPES:
         return "float64, integer and bool"
@@ -138,9 +138,10 @@ LAYOUT_DTYPES = (torch.uint8, torch.bfloat16, torch.float32, torch.float64, torc
 def elementwise_dev_cases(arity: int) -> list[Case]:
     """The softmax dev cases, with every input contiguous, less the power-of-two row lengths
     between the shortest and the longest, and the same on fewer row lengths for the dtypes
-    only elementwise ops take; then edge values for every dtype and each layout for one
-    dtype of each size, on one odd shape; then some mixed dtypes. A layout is on the first
-    input alone, and on every input: the kernel addresses every input with the same code."""
+    only elementwise ops take; then, on one odd shape, edge values for every dtype,
+    subnormals for every float dtype and each layout for one dtype of each size; then some
+    mixed dtypes. A layout is on the first input alone, and on every input: the kernel
+    addresses every input with the same code."""
     def pow2_dropped(c):  # a contiguous case of plain values on a dropped power-of-two length
         pow2 = c.cols >= 128 and c.cols & (c.cols - 1) == 0
         return pow2 and c.cols not in ELEMENTWISE_POW2_ROW_LENGTHS and c.offset == 0 and c.values == "normal"
@@ -151,6 +152,8 @@ def elementwise_dev_cases(arity: int) -> list[Case]:
         cases += [Case(63, 1021, d, offset=1), Case(63, 1021, d, values="wide")]
     for d in DTYPES + EXTRA_DTYPES:
         cases.append(Case(63, 1021, d, values="edge"))
+    for d in DTYPES + (torch.float64,):
+        cases.append(Case(63, 1021, d, values="subnormal"))
     for d in LAYOUT_DTYPES:
         for layout in LAYOUTS[1:]:
             cases.append(Case(63, 1021, d, layouts=(layout,) + ("contiguous",) * (arity - 1)))
@@ -172,7 +175,7 @@ def elementwise_heldout_cases(arity: int, count: int = 100) -> list[Case]:
         dtype = case.dtype if rng.random() < 0.6 else rng.choice(EXTRA_DTYPES)
         layouts = tuple(rng.choice(LAYOUTS[:1] * 3 + LAYOUTS[1:]) for _ in range(arity))
         dtypes = tuple(dtype if rng.random() < 2 / 3 else rng.choice(DTYPES + EXTRA_DTYPES) for _ in range(arity))
-        values = rng.choice((case.values, "edge"))
+        values = rng.choice((case.values, "edge", "subnormal"))
         cases.append(replace(case, dtype=dtype, values=values, layouts=layouts, dtypes=dtypes))
     return cases
 
@@ -228,6 +231,8 @@ def make_tensor(case: Case, gen: torch.Generator) -> torch.Tensor:
         u = torch.rand(x.shape, generator=gen, device=gen.device)
         for i, v in enumerate((float("inf"), float("-inf"), float("nan"), 0.0, -0.0)):
             x[(u >= 0.01 * i) & (u < 0.01 * (i + 1))] = v
+    elif case.values == "subnormal":  # most below the dtype's smallest normal: a kernel that flushes them to 0 fails
+        x.copy_(x.double() * (torch.finfo(case.dtype).tiny / 4))
     elif case.values == "shifted":  # a mean far from 0: a variance taken as E[x^2] - E[x]^2 loses its digits
         x.add_(1000)
     return x

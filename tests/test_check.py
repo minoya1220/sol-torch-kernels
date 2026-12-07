@@ -344,3 +344,17 @@ def test_fp16_steps_fail_on_wide_fp16_values(name):
     case = Case(63, 1021, torch.float16, values="wide")
     assert elementwise_check(name, case, kernel_steps(lambda v: v))[0] is None
     assert elementwise_check(name, case, kernel_steps(steps_in(torch.float16)))[1] >= 2
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64])
+def test_flushing_subnormals_fails(dtype):
+    # rule 5: a kernel that flushes subnormal results to zero, as the GPU's fast modes do,
+    # misses by 2x or more on the subnormal cases
+    op = OPS["hypot"]
+    xs = op.make_inputs(Case(63, 1021, dtype, values="subnormal"), torch.Generator().manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    ref = op.ref64(*xs)
+    flushed = torch.where(t.abs() < torch.finfo(dtype).tiny, 0, t)
+    assert compare(t.clone(), t, ref, "relative") is None
+    assert over_bound(flushed, t, ref, "relative") >= 2
