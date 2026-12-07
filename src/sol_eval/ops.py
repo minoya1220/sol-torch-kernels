@@ -453,7 +453,8 @@ def norm_bwd(name, builder, make_inputs, torch_call, ref64, sum_size, n_params) 
         return tuple(t.nan_to_num(0.0, 0.0, 0.0) for t in sum_size(*xs))
 
     return Op(name, builder, make_inputs, torch_fn, torch_call, ref64, make_out=make_out,
-              rule=("sum_scaled",) * (1 + n_params), nbytes=nbytes, dev_cases=dev_cases, heldout_cases=heldout_cases,
+              rule=("sum_scaled",) * (1 + n_params), nbytes=nbytes, dev_cases=norm_dev_cases,
+              heldout_cases=norm_heldout_cases,
               perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
