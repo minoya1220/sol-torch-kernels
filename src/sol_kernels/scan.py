@@ -36,6 +36,9 @@ Compact (masked_select), the one exclusive scan: the op counts the mask, input 1
 set, the element of input 0 is stored at the output position given by the count before it. The
 output is 1-D. No torch op takes a plain exclusive scan, so there is no flag for one.
 
+An op may give a narrow variant without its error terms (cumprod, logcumsumexp), which runs
+when no output is float32.
+
 Shapes, strides and addresses are run-time arguments, so one compile serves every case with the
 same op, dtypes, mode, team shape, vector width, number of merged dims and split flag.
 """
@@ -344,6 +347,8 @@ def scan_builder(op, *inputs: torch.Tensor, dim: int | None, outs_like: tuple) -
     are fine) gives each output's shape, strides and dtype in torch's order; each has the
     input's shape, except a compact op's one 1-D output. Returns fn(*inputs, out=), where out
     is the tuple of outputs."""
+    if op.narrow is not None and all(o.dtype != torch.float32 for o in outs_like):
+        op = op.narrow
     x = inputs[0]
     shape = tuple(torch.broadcast_shapes(*(t.shape for t in inputs)))
     views = [t.broadcast_to(shape) for t in inputs]

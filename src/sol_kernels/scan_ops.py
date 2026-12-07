@@ -15,7 +15,7 @@ import torch
 from cutlass import Float32, Int32
 
 from sol_kernels.cute_utils import bits_of, float_of
-from sol_kernels.reduction_ops import fmax, fmin, select
+from sol_kernels.reduction_ops import fmax, fmin, lse_combine, lse_update, select
 
 INF = float("inf")
 
@@ -30,6 +30,10 @@ class ScanOp:
     finish: Callable     # state -> the values stored at the element
     torch_call: Callable  # (*inputs, **options) -> torch's result
     compact: bool = False  # store input 0 where input 1 is set, at the count before it (masked_select)
+    # The same scan without its error terms, used when no output is float32: a 16-bit output
+    # rounds away far more than a float32 state loses, and the error terms cost cumprod and
+    # logcumsumexp about a third of their speed.
+    narrow: "ScanOp | None" = None
 
 
 def first(s):
@@ -115,12 +119,20 @@ def sum_finish(s):
     return (select(finite, s[0] + s[1], s[0]),)
 
 
-def prod_finish(s):
-    """(m + c) * 2^e in three steps of the same sign, so that only the last can round."""
-    e = cutlass.max(cutlass.min(s[2], Int32(300)), Int32(-300))
+def scaled(m, e):
+    """m * 2^e in three steps of the same sign, so that only the last can round."""
+    e = cutlass.max(cutlass.min(e, Int32(300)), Int32(-300))
     a = e // 3
     b = (e - a) // 2
-    return ((s[0] + s[1]) * pow2(a) * pow2(b) * pow2(e - a - b),)
+    return m * pow2(a) * pow2(b) * pow2(e - a - b)
+
+
+def prod_finish(s):
+    return (scaled(s[0] + s[1], s[2]),)
+
+
+def narrow_prod_combine(a, b):
+    return normalized(a[0] * b[0], a[1] + b[1])
 
 
 # logcumsumexp carries (m, s, c): the largest element so far, the sum s of exp(x - m) over the
@@ -158,7 +170,10 @@ SCAN_OPS = [
            lambda x, dim: torch.cumsum(x, dim)),
     ScanOp("cumprod", (Float32, Float32, Int32), lambda: (Float32(1.0), Float32(0.0), Int32(0)),
            lambda s, xs, i: prod_combine(s, prod_element(xs)), prod_combine, prod_finish,
-           lambda x, dim: torch.cumprod(x, dim)),
+           lambda x, dim: torch.cumprod(x, dim),
+           narrow=ScanOp("cumprod", (Float32, Int32), lambda: (Float32(1.0), Int32(0)),
+                         lambda s, xs, i: narrow_prod_combine(s, normalized(xs[0], Int32(0))), narrow_prod_combine,
+                         lambda s: (scaled(s[0], s[1]),), lambda x, dim: torch.cumprod(x, dim))),
     ScanOp("cummax", (Float32, Int32), lambda: (Float32(-INF), Int32(-1)),
            lambda s, xs, i: cummax_combine(s, (xs[0], Int32(i))), cummax_combine, lambda s: s,
            lambda x, dim: tuple(torch.cummax(x, dim))),
@@ -167,7 +182,10 @@ SCAN_OPS = [
            lambda x, dim: tuple(torch.cummin(x, dim))),
     ScanOp("logcumsumexp", (Float32, Float32, Float32), lambda: (Float32(-INF), Float32(0.0), Float32(0.0)),
            lse_c_update, lse_c_combine, lambda s: (s[0] + cutlass.cute.math.log(s[1] + s[2]),),
-           lambda x, dim: torch.logcumsumexp(x, dim)),
+           lambda x, dim: torch.logcumsumexp(x, dim),
+           narrow=ScanOp("logcumsumexp", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update,
+                         lse_combine, lambda s: (s[0] + cutlass.cute.math.log(s[1]),),
+                         lambda x, dim: torch.logcumsumexp(x, dim))),
 ]
 
 # the count of set mask elements before each, and each selected element stored at that count
