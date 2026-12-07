@@ -466,7 +466,10 @@ def add_norm_fwd(kind):
         return s, *norm_torch(kind, s, *params)
 
     def ref64(x, residual, *params):
-        return x.double() + residual.double(), *norm_ref64(kind, x.double() + residual.double(), *params)
+        # torch and the kernel normalise the sum rounded to the inputs' dtype, which they also
+        # write out; normalising the exact sum would count that rounding as torch's error
+        s = (x + residual).double()
+        return s, *norm_ref64(kind, s, *params)
 
     def sum_size(x, residual, *params):
         sizes = (rms_norm_sum_size if kind == "rms" else layer_norm_sum_size)(x + residual, *params)
