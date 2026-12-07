@@ -28,6 +28,15 @@ def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor 
     return (x.double()[finite] - r).abs() / (info.eps * scale)
 
 
+def bound(e_t: torch.Tensor, rule: str, dtype: torch.dtype) -> torch.Tensor:
+    """The largest error allowed on each element, given torch's. Where torch gives NaN or inf
+    and the reference is finite, torch's error says nothing, and the bound is K units. The
+    floor of one unit stands for torch's own error against the exact result, which a float32
+    or float64 reference can miss. A float64 result's reference is torch's own float64
+    result, so a correct kernel may sit a unit from exact on the other side of it: two units."""
+    return K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(2.0 if dtype == torch.float64 else 1.0)
+
+
 def compare(y: torch.Tensor, t: torch.Tensor, ref: torch.Tensor, rule: str,
             sum_size: torch.Tensor | None = None) -> str | None:
     """None if y passes under the op's rule, else why it fails. t is torch's result on the
@@ -53,15 +62,13 @@ def compare(y: torch.Tensor, t: torch.Tensor, ref: torch.Tensor, rule: str,
         return "does not match the reference where it is NaN or inf"
     # Each element against torch's error on the same element: one element where torch's
     # formula underflows must not loosen the bound on all the others.
-    # Where torch gives NaN or inf and the reference is finite, torch's error says nothing: the
-    # bound there is K units.
     e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
-    bound = K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0)
-    bad = ~(e_y <= bound)  # also catches NaN
+    b = bound(e_t, rule, y.dtype)
+    bad = ~(e_y <= b)  # also catches NaN
     if bad.any():
-        i = (e_y / bound).nan_to_num(float("inf")).argmax()
+        i = (e_y / b).nan_to_num(float("inf")).argmax()
         return (f"{bad.sum().item()} elements over the bound; worst error {e_y[i].item():.3g} ulp, "
-                f"bound {bound[i].item():.3g} (torch {e_t[i].item():.3g})")
+                f"bound {b[i].item():.3g} (torch {e_t[i].item():.3g})")
     return None
 
 

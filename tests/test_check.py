@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from sol_eval.cases import Case, ReductionCase, make_reduction_input
-from sol_eval.check import K, compare, error
+from sol_eval.check import bound, compare, error
 from sol_eval.ops import NORM_EPS, OPS
 from sol_kernels.elementwise_ops import SELU_ALPHA, SELU_SCALE
 
@@ -15,7 +15,7 @@ def over_bound(y, t, ref, rule, sum_size=None) -> float:
     """y's largest error as a multiple of its bound, measured as compare() measures it. Rule 5
     of docs/precision.md asks that a known cheat reach at least 2."""
     e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
-    return (e_y / (K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0))).max().item()
+    return (e_y / bound(e_t, rule, y.dtype)).max().item()
 
 
 def test_correctly_rounded_result_passes():
@@ -301,7 +301,7 @@ def test_integer_result_one_off_fails_under_a_relative_rule():
 def kernel_steps(r):
     """Ops of the relative rule as sol_kernels computes them, with r applied to every step's
     result: the identity for the kernel's float32 steps, a rounding for a cheat's."""
-    big = torch.tensor(SELU_ALPHA * SELU_SCALE)
+    big = torch.tensor(SELU_ALPHA * SELU_SCALE, dtype=torch.float64)
     return {
         "sigmoid": lambda a: r(1 / r(1 + r(torch.exp(r(-a))))),
         "silu": lambda a: r(a / r(1 + r(torch.exp(r(-a))))),
@@ -323,7 +323,7 @@ def elementwise_check(name, case, steps):
     xs = op.make_inputs(case, torch.Generator().manual_seed(0))
     t = op.make_out(*xs)
     op.torch_fn(*xs, out=t)
-    y = steps[name](*(x.float() for x in xs)).to(t.dtype)
+    y = steps[name](*(x if x.dtype == torch.float64 else x.float() for x in xs)).to(t.dtype)
     ref = op.ref64(*xs)
     return compare(y, t, ref, "relative"), over_bound(y, t, ref, "relative")
 
@@ -335,6 +335,16 @@ def test_bf16_steps_fail_each_relative_op(name, dtype):
     case = Case(63, 1021, dtype)
     assert elementwise_check(name, case, kernel_steps(lambda v: v))[0] is None
     assert elementwise_check(name, case, kernel_steps(steps_in(torch.bfloat16)))[1] >= 2
+
+
+@pytest.mark.parametrize("name", list(kernel_steps(None)))
+@pytest.mark.parametrize("values", ["normal", "wide"])
+def test_float32_steps_fail_on_float64(name, values):
+    # rule 5: the reference for a float64 result is torch's own, so a correct kernel may be
+    # two units from it; the kernel's steps in float64 pass by 2x and in float32 fail
+    case = Case(63, 1021, torch.float64, values=values)
+    assert elementwise_check(name, case, kernel_steps(lambda v: v))[1] <= 0.5
+    assert elementwise_check(name, case, kernel_steps(steps_in(torch.float32)))[1] >= 2
 
 
 @pytest.mark.parametrize("name", ["sigmoid", "silu", "softplus", "sigmoid_backward"])
