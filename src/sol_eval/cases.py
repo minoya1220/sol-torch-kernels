@@ -314,7 +314,7 @@ class AttentionCase:
 ATTENTION_DTYPES = (torch.bfloat16, torch.float16)
 # (sq, sk): a multiple of every tile, lengths off the tiles, sq != sk both ways, length 1,
 # and a long row, where rounding error grows with the number of keys
-ATTENTION_LENGTHS = ((128, 128), (257, 257), (1, 1), (1, 1000), (1000, 1), (100, 333), (333, 100), (64, 8192))
+ATTENTION_LENGTHS = ((128, 128), (257, 257), (1, 1), (1, 1000), (1000, 1), (100, 333), (333, 100), (64, 65536))
 
 
 def attention_dev_cases() -> list[AttentionCase]:
@@ -337,7 +337,10 @@ def attention_heldout_cases(count: int = 100) -> list[AttentionCase]:
     for _ in range(count):
         kv_heads = rng.choice((1, 2, 4))
         heads = kv_heads * rng.choice((1, 1, 2, 4))
-        sq, sk = (max(1, round(2 ** rng.uniform(0, 12))) for _ in range(2))
+        if rng.random() < 0.1:  # a few short blocks of long key rows, where a 16-bit running state drifts
+            sq, sk = max(1, round(2 ** rng.uniform(0, 7))), round(2 ** rng.uniform(12, 16))
+        else:
+            sq, sk = (max(1, round(2 ** rng.uniform(0, 12))) for _ in range(2))
         scale = rng.choice((None, None, rng.uniform(0.02, 1.0)))
         cases.append(AttentionCase(rng.randint(1, 3), heads, kv_heads, sq, sk, rng.choice((64, 128)),
                                    rng.choice(ATTENTION_DTYPES), rng.choice((False, True)), scale,
