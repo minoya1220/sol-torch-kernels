@@ -127,11 +127,13 @@ def norm_heldout_cases(count: int = 100) -> list[Case]:
     """heldout_cases, with about one case in four turned into shifted rows."""
     rng = random.Random(heldout_seed() + "-norm")
     return [replace(case, values=rng.choice((case.values,) * 3 + ("shifted",))) for case in heldout_cases(count)]
-# An elementwise row whose length is a power of two from 128 up is whole vectors with no
-# tail, whatever its length, so of those row lengths the elementwise cases keep two.
+# An elementwise row whose length is a power of two from 128 up divides into whole vectors
+# of any width a kernel would load. A kernel may take another path for such rows; of those
+# lengths the dev cases keep the shortest and the longest, and the speed cases add 4096.
 ELEMENTWISE_POW2_ROW_LENGTHS = (128, 131072)
-# Layouts change addressing, which depends on an element's size and not on what it holds,
-# so the layout cases take one dtype of each size (and bool, whose loads convert apart).
+# A layout changes addressing, which depends on an element's size more than on what it
+# holds, so the dev layout cases take one dtype of each size (and bool, whose loads convert
+# apart). Held-out cases draw a layout for each input in any dtype.
 LAYOUT_DTYPES = (torch.uint8, torch.bfloat16, torch.float32, torch.float64, torch.bool)
 
 
@@ -140,8 +142,7 @@ def elementwise_dev_cases(arity: int) -> list[Case]:
     between the shortest and the longest, and the same on fewer row lengths for the dtypes
     only elementwise ops take; then, on one odd shape, edge values for every dtype,
     subnormals for every float dtype and each layout for one dtype of each size; then some
-    mixed dtypes. A layout is on the first input alone, and on every input: the kernel
-    addresses every input with the same code."""
+    mixed dtypes. A layout is on each input alone, and on every input at once."""
     def pow2_dropped(c):  # a contiguous case of plain values on a dropped power-of-two length
         pow2 = c.cols >= 128 and c.cols & (c.cols - 1) == 0
         return pow2 and c.cols not in ELEMENTWISE_POW2_ROW_LENGTHS and c.offset == 0 and c.values == "normal"
@@ -156,7 +157,8 @@ def elementwise_dev_cases(arity: int) -> list[Case]:
         cases.append(Case(63, 1021, d, values="subnormal"))
     for d in LAYOUT_DTYPES:
         for layout in LAYOUTS[1:]:
-            cases.append(Case(63, 1021, d, layouts=(layout,) + ("contiguous",) * (arity - 1)))
+            for i in range(arity):
+                cases.append(Case(63, 1021, d, layouts=tuple(layout if j == i else "contiguous" for j in range(arity))))
             if arity > 1:
                 cases.append(Case(63, 1021, d, layouts=(layout,) * arity))
     if arity > 1:
