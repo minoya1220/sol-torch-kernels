@@ -578,8 +578,8 @@ def adamw_torch_fn(*xs, out, lr, beta1, beta2, eps, weight_decay, step):
 
 
 def adamw_torch_inputs(*xs, step, **o):
-    """What torch.optim.AdamW holds for these parameters: moments in their dtype, and a step
-    tensor each, on the GPU so the step can be captured in a graph."""
+    """What torch.optim.AdamW(fused=True) holds for these parameters: moments in their dtype,
+    and a float32 step tensor each on the parameters' device."""
     params, grads, exp_avgs, exp_avg_sqs = lists(xs)
     dtype = params[0].dtype
     steps = [torch.tensor(float(step - 1), device=params[0].device) for _ in params]
@@ -587,11 +587,13 @@ def adamw_torch_inputs(*xs, step, **o):
 
 
 def adamw_torch_call(*xs, lr, beta1, beta2, eps, weight_decay, step):
-    """torch.optim.AdamW's default step on CUDA (foreach), in place."""
+    """torch.optim.AdamW(fused=True)'s step, in place: one kernel over all the tensors, as ours
+    is. torch has no fused step with float32 moments for 16-bit parameters, so for those it
+    moves 14 bytes per element to our 22."""
     n = len(xs) // 5
     groups = [list(xs[i * n:(i + 1) * n]) for i in range(5)]
-    adamw_step(*groups[:4], [], groups[4], foreach=True, capturable=True, amsgrad=False, beta1=beta1,
-                            beta2=beta2, lr=lr, weight_decay=weight_decay, eps=eps, maximize=False)
+    adamw_step(*groups[:4], [], groups[4], fused=True, amsgrad=False, beta1=beta1, beta2=beta2, lr=lr,
+               weight_decay=weight_decay, eps=eps, maximize=False)
 
 
 def adamw_ref64(*xs, lr, beta1, beta2, eps, weight_decay, step):
