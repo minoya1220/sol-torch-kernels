@@ -100,6 +100,14 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
                 ts[None, m, None].fill(0)
 
     @cute.jit
+    def load_block(gmem_copy, thr_copy, mX, sX, batch, head, m_block, Sq):
+        """cp.async one block of M_BLOCK rows of Q or dO into smem, as a group of its own."""
+        gX = cute.local_tile(mX[batch, head, None, None], (M_BLOCK, D), (m_block, 0))
+        cX = cute.local_tile(cute.make_identity_tensor((Sq, D)), (M_BLOCK, D), (m_block, 0))
+        load_rows(gmem_copy, thr_copy.partition_S(gX), thr_copy.partition_D(sX), thr_copy.partition_S(cX), Sq)
+        cute.arch.cp_async_commit_group()
+
+    @cute.jit
     def store_rows(tiled_mma, gmem_copy_out, acc, s, g, c, limit, tidx):
         """Round a (rows, D) accumulator to the input dtype and store its rows below limit,
         through smem so that the global stores are 128 bits wide."""
@@ -195,75 +203,87 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
             mma_sdp).get_slice(tidx)
         tPsP, tdSsdS = copy_PdS.partition_D(sP), copy_PdS.partition_D(sdS)
 
-        for h in range(group):
-            head = kv_head * group + h
-            gQ = cute.local_tile(mQ[batch, head, None, None], (M_BLOCK, D), (None, 0))  # (M_BLOCK, D, m)
-            gdO = cute.local_tile(mdO[batch, head, None, None], (M_BLOCK, D), (None, 0))
-            gdQ = cute.local_tile(mdQ[batch, head, None, None], (M_BLOCK, D), (None, 0))
-            tQgQ, tQsQ = thr_copy.partition_S(gQ), thr_copy.partition_D(sQ)
-            tdOgdO, tdOsdO = thr_copy.partition_S(gdO), thr_copy.partition_D(sdO)
-            for m_block in range(m_start, m_end):
-                cQ = cute.local_tile(cute.make_identity_tensor((Sq, D)), (M_BLOCK, D), (m_block, 0))
-                tQcQ = thr_copy.partition_S(cQ)
-                load_rows(gmem_copy, tQgQ[None, None, None, m_block], tQsQ, tQcQ, Sq)
-                load_rows(gmem_copy, tdOgdO[None, None, None, m_block], tdOsdO, tQcQ, Sq)
-                cute.arch.cp_async_commit_group()
-                cute.arch.cp_async_wait_group(0)
-                cute.arch.sync_threads()
+        # The steps walk the query blocks of each query head that shares this key-value head.
+        # A step's Q and dO are loaded during the step before: Q once the dK mma is done with
+        # sQ, dO once the dV mma is done with sdO. With one CTA on each SM at head dim 128,
+        # nothing else would hide the loads.
+        n_m = m_end - m_start
+        steps = group * n_m
 
-                # S = Q K^T and dP = dO V^T
-                acc_S = cute.make_rmem_tensor(thr_sdp.partition_shape_C((M_BLOCK, N_BLOCK)), Float32)
-                acc_dP = cute.make_rmem_tensor(thr_sdp.partition_shape_C((M_BLOCK, N_BLOCK)), Float32)
-                acc_S.fill(0.0)
-                acc_dP.fill(0.0)
-                gemm(mma_sdp, acc_S, tSrQ, tSrK, tSsQ, tSsK, copy_sdp_A, copy_sdp_B)
-                gemm(mma_sdp, acc_dP, tdPrdO, tdPrV, tdPsdO, tdPsV, copy_sdp_A, copy_sdp_B)
+        if steps > 0:
+            load_block(gmem_copy, thr_copy, mQ, sQ, batch, kv_head * group, m_start, Sq)
+            load_block(gmem_copy, thr_copy, mdO, sdO, batch, kv_head * group, m_start, Sq)
+        for step in range(steps):
+            head, m_block = kv_head * group + step // n_m, m_start + step % n_m
+            # the next step's head and query block
+            next_head, next_m = kv_head * group + (step + 1) // n_m, m_start + (step + 1) % n_m
+            cute.arch.cp_async_wait_group(1)  # this step's Q; its dO may still be on the way
+            cute.arch.sync_threads()
 
-                # P = exp(scale S - lse), 0 where the mask hides the key or past Sk; dS = P (dP - D).
-                # A row past Sq gets lse = inf, so its P is 0. exp2 keeps subnormal results: a key
-                # that a causal mask shows to few, peaked rows can have only subnormal P, and
-                # flushing them to 0 (fastmath's ex2.approx.ftz) zeroes that key's dK.
-                acc_S_mn, acc_dP_mn = mn_view(acc_S), mn_view(acc_dP)
-                cS = cute.local_tile(cute.make_identity_tensor((m_end * M_BLOCK, Sk)), (M_BLOCK, N_BLOCK),
-                                     (m_block, n_block))
-                tScS_mn = mn_view(thr_sdp.partition_C(cS))
-                for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
-                    row = tScS_mn[r, 0][0]
-                    lse_log2 = Float32.inf
-                    d = Float32(0.0)
-                    if row < Sq:
-                        lse_log2 = mLSE[batch, head, row] * LOG2_E
-                        d = mD[batch, head, row]
-                    col_limit = Sk
-                    if cutlass.const_expr(causal):
-                        col_limit = cutlass.min(row + 1, Sk)
-                    for c in cutlass.range_constexpr(cute.size(acc_S_mn.shape[1])):
-                        p = cute.math.exp2(acc_S_mn[r, c] * scale_log2 - lse_log2, approx=True)
-                        if tScS_mn[0, c][1] >= col_limit:
-                            p = Float32(0.0)
-                        acc_S_mn[r, c] = p
-                        acc_dP_mn[r, c] = p * (acc_dP_mn[r, c] - d)
-                rP = cute.make_fragment_like(acc_S, elem)
-                rP.store(acc_S.load().to(elem))
-                rdS = cute.make_fragment_like(acc_dP, elem)
-                rdS.store(acc_dP.load().to(elem))
-                cute.copy(copy_PdS, copy_PdS.retile(rP), tPsP)
-                cute.copy(copy_PdS, copy_PdS.retile(rdS), tdSsdS)
-                cute.arch.sync_threads()
+            # S = Q K^T and dP = dO V^T
+            acc_S = cute.make_rmem_tensor(thr_sdp.partition_shape_C((M_BLOCK, N_BLOCK)), Float32)
+            acc_dP = cute.make_rmem_tensor(thr_sdp.partition_shape_C((M_BLOCK, N_BLOCK)), Float32)
+            acc_S.fill(0.0)
+            acc_dP.fill(0.0)
+            gemm(mma_sdp, acc_S, tSrQ, tSrK, tSsQ, tSsK, copy_sdp_A, copy_sdp_B)
+            cute.arch.cp_async_wait_group(0)
+            cute.arch.sync_threads()
+            gemm(mma_sdp, acc_dP, tdPrdO, tdPrV, tdPsdO, tdPsV, copy_sdp_A, copy_sdp_B)
 
-                # dV += P^T dO, dK += dS^T Q, and dQ += dS K into the float32 buffer
-                gemm(mma_dkv, acc_dV, tdVrPt, tdVrdOt, tdVsPt, tdVsdOt, copy_dkv_A, copy_dkv_B)
-                gemm(mma_dkv, acc_dK, tdKrdSt, tdKrQt, tdKsdSt, tdKsQt, copy_dkv_A, copy_dkv_B)
-                acc_dQ = cute.make_rmem_tensor(thr_dq.partition_shape_C((M_BLOCK, D)), Float32)
-                acc_dQ.fill(0.0)
-                gemm(mma_dq, acc_dQ, tdQrdS, tdQrKt, tdQsdS, tdQsKt, copy_dq_A, copy_dq_B)
-                tdQgdQ = thr_dq.partition_C(gdQ[None, None, m_block])
-                tdQcdQ = thr_dq.partition_C(cQ)
-                for i in cutlass.range_constexpr(cute.size(acc_dQ)):
-                    if tdQcdQ[i][0] < Sq:
-                        cute.arch.red(tdQgdQ.iterator + cute.crd2idx(i, tdQgdQ.layout), acc_dQ[i],
-                                      op="add", dtype=Float32, sem="relaxed", scope="gpu")
-                cute.arch.sync_threads()  # every warp is done with sQ, sdO, sP and sdS
+            # P = exp(scale S - lse), 0 where the mask hides the key or past Sk; dS = P (dP - D).
+            # A row past Sq gets lse = inf, so its P is 0. exp2 keeps subnormal results: a key
+            # that a causal mask shows to few, peaked rows can have only subnormal P, and
+            # flushing them to 0 (fastmath's ex2.approx.ftz) zeroes that key's dK.
+            acc_S_mn, acc_dP_mn = mn_view(acc_S), mn_view(acc_dP)
+            cS = cute.local_tile(cute.make_identity_tensor((m_end * M_BLOCK, Sk)), (M_BLOCK, N_BLOCK),
+                                 (m_block, n_block))
+            tScS_mn = mn_view(thr_sdp.partition_C(cS))
+            for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+                row = tScS_mn[r, 0][0]
+                lse_log2 = Float32.inf
+                d = Float32(0.0)
+                if row < Sq:
+                    lse_log2 = mLSE[batch, head, row] * LOG2_E
+                    d = mD[batch, head, row]
+                col_limit = Sk
+                if cutlass.const_expr(causal):
+                    col_limit = cutlass.min(row + 1, Sk)
+                for c in cutlass.range_constexpr(cute.size(acc_S_mn.shape[1])):
+                    p = cute.math.exp2(acc_S_mn[r, c] * scale_log2 - lse_log2, approx=True)
+                    if tScS_mn[0, c][1] >= col_limit:
+                        p = Float32(0.0)
+                    acc_S_mn[r, c] = p
+                    acc_dP_mn[r, c] = p * (acc_dP_mn[r, c] - d)
+            rP = cute.make_fragment_like(acc_S, elem)
+            rP.store(acc_S.load().to(elem))
+            rdS = cute.make_fragment_like(acc_dP, elem)
+            rdS.store(acc_dP.load().to(elem))
+            cute.copy(copy_PdS, copy_PdS.retile(rP), tPsP)
+            cute.copy(copy_PdS, copy_PdS.retile(rdS), tdSsdS)
+            cute.arch.sync_threads()
+
+            # dK += dS^T Q and dV += P^T dO, each followed by the next step's load into the
+            # smem it is done with; then dQ += dS K into the float32 buffer
+            gemm(mma_dkv, acc_dK, tdKrdSt, tdKrQt, tdKsdSt, tdKsQt, copy_dkv_A, copy_dkv_B)
+            cute.arch.sync_threads()
+            if step + 1 < steps:
+                load_block(gmem_copy, thr_copy, mQ, sQ, batch, next_head, next_m, Sq)
+            gemm(mma_dkv, acc_dV, tdVrPt, tdVrdOt, tdVsPt, tdVsdOt, copy_dkv_A, copy_dkv_B)
+            cute.arch.sync_threads()
+            if step + 1 < steps:
+                load_block(gmem_copy, thr_copy, mdO, sdO, batch, next_head, next_m, Sq)
+            acc_dQ = cute.make_rmem_tensor(thr_dq.partition_shape_C((M_BLOCK, D)), Float32)
+            acc_dQ.fill(0.0)
+            gemm(mma_dq, acc_dQ, tdQrdS, tdQrKt, tdQsdS, tdQsKt, copy_dq_A, copy_dq_B)
+            gdQ = cute.local_tile(mdQ[batch, head, None, None], (M_BLOCK, D), (m_block, 0))
+            cQ = cute.local_tile(cute.make_identity_tensor((Sq, D)), (M_BLOCK, D), (m_block, 0))
+            tdQgdQ, tdQcdQ = thr_dq.partition_C(gdQ), thr_dq.partition_C(cQ)
+            for i in cutlass.range_constexpr(cute.size(acc_dQ)):
+                if tdQcdQ[i][0] < Sq:
+                    cute.arch.red(tdQgdQ.iterator + cute.crd2idx(i, tdQgdQ.layout), acc_dQ[i],
+                                  op="add", dtype=Float32, sem="relaxed", scope="gpu")
+            # the next step writes sP and sdS only after its second barrier, which every warp
+            # passes once done with them here
 
         # dK = scale dS^T Q; dK and dV through the smem of K and V, rows past Sk not stored
         acc_dK.store(acc_dK.load() * scale)
