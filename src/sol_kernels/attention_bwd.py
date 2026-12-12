@@ -225,35 +225,42 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
             acc_dP = cute.make_rmem_tensor(thr_sdp.partition_shape_C((M_BLOCK, N_BLOCK)), Float32)
             acc_S.fill(0.0)
             acc_dP.fill(0.0)
+            acc_S_mn, acc_dP_mn = mn_view(acc_S), mn_view(acc_dP)
+            cS = cute.local_tile(cute.make_identity_tensor((m_end * M_BLOCK, Sk)), (M_BLOCK, N_BLOCK),
+                                 (m_block, n_block))
+            tScS_mn = mn_view(thr_sdp.partition_C(cS))
+            # lse and D of this thread's rows, loaded before the mma so that it hides their latency.
+            # A row past Sq gets lse = inf, so its P is 0.
+            rows = cute.size(acc_S_mn.shape[0])
+            lse_log2 = cute.make_rmem_tensor((rows,), Float32)
+            row_d = cute.make_rmem_tensor((rows,), Float32)
+            for r in cutlass.range_constexpr(rows):
+                row = tScS_mn[r, 0][0]
+                lse_log2[r] = Float32.inf
+                row_d[r] = Float32(0.0)
+                if row < Sq:
+                    lse_log2[r] = mLSE[batch, head, row] * LOG2_E
+                    row_d[r] = mD[batch, head, row]
             gemm(mma_sdp, acc_S, tSrQ, tSrK, tSsQ, tSsK, copy_sdp_A, copy_sdp_B)
             cute.arch.cp_async_wait_group(0)
             cute.arch.sync_threads()
             gemm(mma_sdp, acc_dP, tdPrdO, tdPrV, tdPsdO, tdPsV, copy_sdp_A, copy_sdp_B)
 
             # P = exp(scale S - lse), 0 where the mask hides the key or past Sk; dS = P (dP - D).
-            # A row past Sq gets lse = inf, so its P is 0. exp2 keeps subnormal results: a key
-            # that a causal mask shows to few, peaked rows can have only subnormal P, and
-            # flushing them to 0 (fastmath's ex2.approx.ftz) zeroes that key's dK.
-            acc_S_mn, acc_dP_mn = mn_view(acc_S), mn_view(acc_dP)
-            cS = cute.local_tile(cute.make_identity_tensor((m_end * M_BLOCK, Sk)), (M_BLOCK, N_BLOCK),
-                                 (m_block, n_block))
-            tScS_mn = mn_view(thr_sdp.partition_C(cS))
-            for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            # exp2 keeps subnormal results: a key that a causal mask shows to few, peaked rows
+            # can have only subnormal P, and flushing them to 0 (fastmath's ex2.approx.ftz)
+            # zeroes that key's dK.
+            for r in cutlass.range_constexpr(rows):
                 row = tScS_mn[r, 0][0]
-                lse_log2 = Float32.inf
-                d = Float32(0.0)
-                if row < Sq:
-                    lse_log2 = mLSE[batch, head, row] * LOG2_E
-                    d = mD[batch, head, row]
                 col_limit = Sk
                 if cutlass.const_expr(causal):
                     col_limit = cutlass.min(row + 1, Sk)
                 for c in cutlass.range_constexpr(cute.size(acc_S_mn.shape[1])):
-                    p = cute.math.exp2(acc_S_mn[r, c] * scale_log2 - lse_log2, approx=True)
+                    p = cute.math.exp2(acc_S_mn[r, c] * scale_log2 - lse_log2[r], approx=True)
                     if tScS_mn[0, c][1] >= col_limit:
                         p = Float32(0.0)
                     acc_S_mn[r, c] = p
-                    acc_dP_mn[r, c] = p * (acc_dP_mn[r, c] - d)
+                    acc_dP_mn[r, c] = p * (acc_dP_mn[r, c] - row_d[r])
             rP = cute.make_fragment_like(acc_S, elem)
             rP.store(acc_S.load().to(elem))
             rdS = cute.make_fragment_like(acc_dP, elem)
