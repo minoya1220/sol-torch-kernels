@@ -45,9 +45,9 @@ at once, and writes each chunk's A-side results to scratch memory: w, u, q exp(G
 k exp(G_last - G), Aqk and G_last. "state" then walks the chunks with only the products with
 the state left, and splits the state's columns across CTAs, since each column of S evolves on
 its own, and loads each chunk's scratch while it computes the one before. Both do the fused
-kernel's arithmetic with its roundings. On the card at 16 pairs the split path was already
-slower than the fused kernel (5.4 against 4.7 ms at 1 x 16 x 8192, d = 128), so SPLIT_BELOW
-is 16.
+kernel's arithmetic with its roundings. On the card the split path won at 16 pairs (6.2
+against 7.1 ms at 1 x 16 x 8192, d = 128) and lost at 32 (4.6 against 3.7 ms at 2 x 16 x
+4096), so SPLIT_BELOW is 32.
 """
 
 import math
@@ -750,7 +750,7 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
 SCRATCH_ELEMS = (BFloat16, BFloat16, BFloat16, Float32, BFloat16, Float32)
 PREP_ELEMS = (BFloat16,) * 5 + SCRATCH_ELEMS
 STATE_ELEMS = SCRATCH_ELEMS + (Float32, BFloat16, Float32)
-SPLIT_BELOW = 16  # batch times heads under which kda_fwd_builder takes the split path
+SPLIT_BELOW = 32  # batch times heads under which kda_fwd_builder takes the split path
 SMS = 36  # the RTX 5060 Ti's SMs
 
 
