@@ -327,6 +327,8 @@ def attention_dev_cases() -> list[AttentionCase]:
                 cases.append(AttentionCase(2, 8, 2, 257, 257, d, dtype, causal))  # grouped-query
                 cases.append(AttentionCase(2, 4, 4, 257, 257, d, dtype, causal, scale=0.3))
                 cases.append(AttentionCase(2, 4, 4, 257, 257, d, dtype, causal, values="wide"))
+            # a causal query row i sees keys 0..i, so only long query rows reach deep into the keys
+            cases.append(AttentionCase(1, 1, 1, 16384, 16384, d, dtype, True))
     return cases
 
 
@@ -335,16 +337,19 @@ def attention_heldout_cases(count: int = 100) -> list[AttentionCase]:
     rng = random.Random(heldout_seed() + "-attention")
     cases = []
     for _ in range(count):
-        kv_heads = rng.choice((1, 2, 4))
+        batch, kv_heads, causal = rng.randint(1, 3), rng.choice((1, 2, 4)), rng.choice((False, True))
         heads = kv_heads * rng.choice((1, 1, 2, 4))
-        if rng.random() < 0.1:  # a few short blocks of long key rows, where a 16-bit running state drifts
-            sq, sk = max(1, round(2 ** rng.uniform(0, 7))), round(2 ** rng.uniform(12, 16))
+        if rng.random() < 0.1:  # a few long key rows, where a 16-bit running state drifts
+            batch = 1
+            if causal:  # query row i sees keys 0..i, so the query rows must be as long
+                sq = sk = round(2 ** rng.uniform(12, 14))
+            else:
+                sq, sk = max(1, round(2 ** rng.uniform(0, 7))), round(2 ** rng.uniform(12, 16))
         else:
             sq, sk = (max(1, round(2 ** rng.uniform(0, 12))) for _ in range(2))
         scale = rng.choice((None, None, rng.uniform(0.02, 1.0)))
-        cases.append(AttentionCase(rng.randint(1, 3), heads, kv_heads, sq, sk, rng.choice((64, 128)),
-                                   rng.choice(ATTENTION_DTYPES), rng.choice((False, True)), scale,
-                                   rng.choice(("normal", "normal", "wide")), seed=rng.getrandbits(63)))
+        cases.append(AttentionCase(batch, heads, kv_heads, sq, sk, rng.choice((64, 128)), rng.choice(ATTENTION_DTYPES),
+                                   causal, scale, rng.choice(("normal", "normal", "wide")), seed=rng.getrandbits(63)))
     return cases
 
 
