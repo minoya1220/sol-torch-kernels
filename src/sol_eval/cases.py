@@ -286,3 +286,174 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
     elif case.values == "shifted":  # a mean far from 0: a variance taken as E[x^2] - E[x]^2 loses its digits
         x.add_(1000)
     return x != 0 if case.dtype == torch.bool else x
+
+
+@dataclass(frozen=True)
+class MatmulCase:
+    """The product a @ b of a (M, K) and b (K, N), or of stacks of `batch` of them, and the
+    term c an op may add. Each of a and b is laid out "row" (row-major), "column"
+    (column-major), "padded" (row-major, rows 3 elements longer than their length) or "offset"
+    (row-major, one element into its allocation): the last two leave no vector width but 1.
+    batch_layout is "contiguous", "padded" (3 elements between the matrices of a and b) or
+    "broadcast" (b is one matrix repeated with stride 0). c is "matrix" (M, N), "row" (N,),
+    "column" (M, 1) or "none". values is "normal" (randn), "shifted" (randn + 1, so that every
+    product has mean 1 and the sums do not cancel), "cancel" (operands of mean 1 or -1 whose
+    outputs still spread around 0: see make_matmul_operands), "special" (inf, -inf and NaN in a,
+    inf in b: see set_special) or "large" (one row of a and one column of b at 256, so that one
+    output overflows fp16 though float32 holds it)."""
+    batch: int  # 0: a and b are matrices
+    m: int
+    n: int
+    k: int
+    dtype: torch.dtype
+    a_layout: str = "row"
+    b_layout: str = "row"
+    batch_layout: str = "contiguous"
+    c_layout: str = "none"
+    alpha: float = 1.0
+    beta: float = 1.0
+    values: str = "normal"
+    seed: int = 0
+
+    def __str__(self):
+        batch = f"{self.batch}x" if self.batch else ""
+        name = (f"{batch}{self.m}x{self.n}x{self.k}-{str(self.dtype).removeprefix('torch.')}"
+                f"-{self.a_layout},{self.b_layout}")
+        if self.batch:
+            name += f"-batch_{self.batch_layout}"
+        if self.c_layout != "none":
+            name += f"-c_{self.c_layout}-a{self.alpha:g}b{self.beta:g}"
+        return name + ("" if self.values == "normal" else f"-{self.values}")
+
+
+MATMUL_DTYPES = (torch.bfloat16, torch.float16)
+MATMUL_LAYOUTS = ("row", "column", "padded", "offset")
+# (M, N, K): multiples of every tile; off the tiles in all three; K of 1 and below a tile; a
+# long K, where the accumulator's rounding grows; M or N of 1, which take the matrix-vector
+# path; and M or N under 64, which take the small tile. The matrix-vector shapes have 4099
+# outputs: with 300, a split K with 16-bit partials landed only 1.3 to 1.9 times over the
+# bound on some seeds, as few outputs had a sum near 0.
+MATMUL_SHAPES = ((256, 256, 128), (257, 129, 100), (100, 33, 7), (130, 70, 1), (64, 96, 16411),
+                 (1, 4099, 511), (4099, 1, 511), (17, 500, 300), (500, 40, 300))
+
+
+def matmul_dev_cases(batch: str, c_layouts: tuple, scaled: bool) -> list[MatmulCase]:
+    """Every shape in both dtypes, every pair of layouts on one shape, the batch layouts for
+    ops on stacks, the added term's shapes, and its scales for ops that take alpha and beta;
+    then shifted, cancel, special and large values on the tile path and the matrix-vector path.
+    Cancel cases keep K at 511 or less: there the sums before they cancel reach about K / 2, and
+    on 64 x 64 x 16411 a float32 sum in another order landed at 0.76 of the bound. batch,
+    c_layouts and scaled are the op's (see sol_kernels.matmul_ops)."""
+    c = c_layouts[0] if c_layouts else "none"
+    batches = (0,) if batch == "none" else (3,) if batch == "own" else (0, 3)
+    cases = [MatmulCase(L, m, n, k, d, c_layout=c) for m, n, k in MATMUL_SHAPES for d in MATMUL_DTYPES
+             for L in batches]
+    for a in MATMUL_LAYOUTS:
+        for b in MATMUL_LAYOUTS:
+            cases.append(MatmulCase(batches[-1], 257, 129, 100, torch.bfloat16, a, b, c_layout=c))
+    if batch != "none":
+        cases.append(MatmulCase(3, 257, 129, 100, torch.bfloat16, batch_layout="padded", c_layout=c))
+        if batch == "own":
+            cases.append(MatmulCase(3, 257, 129, 100, torch.bfloat16, batch_layout="broadcast", c_layout=c))
+    for layout in c_layouts:
+        for alpha, beta in ((1.0, 1.0), (0.5, -2.0), (2.0, 0.0)) if scaled else ((1.0, 1.0),):
+            cases.append(MatmulCase(batches[-1], 257, 129, 100, torch.float16, c_layout=layout, alpha=alpha, beta=beta))
+    for m, n, k in ((257, 129, 100), (64, 96, 16411), (1, 4099, 511), (4099, 1, 511)):
+        for d in MATMUL_DTYPES:
+            cases.append(MatmulCase(batches[-1], m, n, k, d, c_layout=c, values="shifted"))
+            if k < 16411:
+                cases.append(MatmulCase(batches[-1], m, n, k, d, c_layout=c, values="cancel"))
+                cases.append(MatmulCase(batches[-1], m, n, k, d, c_layout=c, values="special"))
+        if k < 16411:
+            cases.append(MatmulCase(batches[-1], m, n, k, torch.float16, c_layout=c, values="large"))
+    return list(dict.fromkeys(cases))  # without the cases that two of the lists above share
+
+
+def matmul_heldout_cases(batch: str, c_layouts: tuple, scaled: bool, count: int = 50) -> list[MatmulCase]:
+    """matmul_dev_cases' kinds of case, with random sizes, from the held-out seed."""
+    rng = random.Random(heldout_seed() + f"-matmul-{batch}-{','.join(c_layouts)}")
+    cases = []
+    for _ in range(count):
+        m, n, k = (max(1, round(2 ** rng.uniform(0, 11))) for _ in range(3))
+        L = 0 if batch == "none" else rng.randint(1, 4) if batch == "own" else rng.choice((0, rng.randint(1, 4)))
+        batch_layouts = ("contiguous", "padded", "broadcast") if batch == "own" else ("contiguous", "padded")
+        c = rng.choice(c_layouts) if c_layouts else "none"
+        alpha, beta = rng.choice(((1.0, 1.0), (1.0, 1.0), (rng.uniform(-2, 2), rng.uniform(-2, 2)), (1.0, 0.0)))
+        if not scaled:
+            alpha, beta = 1.0, 1.0
+        dtype = rng.choice(MATMUL_DTYPES)
+        values = rng.choice(("normal",) * 6 + ("shifted", "cancel", "special", "large"))
+        cases.append(MatmulCase(L, m, n, k, dtype, rng.choice(MATMUL_LAYOUTS), rng.choice(MATMUL_LAYOUTS),
+                                rng.choice(batch_layouts), c, alpha, beta, values, seed=rng.getrandbits(63)))
+    return cases
+
+
+def make_matrix(batch: int, rows: int, cols: int, layout: str, batch_layout: str, dtype: torch.dtype,
+                gen: torch.Generator, shift: float = 0.0) -> torch.Tensor:
+    """A matrix, or a stack of `batch` of them, in the layout, on the generator's device, of
+    randn + shift."""
+    if batch_layout == "broadcast":
+        return make_matrix(0, rows, cols, layout, "contiguous", dtype, gen, shift).expand(batch, rows, cols)
+    stored = (cols, rows) if layout == "column" else (rows, cols + 3 if layout == "padded" else cols)
+    size = stored[0] * stored[1] + (3 if batch_layout == "padded" else 0)
+    start = 1 if layout == "offset" else 0
+    base = (torch.randn(start + max(batch, 1) * size, generator=gen, device=gen.device) + shift).to(dtype)
+    shape, strides = stored, (stored[1], 1)
+    if batch:
+        shape, strides = (batch,) + shape, (size,) + strides
+    x = base.as_strided(shape, strides, start)
+    if layout == "column":
+        x = x.mT
+    return x[..., :cols]
+
+
+def write(x: torch.Tensor, index: tuple, value: float):
+    """x[..., *index] = value, once where x is one matrix repeated along the batch with stride 0."""
+    x[(0,) + index if x.dim() == 3 and x.stride(0) == 0 else (Ellipsis,) + index] = value
+
+
+def set_special(a: torch.Tensor, b: torch.Tensor):
+    """inf in a[0, 0]; inf and -inf in row 1, so that its sums meet inf - inf; NaN at the end of
+    row 2; and inf in b's last row and column, which every row of a meets."""
+    m, k = a.shape[-2:]
+    a[..., 0, 0] = float("inf")
+    if m > 1 and k > 1:
+        a[..., 1, 0], a[..., 1, 1] = float("inf"), float("-inf")
+    if m > 2:
+        a[..., 2, k - 1] = float("nan")
+    write(b, (k - 1, b.shape[-1] - 1), float("inf"))
+
+
+def make_matmul_operands(case: MatmulCase, shared_b: bool, gen: torch.Generator) -> tuple:
+    """a, b and c for the case; b is one matrix if shared_b. Callers seed gen with case.seed.
+
+    "cancel" values: a and b are randn + 1, as for "shifted", and the sums are made to cancel,
+    so that the outputs spread around 0 while the terms and partial sums are large. Where the
+    case adds c with a beta not much smaller than alpha, c is randn - alpha * K / beta, which
+    cancels the product's mean K; otherwise b's second half along K is randn - 1. On "shifted"
+    values no cheat that rounds once (a split K with 16-bit partials, the product rounded before
+    the bias) can be caught: its error is at most about twice a correct result's, which is
+    within the output's own rounding. Where the output is near 0 and the partial sums are not,
+    the same rounding is many times the bound."""
+    shift = 1.0 if case.values in ("shifted", "cancel") else 0.0
+    a = make_matrix(case.batch, case.m, case.k, case.a_layout, case.batch_layout, case.dtype, gen, shift)
+    b = make_matrix(0 if shared_b else case.batch, case.k, case.n, case.b_layout,
+                    case.batch_layout, case.dtype, gen, shift)
+    if case.values == "special":
+        set_special(a, b)
+    elif case.values == "large":
+        a[..., -1, :] = 256
+        write(b, (slice(None), -1), 256)
+    cancel_with_c = case.c_layout != "none" and abs(case.beta) >= abs(case.alpha) / 4
+    if case.values == "cancel" and not cancel_with_c:
+        b0 = b[0] if b.dim() == 3 and b.stride(0) == 0 else b  # one matrix repeated: change it once
+        b0[..., (case.k + 1) // 2:, :] -= 2
+    c = None
+    if case.c_layout != "none":
+        shape = {"matrix": (case.batch,) * bool(case.batch) + (case.m, case.n), "row": (case.n,),
+                 "column": (case.m, 1)}[case.c_layout]
+        c = torch.randn(shape, generator=gen, device=gen.device)
+        if case.values == "cancel" and cancel_with_c:
+            c -= case.alpha * case.k / case.beta
+        c = c.to(case.dtype)
+    return a, b, c
