@@ -185,6 +185,12 @@ def compile_kernel(f: Callable, dtypes: tuple, common_dtype: torch.dtype, row_st
                         ((one,) * n_outer,) * len(dtypes), (one,) * n_in, cuda.CUstream(0))
 
 
+def live_strides(t: torch.Tensor) -> tuple:
+    """The strides of t's dims longer than 1: the only ones the kernel's layouts use, since
+    merge_dims drops dims of size 1."""
+    return tuple(s for n, s in zip(t.shape, t.stride()) if n != 1)
+
+
 def elementwise_builder(f: Callable, *inputs: torch.Tensor, out_like: torch.Tensor,
                         common_dtype: torch.dtype) -> Callable:
     """The kernel for the inputs' and the output's shapes, strides and dtypes. out_like
@@ -199,6 +205,7 @@ def elementwise_builder(f: Callable, *inputs: torch.Tensor, out_like: torch.Tens
 
     views = [x.broadcast_to(out_shape) for x in inputs]
     in_strides = [v.stride() for v in views]
+    live_in, live_out = [live_strides(v) for v in views], live_strides(out_like)
     shape, strides = merge_dims(out_shape, in_strides + [out_like.stride()])
     for st in strides:  # the furthest element of every tensor is within 32-bit offsets
         assert sum((n - 1) * abs(s) for n, s in zip(shape, st)) < 2**31
@@ -228,8 +235,8 @@ def elementwise_builder(f: Callable, *inputs: torch.Tensor, out_like: torch.Tens
     def kernel_wrapper(*xs: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
         # The kernel gets these layouts and does not check them against the tensors.
         views = [x.broadcast_to(out_shape) for x in xs]
-        assert [v.stride() for v in views] == in_strides
-        assert out.shape == out_shape and out.stride() == out_like.stride()
+        assert [live_strides(v) for v in views] == live_in
+        assert out.shape == out_shape and live_strides(out) == live_out
         assert tuple(x.dtype for x in xs) + (out.dtype,) == dtypes
         # only element alignment is promised; the kernel checks the rest at run time
         p = [make_ptr(e, t.data_ptr(), cute.AddressSpace.gmem, assumed_align=s)
