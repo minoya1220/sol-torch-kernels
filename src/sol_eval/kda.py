@@ -249,6 +249,9 @@ def heldout_cases(count: int = 100) -> list[KDACase]:
     return cases
 
 
-# Long sequences at Kimi Linear's head dim of 128, one at 64, with and without a state to start from.
+# Long sequences at Kimi Linear's head dim of 128, one at 64, with and without a state to start from,
+# and one with only 8 heads in all: a kernel that gives each head one CTA leaves most of the
+# card's 36 SMs idle there, so that case shows what a small batch costs.
 PERF_CASES = [KDACase(4, 16, 4096, 128, True), KDACase(4, 16, 4096, 128, False),
-              KDACase(2, 32, 8192, 128, True), KDACase(4, 16, 4096, 64, True)]
+              KDACase(2, 32, 8192, 128, True), KDACase(4, 16, 4096, 64, True),
+              KDACase(1, 8, 8192, 128, True)]
