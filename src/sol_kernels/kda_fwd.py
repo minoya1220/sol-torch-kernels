@@ -834,8 +834,15 @@ def split_builder(shapes, has_h0: bool, device) -> Callable:
         if has_h0:
             assert h0.shape == state_shape and h0.dtype == torch.float32
         stream = cuda.CUstream(torch.cuda.current_stream().cuda_stream)
-        prep(*ptrs((q, k, v, g, beta) + scratch, PREP_ELEMS), batch, seq, heads, nchunks, stream)
-        state(*ptrs(scratch + (h0 if has_h0 else ht, o, ht), STATE_ELEMS), batch, seq, heads, nchunks, stream)
+        run_prep(q, k, v, g, beta, stream)
+        run_state(h0 if has_h0 else ht, o, ht, stream)
         return out
 
+    def run_prep(q, k, v, g, beta, stream):
+        prep(*ptrs((q, k, v, g, beta) + scratch, PREP_ELEMS), batch, seq, heads, nchunks, stream)
+
+    def run_state(h0, o, ht, stream):
+        state(*ptrs(scratch + (h0, o, ht), STATE_ELEMS), batch, seq, heads, nchunks, stream)
+
+    split_wrapper.parts = run_prep, run_state  # for timing each kernel alone (tools/kda_split_bench.py)
     return split_wrapper
