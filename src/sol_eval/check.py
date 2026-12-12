@@ -20,6 +20,10 @@ def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor 
     element, the size of the summed terms its value depends on; for "rss_scaled", their root
     sum of squares."""
     info = torch.finfo(x.dtype)
+    # flat, so that indexing with the mask builds one int64 index per element, not one per dim:
+    # for a 4-D attention gradient of 2^26 elements that was 2 GiB
+    x, ref = x.flatten(), ref.flatten()
+    sum_size = sum_size.flatten() if sum_size is not None else None
     finite = ref.to(x.dtype).isfinite()
     r = ref[finite]
     floor = info.tiny
