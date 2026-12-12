@@ -38,13 +38,16 @@ split them.
 The sequence length and the batch and head counts are run-time values, so one compile serves
 every shape with the same head dim and the same choice of initial state.
 
-With fewer than 32 (batch, head) pairs that kernel leaves most of the card's 36 SMs idle, and
-its time is the sequence's chunks one after another, about 4 ms at T = 8192 however few heads
-there are. So small batches take a split path of two kernels. "prep" runs a CTA per chunk, all
+With few (batch, head) pairs that kernel leaves most of the card's 36 SMs idle, and its time
+is the sequence's chunks one after another, about 4 ms at T = 8192 however few heads there
+are. So below SPLIT_BELOW pairs it takes a split path of two kernels. "prep" runs a CTA per chunk, all
 at once, and writes each chunk's A-side results to scratch memory: w, u, q exp(G),
 k exp(G_last - G), Aqk and G_last. "state" then walks the chunks with only the products with
 the state left, and splits the state's columns across CTAs, since each column of S evolves on
-its own. Both do the fused kernel's arithmetic with its roundings.
+its own, and loads each chunk's scratch while it computes the one before. Both do the fused
+kernel's arithmetic with its roundings. On the card at 16 pairs the split path was already
+slower than the fused kernel (5.4 against 4.7 ms at 1 x 16 x 8192, d = 128), so SPLIT_BELOW
+is 16.
 """
 
 import math
@@ -544,79 +547,114 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
     KV = 16 * SW  # the state's columns per CTA of the state kernel
     STHREADS = 32 * SW
 
+    def stage(sw, sQx, sKb, sAqk, i):
+        """Stage i of the state kernel's buffers."""
+        return SimpleNamespace(sw=sw[None, None, i], sQx=sQx[None, None, i], sKb=sKb[None, None, i],
+                               sAqk=sAqk[None, None, i])
+
+    @cute.jit
+    def state_load(st: SimpleNamespace, buf: SimpleNamespace, chunk: Int32, u: cute.Tensor, dec: cute.Tensor):
+        """Start loading a chunk: w, q exp(G), k exp(G_last - G) and Aqk to buf with cp.async,
+        and u and exp(G_last) to registers, for each element of the thread's state and u."""
+        thr, thr_a = st.gmem_copy.get_slice(st.tidx), st.aqk_copy.get_slice(st.tidx)
+        b, h = st.batch, st.head
+        cu, cS = coords(st.om, st.tidx, KV, C), coords(st.om, st.tidx, KV, K)
+        for mx, sx in ((st.mw, buf.sw), (st.mqx, buf.sQx), (st.mkb, buf.sKb)):
+            cute.copy(st.gmem_copy, thr.partition_S(mx[b, h, chunk, None, None]), thr.partition_D(sx))
+        cute.copy(st.aqk_copy, thr_a.partition_S(st.maqk[b, h, chunk, None, None]), thr_a.partition_D(buf.sAqk))
+        for n in cutlass.range_constexpr(cute.size(u)):
+            ur, uc = cu[n]
+            u[n] = st.mu[b, h, chunk, uc, st.v0 + ur]
+        for n in cutlass.range_constexpr(cute.size(dec)):
+            _, dc = cS[n]
+            dec[n] = st.mgl[b, h, chunk, dc]
+
+    @cute.jit
+    def state_step(st: SimpleNamespace, cur: SimpleNamespace, nxt: SimpleNamespace, chunk: Int32,
+                   acc_S: cute.Tensor, acc_u: cute.Tensor, dec: cute.Tensor, u_next: cute.Tensor,
+                   dec_next: cute.Tensor):
+        """One chunk, whose loads the previous step started into cur, acc_u and dec, while this
+        one starts the next chunk's into nxt, u_next and dec_next."""
+        # the last chunk loads itself again, unused, so that no branch is needed here
+        state_load(st, nxt, cutlass.min(chunk + 1, st.nchunks - 1), u_next, dec_next)
+        cute.arch.cp_async_commit_group()
+        cute.arch.cp_async_wait_group(1)
+        cute.arch.sync_threads()
+        om = st.om
+        cu = coords(om, st.tidx, KV, C)
+
+        # vn^T = u^T - S^T w^T
+        rS = as_operand_A(om, st.tidx, acc_S, KV, K)
+        acc_wS = new_acc(om, st.tidx, KV, C)
+        gemm_reg(om, st.tidx, acc_wS, rS, cur.sw, False)
+        acc_u.store(acc_u.load() - acc_wS.load())
+        rVn = as_operand_A(om, st.tidx, acc_u, KV, C)
+
+        # o^T = scale (S^T (q exp(G))^T + vn^T Aqk^T), straight to global
+        acc_o = new_acc(om, st.tidx, KV, C)
+        gemm_reg(om, st.tidx, acc_o, rS, cur.sQx, False)
+        gemm_reg(om, st.tidx, acc_o, rVn, cur.sAqk, False)
+        for n in cutlass.range_constexpr(cute.size(acc_o)):
+            orow, ocol = cu[n]
+            if chunk * C + ocol < st.seq:
+                st.mo[st.batch, chunk * C + ocol, st.head, st.v0 + orow] = (acc_o[n] * scale).to(BFloat16)
+
+        # S'^T = S^T exp(G_last) + vn^T (k exp(G_last - G))
+        for n in cutlass.range_constexpr(cute.size(acc_S)):
+            acc_S[n] = acc_S[n] * cute.math.exp2(dec[n], fastmath=True)
+        gemm_reg(om, st.tidx, acc_S, rVn, t_view(cur.sKb, C, K), True)
+        acc_u.store(u_next.load())
+        dec.store(dec_next.load())
+        cute.arch.sync_threads()  # the next step loads into cur
+
     @cute.kernel
     def state_kernel(mw: cute.Tensor, mqx: cute.Tensor, mkb: cute.Tensor, mu: cute.Tensor, maqk: cute.Tensor,
                      mgl: cute.Tensor, mh0: cute.Tensor, mo: cute.Tensor, mht: cute.Tensor,
                      wide: cute.ComposedLayout, square: cute.ComposedLayout,
-                     gmem_copy: cute.TiledCopy, mma_s: cute.TiledMma, SharedStorage: cutlass.Constexpr):
+                     gmem_copy: cute.TiledCopy, aqk_copy: cute.TiledCopy, mma_s: cute.TiledMma,
+                     SharedStorage: cutlass.Constexpr):
         tidx, _, _ = cute.arch.thread_idx()
         part_v, head, batch = cute.arch.block_idx()
-        v0 = part_v * KV
-        seq = mo.shape[1]
-        nchunks = mw.shape[2]
-
-        storage = cutlass.memory.SmemAllocator().allocate(SharedStorage)
-        sw = storage.sw.get_tensor(wide)
-        sQx = storage.sQx.get_tensor(wide)
-        sKb = storage.sKb.get_tensor(wide)
-        sAqk = storage.sAqk.get_tensor(square)
-        sGl = storage.sGl.get_tensor(cute.make_layout(K))
         om = operands(mma_s)
+        storage = cutlass.memory.SmemAllocator().allocate(SharedStorage)
+        # two stages: the chunk being computed and the next, being loaded
+        sw, sQx = storage.sw.get_tensor(wide), storage.sQx.get_tensor(wide)
+        sKb, sAqk = storage.sKb.get_tensor(wide), storage.sAqk.get_tensor(square)
+        st = SimpleNamespace(
+            tidx=tidx, batch=batch, head=head, v0=part_v * KV, seq=mo.shape[1], nchunks=mw.shape[2],
+            mw=mw, mqx=mqx, mkb=mkb, mu=mu, maqk=maqk, mgl=mgl, mo=mo,
+            gmem_copy=gmem_copy, aqk_copy=aqk_copy, om=om)
 
         acc_S = new_acc(om, tidx, KV, K)  # columns v0 to v0 + KV of the state, transposed
-        cS = coords(om, tidx, KV, K)
         if cutlass.const_expr(has_h0):
+            cH = coords(om, tidx, KV, K)
             for n in cutlass.range_constexpr(cute.size(acc_S)):
-                hr, hc = cS[n]
-                acc_S[n] = mh0[batch, head, hc, v0 + hr]
+                hr, hc = cH[n]
+                acc_S[n] = mh0[batch, head, hc, st.v0 + hr]
+        acc_u, u_next = new_acc(om, tidx, KV, C), new_acc(om, tidx, KV, C)
+        dec, dec_next = new_acc(om, tidx, KV, K), new_acc(om, tidx, KV, K)  # G_last log2(e) per state element
 
-        thr = gmem_copy.get_slice(tidx)
-        cu = coords(om, tidx, KV, C)
-        for chunk in range(0, nchunks, 1):
-            for mx, sx in ((mw, sw), (mqx, sQx), (mkb, sKb)):
-                cute.copy(gmem_copy, thr.partition_S(mx[batch, head, chunk, None, None]), thr.partition_D(sx))
-            cute.arch.cp_async_commit_group()
-            for e in range(tidx, C * C, STHREADS):
-                sAqk[e // C, e % C] = maqk[batch, head, chunk, e // C, e % C]
-            for e in range(tidx, K, STHREADS):
-                sGl[e] = mgl[batch, head, chunk, e]
-            acc_u = new_acc(om, tidx, KV, C)
-            for n in cutlass.range_constexpr(cute.size(acc_u)):
-                ur, uc = cu[n]
-                acc_u[n] = mu[batch, head, chunk, uc, v0 + ur]
-            cute.arch.cp_async_wait_group(0)
-            cute.arch.sync_threads()
+        state_load(st, stage(sw, sQx, sKb, sAqk, 0), Int32(0), acc_u, dec)
+        cute.arch.cp_async_commit_group()
+        for chunk in range(0, mw.shape[2], 1):
+            state_step(st, stage(sw, sQx, sKb, sAqk, chunk % 2), stage(sw, sQx, sKb, sAqk, (chunk + 1) % 2), chunk,
+                       acc_S, acc_u, dec, u_next, dec_next)
 
-            # vn^T = u^T - S^T w^T
-            rS = as_operand_A(om, tidx, acc_S, KV, K)
-            acc_wS = new_acc(om, tidx, KV, C)
-            gemm_reg(om, tidx, acc_wS, rS, sw, False)
-            acc_u.store(acc_u.load() - acc_wS.load())
-            rVn = as_operand_A(om, tidx, acc_u, KV, C)
-
-            # o^T = scale (S^T (q exp(G))^T + vn^T Aqk^T), straight to global
-            acc_o = new_acc(om, tidx, KV, C)
-            gemm_reg(om, tidx, acc_o, rS, sQx, False)
-            gemm_reg(om, tidx, acc_o, rVn, sAqk, False)
-            for n in cutlass.range_constexpr(cute.size(acc_o)):
-                orow, ocol = cu[n]
-                if chunk * C + ocol < seq:
-                    mo[batch, chunk * C + ocol, head, v0 + orow] = (acc_o[n] * scale).to(BFloat16)
-
-            # S'^T = S^T exp(G_last) + vn^T (k exp(G_last - G))
-            for n in cutlass.range_constexpr(cute.size(acc_S)):
-                _, scol = cS[n]
-                acc_S[n] = acc_S[n] * cute.math.exp2(sGl[scol], fastmath=True)
-            gemm_reg(om, tidx, acc_S, rVn, t_view(sKb, C, K), True)
-            cute.arch.sync_threads()
-
+        cute.arch.cp_async_wait_group(0)  # the last step's unused load
+        # the loop rebinds st's fields to values inside it, so plain values from here on
+        cF = mma_s.get_slice(tidx).partition_C(cute.make_identity_tensor((KV, K)))
         for n in cutlass.range_constexpr(cute.size(acc_S)):
-            fr, fc = cS[n]
-            mht[batch, head, fc, v0 + fr] = acc_S[n]
+            fr, fc = cF[n]
+            mht[batch, head, fc, part_v * KV + fr] = acc_S[n]
 
-    def split_layouts():
+    def split_layouts(stages=0):
+        """prep's (C, K), (C, 2K) and (C, C) layouts, or with stages, the state kernel's (C, K)
+        and (C, C) with a mode for the stage."""
         atom64 = cute.make_composed_layout(cute.make_swizzle(3, 3, 3), 0, cute.make_layout((8, 64), stride=(64, 1)))
         atom32 = cute.make_composed_layout(cute.make_swizzle(2, 3, 3), 0, cute.make_layout((8, 32), stride=(32, 1)))
+        if stages:
+            return (cute.tile_to_shape(atom64, (C, K, stages), (0, 1, 2)),
+                    cute.tile_to_shape(atom32, (C, C, stages), (0, 1, 2)))
         return (cute.tile_to_shape(atom64, (C, K), (0, 1)), cute.tile_to_shape(atom64, (C, 2 * K), (0, 1)),
                 cute.tile_to_shape(atom32, (C, C), (0, 1)))
 
@@ -625,6 +663,13 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             cute.make_copy_atom(cpasync.CopyG2SOp(cache_mode=cpasync.LoadCacheMode.GLOBAL), BFloat16,
                                 num_bits_per_copy=128),
             cute.make_layout((threads // 8, 8), stride=(8, 1)), cute.make_layout((1, 8)))
+
+    def aqk_g2s_copy(threads):
+        """cp.async for Aqk's 32-column rows: 4 threads per row."""
+        return cute.make_tiled_copy_tv(
+            cute.make_copy_atom(cpasync.CopyG2SOp(cache_mode=cpasync.LoadCacheMode.GLOBAL), BFloat16,
+                                num_bits_per_copy=128),
+            cute.make_layout((threads // 4, 4), stride=(4, 1)), cute.make_layout((1, 8)))
 
     def scratch_tensors(pw, pqx, pkb, pu, paqk, pgl, batch, heads, nchunks):
         def chunked(p, inner):  # (batch, heads, nchunks, *inner), contiguous
@@ -671,7 +716,7 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
         def bhkv(p):
             return cute.make_tensor(p, cute.make_ordered_layout((batch, heads, K, K), order=(3, 2, 1, 0)))
         mo = cute.make_tensor(po, cute.make_ordered_layout((batch, seq, heads, K), order=(3, 2, 1, 0)))
-        wide, _, square = split_layouts()
+        wide, square = split_layouts(stages=2)
 
         @cute.struct
         class SharedStorage:
@@ -679,13 +724,12 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             sQx: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
             sKb: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
             sAqk: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(square)], 1024]
-            sGl: cute.struct.Align[cute.struct.MemRange[Float32, K], 16]
 
         atom = warp.MmaF16BF16Op(BFloat16, Float32, (16, 8, 16))
         mma_s = cute.make_tiled_mma(atom, (SW, 1, 1), permutation_mnk=(KV, 16, 16))
         mw, mqx, mkb, mu, maqk, mgl = scratch_tensors(pw, pqx, pkb, pu, paqk, pgl, batch, heads, nchunks)
         state_kernel(mw, mqx, mkb, mu, maqk, mgl, bhkv(ph0), mo, bhkv(pht),
-                     wide, square, g2s_copy(STHREADS), mma_s, SharedStorage).launch(
+                     wide, square, g2s_copy(STHREADS), aqk_g2s_copy(STHREADS), mma_s, SharedStorage).launch(
             grid=(K // KV, heads, batch), block=(STHREADS, 1, 1), stream=stream)
 
     # any address will do: every tensor is promised 16-byte alignment, which the wrapper checks
@@ -706,7 +750,7 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
 SCRATCH_ELEMS = (BFloat16, BFloat16, BFloat16, Float32, BFloat16, Float32)
 PREP_ELEMS = (BFloat16,) * 5 + SCRATCH_ELEMS
 STATE_ELEMS = SCRATCH_ELEMS + (Float32, BFloat16, Float32)
-SPLIT_BELOW = 32  # batch times heads under which kda_fwd_builder takes the split path
+SPLIT_BELOW = 16  # batch times heads under which kda_fwd_builder takes the split path
 SMS = 36  # the RTX 5060 Ti's SMs
 
 
