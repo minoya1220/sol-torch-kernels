@@ -183,6 +183,24 @@ def test_add_rms_norm_forward_bound(n):
     assert worst(op, kernel(torch.bfloat16), refs) >= 2
 
 
+# ---- residual add and layer_norm forward: squares in float32 against squares in 16 bits ----
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="torch's CPU layer_norm returns 16-bit statistics")
+@pytest.mark.parametrize("n", [128, 4099])
+def test_add_layer_norm_forward_bound(n):
+    op, (x, residual, w, b), _, refs = setup("add_layer_norm_fwd", Case(63, n, torch.bfloat16), "cuda")
+    s = x + residual
+
+    def kernel(square_dtype):
+        mu = blocked_sum(s, torch.float32)[:, None] / n
+        var = blocked_sum(((s.float() - mu) ** 2).to(square_dtype), torch.float32)[:, None] / n
+        r = (var + 1e-5).rsqrt()
+        return s, ((s.float() - mu) * r * w.float() + b.float()).to(s.dtype), mu, r
+
+    assert compare_all(op, kernel(torch.float32), refs) is None
+    assert worst(op, kernel(torch.bfloat16), refs) >= 2
+
+
 # ---- residual add and norm backward: the row sums in float32 against bfloat16 ----
 
 @pytest.mark.parametrize("kind", ["layer", pytest.param("rms", marks=pytest.mark.skipif(
