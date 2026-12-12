@@ -92,14 +92,15 @@ def compile_kernel(dtypes: tuple, centered: bool, vec: int, team: int):
         for b in cutlass.range_constexpr(min(team, 32).bit_length() - 1):
             for k in cutlass.range_constexpr(n_sums):
                 sums[k] = sums[k] + cute.arch.shuffle_sync_bfly(sums[k], 1 << b)
-        if cutlass.const_expr(team > 32):  # the team is the block: across its warps through shared memory
+        if cutlass.const_expr(team > 32):  # across the team's warps through shared memory
             warps = team // 32
             if tidx % 32 == 0:
                 for k in cutlass.range_constexpr(n_sums):
                     buffers[k][tidx // 32] = sums[k]
             cute.arch.sync_threads()
+            # teams of 64 and 128 threads share a block of 256, each with its own warps' slots
             for k in cutlass.range_constexpr(n_sums):
-                sums[k] = buffers[k][tidx % warps]
+                sums[k] = buffers[k][(tidx // team) * warps + tidx % warps]
             cute.arch.sync_threads()  # before the next row writes the buffers again
             for b in cutlass.range_constexpr(warps.bit_length() - 1):
                 for k in cutlass.range_constexpr(n_sums):
