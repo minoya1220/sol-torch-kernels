@@ -1,6 +1,8 @@
 """CUDA-graph timing, ported from benchmark() in minoya1220/kernels utils/measure.py.
 The harness always calls fn(*inputs, out=out), so the general argument handling is gone."""
 
+import threading
+from contextlib import contextmanager
 from statistics import median
 
 import torch
@@ -18,9 +20,11 @@ def copy_view(t):
 def make_copies(inputs, out, iters):
     """Copies of the call's tensors, enough that one replay of `iters` calls touches at least
     1 GiB, so that no call finds its data in L2."""
-    size = sum(t.untyped_storage().nbytes() for t in inputs) + out.nbytes
-    n = min(iters, -(-L2_BUFFER_SIZE // size))
-    return [(tuple(copy_view(t) for t in inputs), out.clone()) for _ in range(n)]
+    outs = out if isinstance(out, tuple) else (out,)  # an op may have several outputs
+    size = sum(t.untyped_storage().nbytes() for t in inputs) + sum(t.nbytes for t in outs)
+    n = min(iters, -(-L2_BUFFER_SIZE // max(size, 1)))
+    clone = (lambda: tuple(t.clone() for t in out)) if isinstance(out, tuple) else out.clone
+    return [(tuple(copy_view(t) for t in inputs), clone()) for _ in range(n)]
 
 
 ITERS = 100  # calls per graph replay
@@ -71,8 +75,22 @@ def measure(fn, inputs, out) -> float:
     return time_graph(g)
 
 
-def peak_bandwidth() -> float:
-    """GB/s of torch's copy_ between two 1 GiB buffers, timed the same way as a kernel."""
-    src = torch.empty(2**30, dtype=torch.uint8, device="cuda")
-    us = measure(lambda x, *, out: out.copy_(x), (src,), torch.empty_like(src))
-    return 2 * src.nbytes / us / 1e3
+@contextmanager
+def sampled_sm_clock(period: float = 0.01):
+    """Reads the SM clock (MHz) from NVML every `period` seconds on a side thread while the
+    block runs. Yields the list of samples, which is complete once the block ends."""
+    samples, stop = [], threading.Event()
+    device = torch.cuda.current_device()
+
+    def sample():
+        while not stop.is_set():
+            samples.append(torch.cuda.clock_rate(device))
+            stop.wait(period)
+
+    thread = threading.Thread(target=sample)
+    thread.start()
+    try:
+        yield samples
+    finally:
+        stop.set()
+        thread.join()
