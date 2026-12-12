@@ -97,10 +97,19 @@ def test_glu_backward_bound(name, act):
 
 # ---- cross-entropy: the row sums in float32 against bfloat16 ----
 
+def approx_exp(y):
+    """The kernel's approximate exp: exp2 of y * log2(e) rounded to float32, off by up to 2^-22
+    relative (PTX's bound for ex2.approx), with results below float32's normal range flushed."""
+    e = torch.exp2((y * 1.4426950408889634).float())
+    sign = torch.randint(0, 2, y.shape, generator=torch.Generator().manual_seed(0)) * 2 - 1
+    e = e * (1 + sign * 2.0**-22)
+    return torch.where(e < 2.0**-126, 0.0, e)
+
+
 def ce_forward(x, target, dtype, reduction, ignore_index, label_smoothing):
     x = x.float()
     m = x.amax(-1, keepdim=True)
-    lse = m[:, 0] + torch.log(blocked_sum(torch.exp(x - m), dtype))
+    lse = m[:, 0] + torch.log(blocked_sum(approx_exp(x - m), dtype))
     x_t = x.gather(1, target.clamp(0, x.shape[1] - 1)[:, None])[:, 0]
     loss = lse - (1 - label_smoothing) * x_t - label_smoothing * blocked_sum(x, dtype) / x.shape[1]
     valid = target != ignore_index
