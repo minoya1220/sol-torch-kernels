@@ -68,7 +68,8 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
     # A backward gets the tensors torch's own forward would have saved, made here untimed.
     torch_inputs = op.torch_inputs(*inputs, **options) if op.torch_inputs else inputs
     torch_us = measure(lambda *xs, out: op.torch_call(*xs, **options), torch_inputs, op.make_out(*inputs, **options))
-    compiled = time_compiled(op, torch_inputs, options, op.make_out(*inputs, **options))
+    compiled = (time_compiled(op, torch_inputs, options, op.make_out(*inputs, **options)) if op.compiled
+                else {"compiled_us": None, "compiled_s": 0.0, "compiled_error": None})
     nbytes = op.nbytes(*inputs, **options)
     out = op.make_out(*inputs, **options)
     written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
@@ -121,7 +122,7 @@ def run_op(op, heldout, published_gbps) -> dict:
     performance = [run_performance(op, build, case, published_gbps, stream_bandwidth) for case in op.perf_cases]
     torch_compile_s = sum(r.get("compiled_s", 0.0) for r in performance)
     run_s = time.perf_counter() - start - compile_s - torch_compile_s
-    return {"op": op.name, "correctness": correctness, "performance": performance,
+    return {"op": op.name, "note": op.note, "correctness": correctness, "performance": performance,
             "compile_s": compile_s, "torch_compile_s": torch_compile_s, "run_s": run_s}
 
 
@@ -138,7 +139,7 @@ def print_op(report):
     for r in report["performance"]:
         if r["passed"]:
             compiled = (f"{r['compiled_us']:>12.1f} {r['compiled_us'] / r['us']:>12.2f}" if r["compiled_us"] is not None
-                        else f"{'error':>12} {'-':>12}")
+                        else f"{'error' if r['compiled_error'] else 'n/a':>12} {'-':>12}")
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
                   f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f} {compiled}"
                   + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
@@ -146,6 +147,8 @@ def print_op(report):
                 print(f"  torch.compile failed: {r['compiled_error']}")
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
+    if report["note"]:
+        print(f"Note: {report['note']}")
 
 
 def span(values, digits=2) -> str:

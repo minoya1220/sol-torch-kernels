@@ -43,9 +43,16 @@ normalised). The first `cache` windows of each thread stay in registers
 from the first pass; the rest are read again, which for long rows mostly hits L2. Only the
 inputs the reduction reads are cached; the epilogue's others are read in the second pass.
 
+A fused op may also sum terms of its epilogue over the rows into column outputs, as a norm's
+backward does for the weight's gradient. Then each block takes rows in turn, and each thread
+keeps the sums of its columns in registers, which needs the whole row cached and every row
+aligned alike; where that fails the builder returns None and the caller makes two passes. A
+block's teams add their sums through shared memory, each block writes its row of partial sums,
+and a second kernel adds the blocks' rows in order.
+
 Shapes, strides, addresses and the op's scalar parameters are run-time arguments, so one compile
 serves every case with the same op, dtypes, mode, team shape, vector width, number of merged
-dims, split flag and cache size.
+dims, split flag, cache size and column outputs.
 """
 
 from collections.abc import Callable
@@ -85,17 +92,21 @@ def dim_size(shape) -> Int32:
 
 
 @lru_cache(maxsize=None)
-def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
-                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int):
+def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, col_dtypes: tuple, mode: str, vec: int, tx: int,
+                    ty: int, steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int,
+                    col_blocks: int):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's outputs; row_dtypes those of the outputs with one element per
-    kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
-    is static (0 or 1; None for any other stride). Returns the compiled main kernel and, for a
-    split, the compiled kernel that merges the splits."""
+    kept coordinate, col_dtypes those of the column outputs. steps holds each full-size tensor's
+    stride along the vector axis where it is static (0 or 1; None for any other stride).
+    col_blocks is how many blocks an op with column sums launches at most. Returns the compiled
+    launch of the main kernel and, for a split, the kernel that merges the splits, or for
+    column sums, the kernel that adds the blocks' partial sums."""
     full_types = [element_type(d) for d in full_dtypes]
     full_sizes = [torch.empty(0, dtype=d).element_size() for d in full_dtypes]
     row_types = [element_type(d) for d in row_dtypes]
-    n_full, n_row, n_parts = len(full_types), len(row_types), len(op.state)
+    col_types = [element_type(d) for d in col_dtypes]
+    n_full, n_row, n_parts, n_col = len(full_types), len(row_types), len(op.state), len(col_types)
     fused = op.epilogue is not None
     n_in = n_full - op.full_outputs if fused else n_full
     threads = tx * ty
@@ -145,16 +156,23 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         for k in cutlass.range_constexpr(lo, n):
             r = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
             src = starts[k] + pos * step[k]
-            if inside:
-                aligned = vec * full_sizes[k]
-                if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
-                    cute.autovec_copy(cute.make_tensor(src.align(aligned), cute.make_layout(vec)), r)
-                else:
-                    cute.autovec_copy(cute.make_tensor(src, cute.make_layout(vec, stride=step[k])), r)
-            else:
+            if cutlass.const_expr(steps[k] == 0):
+                # a tensor broadcast along the axis, such as cross-entropy's target: one load,
+                # where a strided copy would load the same element vec times
+                v = cute.make_tensor(src, cute.make_layout(1))[0]
                 for i in cutlass.range_constexpr(vec):
-                    if in_line(pos + i, length):
-                        r[i] = cute.make_tensor(starts[k] + (pos + i) * step[k], cute.make_layout(1))[0]
+                    r[i] = v
+            else:
+                if inside:
+                    aligned = vec * full_sizes[k]
+                    if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
+                        cute.autovec_copy(cute.make_tensor(src.align(aligned), cute.make_layout(vec)), r)
+                    else:
+                        cute.autovec_copy(cute.make_tensor(src, cute.make_layout(vec, stride=step[k])), r)
+                else:
+                    for i in cutlass.range_constexpr(vec):
+                        if in_line(pos + i, length):
+                            r[i] = cute.make_tensor(starts[k] + (pos + i) * step[k], cute.make_layout(1))[0]
             regs.append(r)
         return regs, inside
 
@@ -189,13 +207,41 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
             put(states, 0, op.combine(s, tuple(cute.arch.shuffle_sync_bfly(v, 1 << b) for v in s)))
 
     @cute.kernel
-    def inner_kernel(p_full: tuple, p_row: tuple, p_work: tuple, kept_shape: tuple, kept_strides: tuple,
-                     red_shape: tuple, red_strides: tuple, count: Float32, params: tuple):
+    def inner_kernel(p_full: tuple, p_row: tuple, p_work: tuple, p_part: tuple, kept_shape: tuple,
+                     kept_strides: tuple, red_shape: tuple, red_strides: tuple, count: Float32, params: tuple):
         tidx, _, _ = cute.arch.thread_idx()
         bidx, by, _ = cute.arch.block_idx()
+        blocks, splits, _ = cute.arch.grid_dim()
+        args = (p_full, p_row, p_work, kept_shape, kept_strides, red_shape, red_strides, count, params)
+        # only the inputs the reduction reads; an epilogue's other inputs (a norm's weight and
+        # bias, the same for every row) are read again in the second pass, mostly from L1
+        cached = [cute.make_rmem_tensor(cute.make_layout((vec, max(cache, 1))), full_types[k])
+                  for k in range(op.reduce_inputs)]
+        if cutlass.const_expr(n_col == 0):
+            reduce_row(bidx * ty + tidx // tx, cached, None, *args)
+        else:
+            # the column sums over the rows this team does, for the cached windows, which are
+            # the same columns in every row
+            sums = [cute.make_rmem_tensor(cute.make_layout((vec, cache)), Float32) for _ in range(n_col)]
+            for k in cutlass.range_constexpr(n_col):
+                for j in cutlass.range_constexpr(cache):
+                    for i in cutlass.range_constexpr(vec):
+                        sums[k][i, j] = Float32(0.0)
+            # each block takes the next ty rows in turn
+            for first in range(bidx * ty, dim_size(kept_shape), blocks * ty):
+                reduce_row(first + tidx // tx, cached, sums, *args)
+                if cutlass.const_expr(tx > 32):
+                    cute.arch.sync_threads()  # before the next row writes the team's shared buffers
+            store_sums(p_full[0], p_part, sums, by * tx + tidx % tx, splits * tx, red_shape[0])
+
+    @cute.jit
+    def reduce_row(c, cached, sums, p_full: tuple, p_row: tuple, p_work: tuple, kept_shape: tuple,
+                   kept_strides: tuple, red_shape: tuple, red_strides: tuple, count: Float32, params: tuple):
+        """Reduce output c with this thread's team and, for a fused op, write its row."""
+        tidx, _, _ = cute.arch.thread_idx()
+        _, by, _ = cute.arch.block_idx()
         _, splits, _ = cute.arch.grid_dim()
-        lane, c = tidx % tx, bidx * (BLOCK // tx) + tidx // tx  # c: the output this thread's team reduces
-        lane, team = by * tx + lane, splits * tx
+        lane, team = by * tx + tidx % tx, splits * tx
         n_out = dim_size(kept_shape)
         row_len, n_lines = red_shape[0], dim_size(red_shape[1:])
         # each tensor's stride along the row, static where it is 0 or 1
@@ -205,10 +251,6 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
 
         # one state per element of a window, so that a sum's serial chains are vec times shorter
         states = new_states(vec)
-        # only the inputs the reduction reads; an epilogue's other inputs (a norm's weight and
-        # bias, the same for every row) are read again in the second pass, mostly from L1
-        cached = [cute.make_rmem_tensor(cute.make_layout((vec, max(cache, 1))), full_types[k])
-                  for k in range(op.reduce_inputs)]
         if c < n_out:
             for line in range(n_lines):
                 at = [s + lines[k](line * row_len) for k, s in enumerate(starts)]
@@ -253,22 +295,61 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                                 for k, p in enumerate(p_row[:n_row])], values)
                 if cutlass.const_expr(fused):
                     shift = align_shift(starts[0], 0)
-                    write_row(starts, values, lane, team, row_len, shift, step, cached, params)
+                    write_row(starts, values, lane, team, row_len, shift, step, cached, sums, params)
 
     @cute.jit
-    def write(starts, regs, values, pos, row_len, step, params):
+    def store_sums(p_first, p_part, sums, lane, team, row_len):
+        """Add up the column sums of the block's ty teams, which cover the same columns, and
+        store them as the block's row of partial sums."""
+        tidx, _, _ = cute.arch.thread_idx()
+        bidx, _, _ = cute.arch.block_idx()
+        if cutlass.const_expr(ty > 1):
+            smem = cutlass.memory.SmemAllocator()
+            team_sums = [smem.allocate_tensor(Float32, cute.make_layout((vec, cache, BLOCK)), byte_alignment=16)
+                         for _ in range(n_col)]
+            for k in cutlass.range_constexpr(n_col):
+                for j in cutlass.range_constexpr(cache):
+                    for i in cutlass.range_constexpr(vec):
+                        team_sums[k][i, j, tidx] = sums[k][i, j]
+            cute.arch.sync_threads()
+            for k in cutlass.range_constexpr(n_col):
+                for y in cutlass.range_constexpr(1, ty):
+                    for j in cutlass.range_constexpr(cache):
+                        for i in cutlass.range_constexpr(vec):
+                            sums[k][i, j] = sums[k][i, j] + team_sums[k][i, j, y * tx + tidx % tx]
+        if tidx < tx:
+            # every row starts at the same offset from an aligned address (the builder checks)
+            shift = align_shift(p_first, 0)
+            n_win = (row_len + shift + vec - 1) // vec
+            for j in cutlass.range_constexpr(cache):
+                if lane + j * team < n_win:
+                    for i in cutlass.range_constexpr(vec):
+                        col = (lane + j * team) * vec - shift + i
+                        if in_line(col, row_len):
+                            for k in cutlass.range_constexpr(n_col):
+                                cute.make_tensor(p_part[k] + bidx * row_len + col, cute.make_layout(1))[0] = sums[k][i, j]
+
+    @cute.jit
+    def write(starts, regs, values, pos, row_len, step, params, sums, j: cutlass.Constexpr):
         """A fused op's outputs over one window: epilogue(xs, values, params) per element, one
-        value per full-size output, or a single value for one output."""
+        value per full-size output, or a single value for one output. The op's column terms
+        are added to the sums of cached window j."""
         inside = (pos >= 0) & (pos + vec <= row_len)
         ys = [cute.make_rmem_tensor(cute.make_layout(vec), full_types[k]) for k in range(n_in, n_full)]
         for i in cutlass.range_constexpr(vec):
             xs = tuple(load(regs[k][i], k) for k in range(n_in))
             out = op.epilogue(xs, values, params)
             out = out if isinstance(out, tuple) else (out,)
-            for j in cutlass.range_constexpr(n_full - n_in):
-                ys[j][i] = out[j].to(full_types[n_in + j])
-        for j in cutlass.range_constexpr(n_full - n_in):
-            store(ys[j], starts[n_in + j], step[n_in + j], vec * full_sizes[n_in + j], steps[n_in + j] == 1,
+            for o in cutlass.range_constexpr(n_full - n_in):
+                ys[o][i] = out[o].to(full_types[n_in + o])
+            if cutlass.const_expr(n_col > 0 and j >= 0):
+                terms = op.columns(xs, values, params)
+                for k in cutlass.range_constexpr(n_col):
+                    # an element outside the row holds whatever its register held
+                    sums[k][i, j] = sums[k][i, j] + cutlass.select_(inside | in_line(pos + i, row_len),
+                                                                    Float32(terms[k]), Float32(0.0))
+        for o in cutlass.range_constexpr(n_full - n_in):
+            store(ys[o], starts[n_in + o], step[n_in + o], vec * full_sizes[n_in + o], steps[n_in + o] == 1,
                   inside, pos, row_len)
 
     @cute.jit
@@ -286,7 +367,7 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                     cute.make_tensor(start + (pos + i) * step_k, cute.make_layout(1))[0] = y[i]
 
     @cute.jit
-    def write_row(starts, values, lane, team, row_len, shift, step, cached, params):
+    def write_row(starts, values, lane, team, row_len, shift, step, cached, sums, params):
         """A fused op's output over the row, from the cached windows and then the rest."""
         n_win = (row_len + shift + vec - 1) // vec
         for j in cutlass.range_constexpr(cache):
@@ -297,10 +378,10 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                     regs_c[k] = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
                     for i in cutlass.range_constexpr(vec):
                         regs_c[k][i] = cached[k][i, j]
-                write(starts, regs_c, values, pos, row_len, step, params)
-        for w in range(lane + cache * team, n_win, team):
+                write(starts, regs_c, values, pos, row_len, step, params, sums, j)
+        for w in range(lane + cache * team, n_win, team):  # none for an op with column sums
             regs, _ = load_window(starts, w * vec - shift, row_len, step, 0, n_in)
-            write(starts, regs, values, w * vec - shift, row_len, step, params)
+            write(starts, regs, values, w * vec - shift, row_len, step, params, sums, -1)
 
     @cute.kernel
     def outer_kernel(p_full: tuple, p_row: tuple, p_work: tuple, kept_shape: tuple, kept_strides: tuple,
@@ -369,19 +450,38 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
             store_rows([p + cute.make_layout(kept_shape, stride=kept_strides[n_full + k])(c) for k, p in enumerate(p_row[:n_row])],
                        op.finish(get(states, 0), count, params))
 
+    @cute.kernel
+    def column_kernel(p_part: tuple, p_col: tuple, row_len: Int32, blocks: Int32):
+        """Add the blocks' partial column sums, in block order, and store each column output."""
+        tidx, _, _ = cute.arch.thread_idx()
+        bidx, _, _ = cute.arch.block_idx()
+        col = bidx * BLOCK + tidx
+        if col < row_len:
+            for k in cutlass.range_constexpr(n_col):
+                total = Float32(0.0)
+                for b in cutlass.range(blocks, unroll=8):
+                    total = total + cute.make_tensor(p_part[k] + b * row_len + col, cute.make_layout(1))[0]
+                cute.make_tensor(p_col[k] + col, cute.make_layout(1))[0] = total.to(col_types[k])
+
     @cute.jit
-    def launch(p_full: tuple, p_row: tuple, p_work: tuple, kept_shape: tuple, kept_strides: tuple,
-               red_shape: tuple, red_strides: tuple, count: Float32, params: tuple, splits: Int32,
-               stream: cuda.CUstream):
-        args = (p_full, p_row, p_work, kept_shape, kept_strides, red_shape, red_strides, count, params)
+    def launch(p_full: tuple, p_row: tuple, p_work: tuple, p_part: tuple, p_col: tuple, kept_shape: tuple,
+               kept_strides: tuple, red_shape: tuple, red_strides: tuple, count: Float32, params: tuple,
+               splits: Int32, stream: cuda.CUstream):
         n_out = dim_size(kept_shape)
         if cutlass.const_expr(mode == "inner"):
-            blocks = (n_out + BLOCK // tx - 1) // (BLOCK // tx)
-            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream)
+            blocks = (n_out + ty - 1) // ty
+            if cutlass.const_expr(n_col > 0):
+                blocks = cutlass.min(blocks, col_blocks)
+            inner_kernel(p_full, p_row, p_work, p_part, kept_shape, kept_strides, red_shape, red_strides, count,
+                         params).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream)
+            if cutlass.const_expr(n_col > 0):
+                column_kernel(p_part, p_col, red_shape[0], blocks).launch(
+                    grid=((red_shape[0] + BLOCK - 1) // BLOCK, 1, 1), block=(BLOCK, 1, 1), stream=stream)
         else:
             n_win = (kept_shape[0] + vec - 1) // vec + (1 if vec > 1 else 0)
             blocks = (dim_size(kept_shape[1:]) * n_win + tx - 1) // tx
-            outer_kernel(*args).launch(grid=(blocks, splits, 1), block=(threads, 1, 1), stream=stream)
+            outer_kernel(p_full, p_row, p_work, kept_shape, kept_strides, red_shape, red_strides, count,
+                         params).launch(grid=(blocks, splits, 1), block=(threads, 1, 1), stream=stream)
         if cutlass.const_expr(split):
             merge_kernel(p_row, p_work, kept_shape, kept_strides, count, params, splits).launch(
                 grid=((n_out + BLOCK - 1) // BLOCK, 1, 1), block=(BLOCK, 1, 1), stream=stream)
@@ -393,8 +493,11 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
     one = Int32(1)
     kept, red = (one,) * n_kept, (one,) * n_red
     # a tuple argument cannot be empty, so softmax gets one unused row pointer, an op without
-    # a split one workspace pointer per state part, and one without parameters a parameter of 0
-    return cute.compile(launch, ptrs(full_types), ptrs(row_types or [Float32]), ptrs(op.state), kept,
+    # a split one workspace pointer per state part, an op without column sums one unused
+    # pointer for its partial sums and its column outputs, and one without parameters a
+    # parameter of 0
+    return cute.compile(launch, ptrs(full_types), ptrs(row_types or [Float32]), ptrs(op.state),
+                        ptrs([Float32] * max(n_col, 1)), ptrs(col_types or [Float32]), kept,
                         (kept,) * (n_full + n_row), red, (red,) * (n_full + 1), Float32(1.0),
                         (Float32(0.0),) * max(n_params, 1), one, cuda.CUstream(0))
 
@@ -404,15 +507,18 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     tuple of its dims. Every input broadcasts to inputs[0]'s shape. outs_like (meta tensors are
     fine) gives each output's shape, strides and dtype in torch's order: a fused op's full-size
     outputs first, then the outputs with one element per kept coordinate, with or without
-    keepdim. params are the op's scalar parameters. Returns fn(*inputs, out=), where out is the
-    tuple of outputs."""
+    keepdim, then an op's column outputs. params are the op's scalar parameters. Returns
+    fn(*inputs, out=), where out is the tuple of outputs, or None for an op with column sums
+    whose rows don't fit the one-pass kernel."""
     x = inputs[0]
     shape = tuple(x.shape)
     fused = op.epilogue is not None
     n_full_out = op.full_outputs if fused else 0
+    n_col = op.column_outputs
     full_like = [t.broadcast_to(shape) for t in inputs] + list(outs_like[:n_full_out])
-    row_like = list(outs_like[n_full_out:])
-    for t in full_like + row_like:
+    row_like = list(outs_like[n_full_out:len(outs_like) - n_col])
+    col_like = list(outs_like[len(outs_like) - n_col:])
+    for t in full_like + row_like + col_like:
         assert t.dtype in CUTE_DTYPES or t.dtype == torch.int64, f"{t.dtype} is not supported"
     assert tuple(full_like[-1].shape) == shape
     assert x.numel() < 2**31  # the kernels index with 32-bit integers
@@ -470,7 +576,22 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
         splits = min(-(-target // max(blocks, 1)), n_red // (4 * ty))
     splits = 1 if fused else max(1, min(splits, MAX_SPLITS))
     cache = min(MAX_CACHE, -(-windows // tx)) if fused else 0
+    # the first input's offset from a vec-aligned address, which an op with column sums is
+    # compiled for
+    shift = x.data_ptr() // x.element_size() % vec
+    if n_col:
+        # One pass keeps each thread's column sums in registers, so every window of every row
+        # must be cached, and every row must start at the same offset from an aligned address,
+        # so that a thread has the same columns in every row.
+        cache = -(-((axis_len + shift + vec - 1) // vec) // tx)
+        if not (len(red_n) == 1 and n_out > 0 and windows > 0 and cache <= MAX_CACHE
+                and all(s % vec == 0 for s in kept_st[0])):
+            return None
+        assert all(o.shape == (red_n[0],) and o.stride() == (1,) for o in col_like)
+    col_blocks = target if n_col else 0
     work = [torch.empty(max(splits * n_out, 1), dtype=STATE_DTYPES[t], device=x.device) for t in op.state]
+    # each block's partial column sums
+    part = [torch.empty(max(col_blocks * axis_len, 1), dtype=torch.float32, device=x.device) for _ in range(max(n_col, 1))]
     # the furthest element of every tensor is within 32-bit offsets: a full-size tensor spans
     # the kept and the reduced dims, a row output the kept ones, and the index the reduced ones
     def span(n, st):
@@ -479,27 +600,34 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
         assert span(kept_n, st) + (span(red_n, red_st[k]) if k < len(full_like) else 0) < 2**31
     assert span(red_n, red_st[-1]) < 2**31
 
-    compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
-                               tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params))
+    compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like),
+                               tuple(o.dtype for o in col_like), mode, vec, tx, ty, steps, len(kept_n), len(red_n),
+                               splits > 1, cache, len(params), col_blocks)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
+    col_types = [element_type(o.dtype) for o in col_like]
 
     def kernel_wrapper(*xs: torch.Tensor, out: tuple) -> tuple:
         # The kernels get these layouts and do not check them against the tensors.
         outs = out if isinstance(out, tuple) else (out,)
         views = [t.broadcast_to(shape) for t in xs] + list(outs[:n_full_out])
-        rows = outs[n_full_out:]
+        rows, cols = outs[n_full_out:len(outs) - n_col], outs[len(outs) - n_col:]
         assert [t.stride() for t in views] == full_st and [t.dtype for t in views] == [t.dtype for t in full_like]
         assert [(o.shape, o.stride(), o.dtype) for o in rows] == [(o.shape, o.stride(), o.dtype) for o in row_like]
+        assert [(o.shape, o.stride(), o.dtype) for o in cols] == [(o.shape, o.stride(), o.dtype) for o in col_like]
         if n_out == 0:
             return out
+        assert n_col == 0 or xs[0].data_ptr() // xs[0].element_size() % vec == shift
         # only element alignment is promised; the kernels check the rest at run time
         p_full = tuple(make_ptr(e, t.data_ptr(), cute.AddressSpace.gmem, assumed_align=t.element_size())
                        for t, e in zip(views, full_types))
         p_row = tuple(make_ptr(e, o.data_ptr(), cute.AddressSpace.gmem, assumed_align=o.element_size())
                       for o, e in zip(rows or work[:1], row_types or [Float32]))
         p_work = tuple(make_ptr(e, w.data_ptr(), cute.AddressSpace.gmem, assumed_align=4) for w, e in zip(work, op.state))
-        compiled(p_full, p_row, p_work, kept_n, kept_st, red_n, red_st, float(n_red), tuple(float(p) for p in params or (0.0,)),
+        p_part = tuple(make_ptr(Float32, w.data_ptr(), cute.AddressSpace.gmem, assumed_align=4) for w in part)
+        p_col = tuple(make_ptr(e, o.data_ptr(), cute.AddressSpace.gmem, assumed_align=o.element_size())
+                      for o, e in zip(cols or part, col_types or [Float32]))
+        compiled(p_full, p_row, p_work, p_part, p_col, kept_n, kept_st, red_n, red_st, float(n_red), tuple(float(p) for p in params or (0.0,)),
                  splits, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
