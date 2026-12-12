@@ -1,10 +1,11 @@
-"""add compiles for sm120. Runs without a GPU: CI sets CUTE_DSL_ARCH=sm_120a, so a change
+"""add compiles for sm120, for every dtype the builder stores. Runs without a GPU: CI sets CUTE_DSL_ARCH=sm_120a, so a change
 that breaks compiling shows up in CI rather than on the card. `python -m sol_eval.run --all`
 compiles every op for every case."""
 
+import pytest
 import torch
 
-from sol_eval.cases import Case
+from sol_eval.cases import EXTRA_DTYPES, Case, ReductionCase
 from sol_eval.ops import OPS
 
 
@@ -12,3 +13,33 @@ def test_add_builds():
     op = OPS["add"]
     inputs = op.make_inputs(Case(63, 1021, torch.bfloat16, layouts=("offset", "row")), torch.Generator().manual_seed(0))
     assert callable(op.build(*inputs))
+
+
+def test_reductions_build():
+    # one case per kind of variant: rows, columns, the split path, argmax's index, a fused norm
+    for name, case in [("sum", ReductionCase((63, 1021), -1, torch.bfloat16, layout="offset")),
+                       ("sum", ReductionCase((1021, 63), 0, torch.float16)),
+                       ("sum", ReductionCase((63, 65536), 0, torch.float32)),  # 2^16 columns: the 32-bit check per tensor
+                       ("var", ReductionCase((2, 2**20 + 3), -1, torch.float32)),
+                       ("argmax", ReductionCase((7, 1021, 9), 1, torch.bfloat16, layout="strided")),
+                       ("all", ReductionCase((63, 1021), None, torch.bool))]:
+        op = OPS[name]
+        inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
+        assert callable(op.build(*inputs, **op.options(case)))
+    for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm"):
+        op = OPS[name]
+        assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
+@pytest.mark.parametrize("dtype", EXTRA_DTYPES)
+def test_add_builds_for_other_dtypes(dtype):
+    # float64, the integer types and bool load, compute and store in their own types
+    op = OPS["add"]
+    inputs = op.make_inputs(Case(63, 1021, dtype, layouts=("offset", "row")), torch.Generator().manual_seed(0))
+    assert callable(op.build(*inputs))
+
+
+def test_kernel_accepts_any_stride_on_size_1_dims():
+    # torch gives a size-1 dim any stride (a slice, a .t() of a row); the kernel never reads it
+    from sol_kernels.elementwise import live_strides
+    a = torch.empty(1, 8)
+    b = torch.empty(8, 1).t()
+    assert a.stride() != b.stride() and live_strides(a) == live_strides(b) == (1,)
