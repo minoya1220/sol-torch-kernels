@@ -35,3 +35,11 @@ def test_add_builds_for_other_dtypes(dtype):
     op = OPS["add"]
     inputs = op.make_inputs(Case(63, 1021, dtype, layouts=("offset", "row")), torch.Generator().manual_seed(0))
     assert callable(op.build(*inputs))
+
+
+def test_kernel_accepts_any_stride_on_size_1_dims():
+    # torch gives a size-1 dim any stride (a slice, a .t() of a row); the kernel never reads it
+    from sol_kernels.elementwise import live_strides
+    a = torch.empty(1, 8)
+    b = torch.empty(8, 1).t()
+    assert a.stride() != b.stride() and live_strides(a) == live_strides(b) == (1,)
