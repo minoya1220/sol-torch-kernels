@@ -81,9 +81,12 @@ def test_attention_step(causal, head_dim):
         assert compare(y, t, r, "rss_scaled", s) is None
 
 
+# 4099 columns take a team of 512 threads to a row, a block of its own; 1021 a team of 64,
+# four to a block, which once read each other's row sums
+@pytest.mark.parametrize("cols", (4099, 1021))
 @pytest.mark.parametrize("name", ("layer_norm", "rms_norm"))
-def test_norm_step(name):
-    x, *params = OPS[name].make_inputs(Case(257, 4099, torch.bfloat16), torch.Generator("cuda").manual_seed(0))
+def test_norm_step(name, cols):
+    x, *params = OPS[name].make_inputs(Case(257, cols, torch.bfloat16), torch.Generator("cuda").manual_seed(0))
     dy = torch.randn(x.shape, generator=torch.Generator("cuda").manual_seed(1), device="cuda").to(x.dtype)
 
     def grads(fn):
