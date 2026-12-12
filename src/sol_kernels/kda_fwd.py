@@ -665,11 +665,14 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             cute.make_layout((threads // 8, 8), stride=(8, 1)), cute.make_layout((1, 8)))
 
     def aqk_g2s_copy(threads):
-        """cp.async for Aqk's 32-column rows: 4 threads per row."""
+        """cp.async for Aqk's 32 x 32: 4 threads per row with 128 bits each, or at 256 threads,
+        8 per row with 64 bits each, so that no thread is left without a copy (cached in L1:
+        the L2-only mode takes 128 bits)."""
+        per_row, bits = (4, 128) if threads <= 128 else (8, 64)
+        mode = cpasync.LoadCacheMode.GLOBAL if bits == 128 else cpasync.LoadCacheMode.ALWAYS
         return cute.make_tiled_copy_tv(
-            cute.make_copy_atom(cpasync.CopyG2SOp(cache_mode=cpasync.LoadCacheMode.GLOBAL), BFloat16,
-                                num_bits_per_copy=128),
-            cute.make_layout((threads // 4, 4), stride=(4, 1)), cute.make_layout((1, 8)))
+            cute.make_copy_atom(cpasync.CopyG2SOp(cache_mode=mode), BFloat16, num_bits_per_copy=bits),
+            cute.make_layout((threads // per_row, per_row), stride=(per_row, 1)), cute.make_layout((1, bits // 16)))
 
     def scratch_tensors(pw, pqx, pkb, pu, paqk, pgl, batch, heads, nchunks):
         def chunked(p, inner):  # (batch, heads, nchunks, *inner), contiguous
@@ -803,11 +806,13 @@ def kda_fwd_builder(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.
 
 def split_builder(shapes, has_h0: bool, device) -> Callable:
     """kda_fwd_builder's split path: "prep" over every chunk at once, then "state" over slices
-    of the state's columns, enough slices for about two CTAs per SM."""
+    of the state's columns: as many slices as keep every CTA in one wave, one per SM, since
+    the state kernel's two stages of shared memory leave room for only one CTA per SM. On the
+    card, 64 one-warp CTAs took twice as long as 32."""
     batch, seq, heads, dim = shapes[0]
     nchunks = -(-seq // C)
     slices = 1
-    while slices < dim // 16 and batch * heads * slices < 2 * SMS:
+    while slices < dim // 16 and batch * heads * slices * 2 <= SMS:
         slices *= 2
     prep = compile_kernel(dim, has_h0, "prep")
     state = compile_kernel(dim, has_h0, "state", dim // 16 // slices)
