@@ -62,7 +62,13 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
         return {"case": str(case), "passed": False, "failure": failure}
     # torch is timed in its usual call, which allocates its own output: relu(x, out=) launches
     # relu and then a copy into out. The outputs given to measure only size the L2 rotation.
-    torch_us = measure(lambda *xs, out: op.torch_call(*xs, **options), inputs, op.make_out(*inputs, **options))
+    # An op whose usual call cannot be captured gives the call to time instead.
+    def torch_fn(*xs, out):
+        if op.torch_timed:
+            return op.torch_timed(*xs, out=out, **options)
+        return op.torch_call(*xs, **options)
+
+    torch_us = measure(torch_fn, inputs, op.make_out(*inputs, **options))
     nbytes = op.nbytes(*inputs, **options)
     out = op.make_out(*inputs, **options)
     written = sum(t.nbytes for t in (out if isinstance(out, tuple) else (out,)))
