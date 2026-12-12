@@ -11,6 +11,7 @@ import torch
 # "fixed" (KDA, which torch does not have) measures every entry against the larger of itself
 # and the scale the op gives, and the bound is K itself rather than K times torch's error.
 K = {"max_scaled": 4, "sum_scaled": 4, "relative": 2, "fixed": 6}
+PIECE = 2**24  # elements compared at a time in compare
 
 
 def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor | None = None) -> torch.Tensor:
@@ -62,15 +63,26 @@ def compare(y: torch.Tensor, t: torch.Tensor | None, ref: torch.Tensor, rule: st
     # formula underflows must not loosen the bound on all the others.
     # Where torch gives NaN or inf and the reference is finite, torch's error says nothing: the
     # bound there is K units. Where torch lacks the op, the bound is K units everywhere.
-    e_y = error(y, ref, rule, sum_size)
-    e_t = error(t, ref, rule, sum_size) if t is not None else torch.zeros_like(e_y)
-    bound = K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0)
-    bad = ~(e_y <= bound)  # also catches NaN
-    if bad.any():
-        i = (e_y / bound).nan_to_num(float("inf")).argmax()
-        torch_error = f" (torch {e_t[i].item():.3g})" if t is not None else ""
-        return (f"{bad.sum().item()} elements over the bound; worst error {e_y[i].item():.3g} ulp, "
-                f"bound {bound[i].item():.3g}{torch_error}")
+    # The elements go in flat pieces of PIECE, so that the float64 temporaries of a large
+    # output fit beside the reference on an 8 GB card.
+    flat = [None if x is None else x.reshape(-1) for x in (y, t, ref, sum_size)]
+    bad_count, worst = 0, None
+    for start in range(0, y.numel(), PIECE):
+        yp, tp, rp, sp = [None if x is None else x[start:start + PIECE] for x in flat]
+        e_y = error(yp, rp, rule, sp)
+        e_t = error(tp, rp, rule, sp) if t is not None else torch.zeros_like(e_y)
+        bound = K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0)
+        bad = ~(e_y <= bound)  # also catches NaN
+        if bad.any():
+            bad_count += bad.sum().item()
+            ratio = (e_y / bound).nan_to_num(float("inf"))
+            i = ratio.argmax()
+            if worst is None or ratio[i].item() > worst[0]:
+                worst = (ratio[i].item(), e_y[i].item(), bound[i].item(), e_t[i].item())
+    if bad_count:
+        _, e, b, e_torch = worst
+        torch_error = f" (torch {e_torch:.3g})" if t is not None else ""
+        return f"{bad_count} elements over the bound; worst error {e:.3g} ulp, bound {b:.3g}{torch_error}"
     return None
 
 
