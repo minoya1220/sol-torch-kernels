@@ -148,7 +148,7 @@ def test_cross_entropy_backward_bound():
 def test_cross_entropy_rejects_out_of_range_target():
     # torch raises on such a target; the kernel would give a loss of lse
     x, target = torch.randn(4, 10), torch.tensor([0, 9, -100, 10])
-    with pytest.raises(AssertionError, match="outside"):
+    with pytest.raises(ValueError, match="outside"):
         cross_entropy_fwd_builder(x, target, reduction="mean", ignore_index=-100, label_smoothing=0.0)
 
 

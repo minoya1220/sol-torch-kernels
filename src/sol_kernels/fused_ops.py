@@ -176,10 +176,13 @@ def ce_batch_op(ignore_index: int) -> ReductionOp:
 def check_targets(x, target, ignore_index):
     """torch raises on a target outside [0, V) that is not ignore_index, where the kernels
     would give a loss of lse. They compare a target with the column in float32, which is exact
-    below 2^24 columns. The targets are checked when the kernel is built."""
-    assert x.shape[1] < 2**24, f"{x.shape[1]} classes: the kernels compare columns in float32"
+    below 2^24 columns. The targets are checked when the kernel is built. These raise rather than
+    assert, because python -O drops an assert."""
+    if x.shape[1] >= 2**24:
+        raise ValueError(f"{x.shape[1]} classes: the kernels compare columns in float32")
     in_range = (target == ignore_index) | ((target >= 0) & (target < x.shape[1]))
-    assert in_range.all(), "a target is outside [0, V) and is not ignore_index"
+    if not in_range.all():
+        raise ValueError("a target is outside [0, V) and is not ignore_index")
 
 
 def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reduction: str, ignore_index: int,
