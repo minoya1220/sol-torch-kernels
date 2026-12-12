@@ -18,7 +18,13 @@ Changes from the example:
 - the epilogue keeps the accumulator in float32 through shared memory and applies
   `epilogue(acc, *extras)` there, where each thread holds a vector of one output row. Each extra
   (addmm's C, a bias) is read through its own strides, 0 where it broadcasts;
-- the tile shape comes from TILES by the output's size, not a tuner.
+- the tile shape comes from TILES by the output's size, not a tuner;
+- the mma adds into a second accumulator, which is added into the first, with float32's own
+  rounding, every PROMOTE_K elements of K and then cleared. The tensor cores round each sum
+  toward zero, so on a long K whose partial sums grow much larger than the output (operands of
+  mean 1 whose products cancel) one accumulator drifts: 5.4 units of the error rule on a 1695-long
+  K on the card, against torch's 0.24. With the second accumulator each run of rounding toward
+  zero is PROMOTE_K long and starts from 0.
 
 When M or N is 1 (a matrix times a vector), a tile would leave most of each mma idle and the
 op is bound by reading the matrix. That case runs on the reduction builder as a dot product
@@ -60,6 +66,8 @@ class Tile:
 LARGE = Tile(128, 128, 32, 4, 4, 2)
 # When M or N is at most 64, a 128-wide tile would mostly compute padding: 64 x 64 x 64 with 4 warps.
 SMALL = Tile(64, 64, 64, 3, 2, 2)
+# The length of K over which the mma's accumulator runs before it is added into the float32 sum.
+PROMOTE_K = 128
 
 
 def pick_tile(m: int, n: int) -> Tile:
@@ -86,6 +94,7 @@ def compile_kernel(dtype: torch.dtype, a_k_major: bool, b_k_major: bool, vec_a: 
     elem = CUTE_DTYPES[dtype]
     threads = 32 * tile.warps_m * tile.warps_n
     bM, bN, bK = tile.m, tile.n, tile.k
+    promote = max(1, PROMOTE_K // bK)
     extra_types = [ELEMENTWISE_DTYPES[d] for d in extra_dtypes]
     k_vec = max(vec_a if a_k_major else 1, vec_b if b_k_major else 1)
 
@@ -203,6 +212,8 @@ def compile_kernel(dtype: torch.dtype, a_k_major: bool, b_k_major: bool, vec_a: 
             tCrB = tiled_mma.make_fragment_B(tCsB[None, None, None, 0])
             acc = cute.make_rmem_tensor(thr_mma.partition_shape_C((bM, bN)), Float32)
             acc.fill(0.0)
+            part = cute.make_rmem_tensor(thr_mma.partition_shape_C((bM, bN)), Float32)
+            part.fill(0.0)
 
             # shared memory to registers with ldmatrix, transposed for an operand that is not K-major
             ldmatrix_A = cute.make_tiled_copy_A(
@@ -246,7 +257,10 @@ def compile_kernel(dtype: torch.dtype, a_k_major: bool, b_k_major: bool, vec_a: 
                         read_stage = read_stage + 1
                         if read_stage == stages:
                             read_stage = 0
-                    cute.gemm(tiled_mma, acc, tCrA[None, None, k_block], tCrB[None, None, k_block], acc)
+                    cute.gemm(tiled_mma, part, tCrA[None, None, k_block], tCrB[None, None, k_block], part)
+                if (k_tile + 1) % promote == 0 or k_tile == k_tiles - 1:
+                    acc.store(acc.load() + part.load())
+                    part.fill(0.0)
 
             cute.arch.cp_async_wait_group(0)
             cute.arch.sync_threads()
