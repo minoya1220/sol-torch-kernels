@@ -552,12 +552,14 @@ def copy_op(c: CopyOp) -> Op:
 # them grows with the count of elements so far, since a correct float32 algorithm's error does not
 # (rule 7 of docs/precision.md): a cumsum carries a float32 sum's error of the terms so far, a
 # cumprod a float32 rounding of itself, as the kernel carries each product's rounding error, and a
-# logcumsumexp, log(s) for a sum s of positive terms, a float32 rounding of 1, as logsumexp does.
+# logcumsumexp m + log(s), for the running max m and a sum s of positive terms, a float32 rounding
+# of the larger of 1 and |m|: log(s) is rounded at the size of |m - result|, so where the result
+# passes through 0 below a max of -8, a scale of 1 failed a correct float32 kernel.
 # A bound that grew with the count let a stretch's carry kept in 16 bits pass on long lines.
 SCAN_SUM_SIZES = {
     "cumsum": lambda x, dim: x.abs().cumsum(dim),
     "cumprod": lambda x, dim: x.cumprod(dim).abs(),
-    "logcumsumexp": lambda x, dim: torch.ones_like(x),
+    "logcumsumexp": lambda x, dim: x.cummax(dim).values.abs().clamp_min(1),
 }
 # bf16 at 2^27 elements: rows, a few very long rows (the split path), columns, and one line
 SCAN_PERF_CASES = [ReductionCase((2**15, 2**12), -1, torch.bfloat16), ReductionCase((2**4, 2**23), -1, torch.bfloat16),
