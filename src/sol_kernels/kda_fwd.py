@@ -44,8 +44,9 @@ are. So below SPLIT_BELOW pairs it takes a split path of two kernels. "prep" run
 at once, and writes each chunk's A-side results to scratch memory: w, u, q exp(G),
 k exp(G_last - G), Aqk and G_last. "state" then walks the chunks with only the products with
 the state left, and splits the state's columns across CTAs, since each column of S evolves on
-its own, and loads each chunk's scratch while it computes the one before. Both do the fused
-kernel's arithmetic with its roundings. On the card the split path won at 16 pairs (6.2
+its own, and loads each chunk's scratch while it computes the one before. prep keeps its
+shared memory under 48 KB at d = 128, so that two of its CTAs share an SM. Both do the fused
+kernel's arithmetic with its roundings, and so give its output bit for bit. On the card the split path won at 16 pairs (6.2
 against 7.1 ms at 1 x 16 x 8192, d = 128) and lost at 32 (4.6 against 3.7 ms at 2 x 16 x
 4096), so SPLIT_BELOW is 32.
 """
@@ -143,21 +144,28 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             sX[row, col] = r16[i]
 
     @cute.jit
-    def load_chunk(s: SimpleNamespace, chunk: Int32):
-        """q, k and v to shared memory with cp.async, zero past the sequence's end; beta, and
-        G = the cumulative sum of g in the chunk, one column per thread. Past the end, beta
-        and g are zero, so G's last row is the last token's."""
-        t0 = chunk * C
+    def load_rows(s: SimpleNamespace, chunk: Int32, mx: cute.Tensor, sx: cute.Tensor):
+        """The chunk's rows of mx to sx with cp.async, zero past the sequence's end."""
         thr = s.gmem_copy.get_slice(s.tidx)
         c = thr.partition_S(cute.local_tile(cute.make_identity_tensor((s.seq, K)), (C, K), (chunk, 0)))
-        for mx, sx in ((s.mq, s.sq), (s.mk, s.sk), (s.mv, s.sv)):
-            tg = thr.partition_S(cute.local_tile(mx[s.batch, None, s.head, None], (C, K), (chunk, 0)))
-            ts = thr.partition_D(sx)
-            for m in cutlass.range_constexpr(cute.size(ts.shape[1])):
-                if c[0, m, 0][0] < s.seq:
-                    cute.copy(s.gmem_copy, tg[None, m, None], ts[None, m, None])
-                else:
-                    ts[None, m, None].fill(0)
+        tg = thr.partition_S(cute.local_tile(mx[s.batch, None, s.head, None], (C, K), (chunk, 0)))
+        ts = thr.partition_D(sx)
+        for m in cutlass.range_constexpr(cute.size(ts.shape[1])):
+            if c[0, m, 0][0] < s.seq:
+                cute.copy(s.gmem_copy, tg[None, m, None], ts[None, m, None])
+            else:
+                ts[None, m, None].fill(0)
+
+    @cute.jit
+    def load_chunk(s: SimpleNamespace, chunk: Int32, with_v: cutlass.Constexpr = True):
+        """q, k and, with_v, v to shared memory with cp.async; beta, and G = the cumulative
+        sum of g in the chunk, one column per thread. Past the end, beta and g are zero, so
+        G's last row is the last token's."""
+        t0 = chunk * C
+        load_rows(s, chunk, s.mq, s.sq)
+        load_rows(s, chunk, s.mk, s.sk)
+        if cutlass.const_expr(with_v):
+            load_rows(s, chunk, s.mv, s.sv)
         cute.arch.cp_async_commit_group()
 
         if s.tidx < C:
@@ -212,12 +220,33 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             i, j = i + base, j + base
             akk = Float32(0.0)
             aqk = Float32(0.0)
-            for d in cutlass.range_constexpr(K):
-                kj = s.sk[j, d].to(Float32) * cute.math.exp2(s.sG[i, d] - s.sG[j, d], fastmath=True)
-                akk = akk + s.sk[i, d].to(Float32) * kj
-                aqk = aqk + s.sq[i, d].to(Float32) * kj
+            for d0 in cutlass.range_constexpr(0, K, 8):
+                k_i, q_i, k_j = row8(s.sk, i, d0), row8(s.sq, i, d0), row8(s.sk, j, d0)
+                G_i, G_j = row8(s.sG, i, d0), row8(s.sG, j, d0)
+                for e in cutlass.range_constexpr(8):
+                    kj = k_j[e].to(Float32) * cute.math.exp2(G_i[e] - G_j[e], fastmath=True)
+                    akk = akk + k_i[e].to(Float32) * kj
+                    aqk = aqk + q_i[e].to(Float32) * kj
             s.sAqk[i, j] = BFloat16(aqk)
             s.sA[i, j] = s.sbeta[i] * akk
+
+    def row8(x, row, d0):
+        """x[row, d0:d0 + 8] in registers, read 128 bits at a time: the swizzle keeps runs of 8
+        bf16 together, and G's rows are padded to a multiple of 4 floats."""
+        r = cute.make_rmem_tensor(8, x.element_type)
+        cute.autovec_copy(cute.local_tile(x, (1, 8), (row, d0 // 8)), r)
+        return r
+
+    @cute.jit
+    def aqk_diagonal(s: SimpleNamespace, first: cutlass.Constexpr):
+        """Aqk's diagonal, q_i . k_i, on threads first to first + C."""
+        if s.tidx >= first:
+            if s.tidx < first + C:
+                i = s.tidx - first
+                x = Float32(0.0)
+                for d in cutlass.range_constexpr(K):
+                    x = x + s.sq[i, d].to(Float32) * s.sk[i, d].to(Float32)
+                s.sAqk[i, i] = BFloat16(x)
 
     @cute.jit
     def off_diagonal(s: SimpleNamespace):
@@ -260,13 +289,7 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
         """On every warp but warp 0, which inverts: Aqk's diagonal, q_i . k_i, and then
         beta k exp(G) over the off-diagonal k, q exp(G) over the off-diagonal q, and
         k exp(G_last - G) over the first half's k."""
-        if s.tidx >= 32:
-            if s.tidx < 32 + C:
-                i = s.tidx - 32
-                x = Float32(0.0)
-                for d in cutlass.range_constexpr(K):
-                    x = x + s.sq[i, d].to(Float32) * s.sk[i, d].to(Float32)
-                s.sAqk[i, i] = BFloat16(x)
+        aqk_diagonal(s, 32)
         if s.tidx >= 32:
             for e in range(s.tidx - 32, C * K, THREADS - 32):
                 i, d = e // K, e % K
@@ -363,6 +386,9 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             row, col = c[n]
             mht[batch, head, col, row] = acc_S[n]
 
+    def g_layout():
+        return cute.make_layout((C, K), stride=(K + 4, 1))
+
     def t_view(x, rows, cols):
         """The (cols, rows) transpose of a (rows, cols) shared-memory tensor."""
         return cute.composition(x, cute.make_layout((cols, rows), stride=(rows, 1)))
@@ -406,9 +432,9 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             sKb=storage.sKb.get_tensor(wide),           # k exp(G_15 - G), then k exp(G_last - G)
             sAqk=storage.sAqk.get_tensor(square),
             sT=storage.sT.get_tensor(square),
-            # float32 and row-major. G's rows are padded by one, so that the threads reading
-            # one column of G read different banks.
-            sG=storage.sG.get_tensor(cute.make_layout((C, K), stride=(K + 1, 1))),  # G log2(e)
+            # float32 and row-major. G's rows are padded by 4 floats, 16 bytes, so that
+            # threads reading one column of G in 128-bit pieces read different banks.
+            sG=storage.sG.get_tensor(g_layout()),  # G log2(e)
             sA=storage.sA.get_tensor(cute.make_layout((C, C), stride=(C, 1))),      # Akk
             sbeta=storage.sbeta.get_tensor(cute.make_layout(C)),
         )
@@ -450,7 +476,7 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
             sKb: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
             sAqk: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(square)], 1024]
             sT: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(square)], 1024]
-            sG: cute.struct.Align[cute.struct.MemRange[Float32, C * (K + 1)], 16]
+            sG: cute.struct.Align[cute.struct.MemRange[Float32, C * (K + 4)], 16]
             sA: cute.struct.Align[cute.struct.MemRange[Float32, C * C], 16]
             sbeta: cute.struct.Align[cute.struct.MemRange[Float32, C], 16]
 
@@ -482,6 +508,28 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
     # evolves on its own. The arithmetic and its roundings are the fused kernel's: u stays
     # float32 and every other scratch tensor is a bf16 operand there too.
 
+    @cute.jit
+    def prep_operands(s: SimpleNamespace):
+        """Elementwise over the chunk, as split_operands and decay_operands do in the fused
+        kernel: q exp(G) and k exp(G_last - G) straight to global, beta k exp(G) to sKx, and
+        in place, A's off-diagonal operands. Over k: k exp(G_15 - G) in the first half and
+        k exp(G - G_15) in the second; over q: zero, and q exp(G - G_15). Then k serves as
+        both of the Akk block's operands, and as the second of the Aqk block's."""
+        for e in range(s.tidx, C * K, THREADS):
+            i, d = e // K, e % K
+            qf, kf, G = s.sq[i, d].to(Float32), s.sk[i, d].to(Float32), s.sG[i, d]
+            decay = cute.math.exp2(G, fastmath=True)
+            s.mqx[s.batch, s.head, s.chunk, i, d] = BFloat16(qf * decay)
+            s.mkb[s.batch, s.head, s.chunk, i, d] = BFloat16(kf * cute.math.exp2(s.sG[C - 1, d] - G, fastmath=True))
+            s.sKx[i, d] = BFloat16(s.sbeta[i] * kf * decay)
+            if i >= HALF:
+                f = cute.math.exp2(G - s.sG[HALF - 1, d], fastmath=True)
+                s.sk[i, d] = BFloat16(kf * f)
+                s.sq[i, d] = BFloat16(qf * f)
+            else:
+                s.sk[i, d] = BFloat16(kf * cute.math.exp2(s.sG[HALF - 1, d] - G, fastmath=True))
+                s.sq[i, d] = BFloat16(0.0)
+
     @cute.kernel
     def prep_kernel(mq: cute.Tensor, mk: cute.Tensor, mv: cute.Tensor, mg: cute.Tensor, mbeta: cute.Tensor,
                     mw: cute.Tensor, mqx: cute.Tensor, mkb: cute.Tensor, mu: cute.Tensor, maqk: cute.Tensor,
@@ -489,59 +537,79 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
                     wide: cute.ComposedLayout, wide2: cute.ComposedLayout, square: cute.ComposedLayout,
                     gmem_copy: cute.TiledCopy, mma_c: cute.TiledMma, mma_v: cute.TiledMma,
                     SharedStorage: cutlass.Constexpr):
+        """The fused kernel's chunk step up to u, for one chunk, in under 48 KB of shared memory
+        at d = 128, so that two CTAs fit on an SM: q exp(G) and k exp(G_last - G) go straight
+        to global, v waits until G is no longer needed and is loaded over it, and T goes over
+        k once A is done."""
         tidx, _, _ = cute.arch.thread_idx()
         chunk, head, batch = cute.arch.block_idx()
 
         storage = cutlass.memory.SmemAllocator().allocate(SharedStorage)
-        sq = storage.sq.get_tensor(wide)
-        sKQx = storage.sKQx.get_tensor(wide2)
+        sKQ = storage.sKQ.get_tensor(wide2)
         s = SimpleNamespace(
-            tidx=tidx, group=tidx // GROUP, gtid=tidx % GROUP, batch=batch, head=head, seq=mq.shape[1],
-            mq=mq, mk=mk, mv=mv, mg=mg, mbeta=mbeta, gmem_copy=gmem_copy,
+            tidx=tidx, group=tidx // GROUP, gtid=tidx % GROUP, batch=batch, head=head, chunk=chunk,
+            seq=mq.shape[1], mq=mq, mk=mk, mv=mv, mg=mg, mbeta=mbeta, mqx=mqx, mkb=mkb, gmem_copy=gmem_copy,
             oc=operands(mma_c), ov=operands(mma_v),
-            sq=sq, sk=storage.sk.get_tensor(wide),
-            sw=cute.make_tensor(sq.iterator, wide),
-            sv=storage.sv.get_tensor(wide),
-            sKQx=sKQx,
-            sKx=cute.local_tile(sKQx, (C, K), (0, 0)),
-            sQx=cute.local_tile(sKQx, (C, K), (0, 1)),
-            sKb=storage.sKb.get_tensor(wide),
+            sKQx=sKQ,
+            sk=cute.local_tile(sKQ, (C, K), (0, 0)),
+            sq=cute.local_tile(sKQ, (C, K), (0, 1)),
+            sKx=storage.sKx.get_tensor(wide),
             sAqk=storage.sAqk.get_tensor(square),
-            sT=storage.sT.get_tensor(square),
-            sG=storage.sG.get_tensor(cute.make_layout((C, K), stride=(K + 1, 1))),
+            sG=storage.sG.get_tensor(g_layout()),
             sA=storage.sA.get_tensor(cute.make_layout((C, C), stride=(C, 1))),
             sbeta=storage.sbeta.get_tensor(cute.make_layout(C)),
         )
+        s.sKb = s.sk  # the second operand of off_diagonal's products
+        sv = storage.sG.get_tensor(wide, dtype=BFloat16)  # v, then beta v, over G
+        sT = storage.sKQ.get_tensor(square)               # T, over k
         for e in range(tidx, C * C, THREADS):
             s.sAqk[e // C, e % C] = BFloat16(0.0)
         cute.arch.sync_threads()
 
-        load_chunk(s, chunk)
-        split_operands(s)
+        load_chunk(s, chunk, False)
         diagonal(s)
+        aqk_diagonal(s, THREADS - C)
         cute.arch.sync_threads()
+        prep_operands(s)
+        if tidx < K:
+            mgl[batch, head, chunk, tidx] = s.sG[C - 1, tidx]
+        cute.arch.sync_threads()
+
+        # G is no longer read: load v over it while the tensor cores do A's off-diagonal block
+        load_rows(s, chunk, mv, sv)
+        cute.arch.cp_async_commit_group()
         off_diagonal(s)
+        cute.arch.cp_async_wait_group(0)
         cute.arch.sync_threads()
+
+        # T on warp 0, over k; beta v in place on the others
+        s.sT = sT
         invert(s)
-        decay_operands(s)
+        if tidx >= 32:
+            for e in range(tidx - 32, C * K, THREADS - 32):
+                i, d = e // K, e % K
+                sv[i, d] = BFloat16(s.sbeta[i] * sv[i, d].to(Float32))
         cute.arch.sync_threads()
-        w_product(s)
-        acc_u = new_acc(s.ov, tidx, K, C)  # u^T
-        gemm(s.ov, tidx, acc_u, t_view(s.sv, C, K), s.sT, True, False)
+
+        # w = T (beta k exp(G)), its columns split between the groups, and u^T = (beta v)^T T^T,
+        # from registers to global
+        KW = K // GROUPS
+        acc_w = new_acc(s.oc, s.gtid, C, KW)
+        gemm(s.oc, s.gtid, acc_w, sT, cute.local_tile(t_view(s.sKx, C, K), (KW, C), (s.group, 0)), False, True)
+        r16 = cute.make_fragment_like(acc_w, BFloat16)
+        r16.store(acc_w.load().to(BFloat16))
+        cw = coords(s.oc, s.gtid, C, KW)
+        for n in cutlass.range_constexpr(cute.size(acc_w)):
+            row, col = cw[n]
+            mw[batch, head, chunk, row, s.group * KW + col] = r16[n]
+        acc_u = new_acc(s.ov, tidx, K, C)
+        gemm(s.ov, tidx, acc_u, t_view(sv, C, K), sT, True, False)
         cu = coords(s.ov, tidx, K, C)
         for n in cutlass.range_constexpr(cute.size(acc_u)):
             row, col = cu[n]
             mu[batch, head, chunk, col, row] = acc_u[n]
-        cute.arch.sync_threads()
-        for e in range(tidx, C * K, THREADS):
-            i, d = e // K, e % K
-            mw[batch, head, chunk, i, d] = s.sw[i, d]
-            mqx[batch, head, chunk, i, d] = s.sQx[i, d]
-            mkb[batch, head, chunk, i, d] = s.sKb[i, d]
         for e in range(tidx, C * C, THREADS):
             maqk[batch, head, chunk, e // C, e % C] = s.sAqk[e // C, e % C]
-        if tidx < K:
-            mgl[batch, head, chunk, tidx] = s.sG[C - 1, tidx]
 
     SW = max(slice_warps, 1)
     KV = 16 * SW  # the state's columns per CTA of the state kernel
@@ -691,16 +759,13 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
         mbeta = cute.make_tensor(pbeta, cute.make_ordered_layout((batch, seq, heads), order=(2, 1, 0)))
         wide, wide2, square = split_layouts()
 
+        # 47744 bytes at d = 128: two CTAs to an SM
         @cute.struct
         class SharedStorage:
-            sq: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
-            sk: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
-            sv: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
-            sKQx: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide2)], 1024]
-            sKb: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
+            sKQ: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide2)], 1024]  # k | q, then T
+            sKx: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(wide)], 1024]
             sAqk: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(square)], 1024]
-            sT: cute.struct.Align[cute.struct.MemRange[BFloat16, cute.cosize(square)], 1024]
-            sG: cute.struct.Align[cute.struct.MemRange[Float32, C * (K + 1)], 16]
+            sG: cute.struct.Align[cute.struct.MemRange[Float32, C * (K + 4)], 1024]  # G, then v
             sA: cute.struct.Align[cute.struct.MemRange[Float32, C * C], 16]
             sbeta: cute.struct.Align[cute.struct.MemRange[Float32, C], 16]
 
@@ -710,7 +775,8 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
         mw, mqx, mkb, mu, maqk, mgl = scratch_tensors(pw, pqx, pkb, pu, paqk, pgl, batch, heads, nchunks)
         prep_kernel(bthd(pq), bthd(pk), bthd(pv), bthd(pg), mbeta, mw, mqx, mkb, mu, maqk, mgl,
                     wide, wide2, square, g2s_copy(THREADS), mma_c, mma_v, SharedStorage).launch(
-            grid=(nchunks, heads, batch), block=(THREADS, 1, 1), stream=stream)
+            grid=(nchunks, heads, batch), block=(THREADS, 1, 1), stream=stream,
+            preferred_smem_carveout=100)  # all of the SM's 100 KB for shared memory
 
     @cute.jit
     def state_launcher(pw: cute.Pointer, pqx: cute.Pointer, pkb: cute.Pointer, pu: cute.Pointer, paqk: cute.Pointer,
