@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import prod
 
+import cutlass.cute as cute
 import torch
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend
@@ -16,12 +17,15 @@ from sol_eval.cases import (AttentionCase, Case, ReductionCase, attention_dev_ca
                             softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases, heldout_cases,
                             make_attention_inputs, make_input, make_reduction_input, make_tensor, norm_dev_cases,
                             norm_heldout_cases, reduction_dev_cases, reduction_heldout_cases)
+from sol_kernels.attention_bwd import attention_bwd_builder
 from sol_kernels.attention_fwd import attention_fwd_builder
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
+from sol_kernels.norm_bwd import layer_norm_bwd_builder, rms_norm_bwd_builder
 from sol_kernels.reduction import reduction_builder
-from sol_kernels.reduction_ops import (LAYER_NORM, REDUCTION_OPS, RMS_NORM, ReductionOp, softmax_bwd_builder,
-                                       softmax_fwd_builder)
+from sol_kernels.reduction_ops import (AMAX_BWD, LAYER_NORM, NORM_INF_BWD, REDUCTION_OPS, RMS_NORM, STD_BWD, VAR_BWD,
+                                       ReductionOp, sgn, softmax_bwd_builder, softmax_fwd_builder)
+from sol_kernels.elementwise_ops import select as elementwise_select
 
 
 @dataclass(frozen=True)
@@ -100,6 +104,40 @@ def bwd_sum_size(Y, dY):
     return Y.abs() * (Y * dY).abs().sum(dim=-1, keepdim=True)
 
 
+def gelu_backward_size(dy, x):
+    # dy (cdf + x pdf), with cdf = (1 + erf) / 2: the result adds four terms, and erf near -1
+    # and the two halves near x = -0.75 cancel
+    dy, x = dy.double(), x.double()
+    pdf = torch.exp(-0.5 * x * x) * (0.5 * (2 / torch.pi) ** 0.5)
+    return dy.abs() * (0.5 * (1 + torch.erf(x * 0.5**0.5).abs()) + (x * pdf).abs())
+
+
+def gelu_tanh_backward_size(dy, x):
+    # dy ((1 + t) / 2 + x / 2 (1 - t^2) inner'), whose 1 + t and 1 - t^2 cancel as t nears -1
+    # or 1, and whose two halves cancel near x = -0.75
+    dy, x = dy.double(), x.double()
+    beta, kappa = (2 / torch.pi) ** 0.5, 0.044715
+    t = torch.tanh(beta * (x + kappa * x**3))
+    return dy.abs() * (0.5 * (1 + t.abs()) + (0.5 * x * beta * (1 + 3 * kappa * x * x)).abs() * (1 + t * t))
+
+
+def mish_backward_size(dy, x):
+    # dy (t + x sigmoid(x) (1 - t^2)) with t = tanh(softplus(x)): 1 - t^2 cancels for large
+    # x, and the two halves near x = -1.19
+    dy, x = dy.double(), x.double()
+    t = torch.tanh(F.softplus(x))
+    return dy.abs() * (t.abs() + (x * torch.sigmoid(x)).abs() * (1 + t * t))
+
+
+# The elementwise ops whose result is a sum of terms that can cancel: rule 3 of
+# docs/precision.md measures them against the size of those terms (terms_scaled)
+ELEMENTWISE_SUM_SIZES = {
+    "gelu_backward": gelu_backward_size,
+    "gelu_tanh_backward": gelu_tanh_backward_size,
+    "mish_backward": mish_backward_size,
+}
+
+
 def elementwise(e: ElementwiseOp) -> Op:
     """The harness op for an entry of sol_kernels.elementwise_ops. Input i of a case comes
     from cases.make_input; a bool input is that tensor > 0. torch, run on meta tensors,
@@ -137,7 +175,8 @@ def elementwise(e: ElementwiseOp) -> Op:
     return Op(e.name, build, make_inputs, e.torch_fn, e.torch_fn, ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + out_meta(*xs).nbytes,
               make_out=lambda *xs: torch.empty_like(out_meta(*xs), device=xs[0].device),
-              rule="exact" if e.exact else "relative",
+              rule="exact" if e.exact else "terms_scaled" if e.name in ELEMENTWISE_SUM_SIZES else "relative",
+              sum_size=ELEMENTWISE_SUM_SIZES.get(e.name),
               dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if torch_accepts(c)],
               heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if torch_accepts(c)],
               perf_cases=perf_cases)
@@ -347,6 +386,163 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+# Their backward, from the statistics the forward saved, with dy as normal values. With
+# g = dy w and xhat = (x - mean) rstd (x rstd for rms_norm),
+#     dx = rstd (g - mean(g) - xhat mean(g xhat)),  dw = sum over rows of dy xhat,  db = sum of dy.
+def layer_norm_bwd_inputs(case: Case, gen: torch.Generator):
+    x, w, b = norm_inputs(case, gen, 2)
+    dy = make_tensor(replace(case, values="normal"), gen)
+    return dy, x, w, b, *layer_norm_torch(x, w, b)[1:]
+
+
+def layer_norm_bwd_torch(dy, x, w, b, mean, rstd):
+    return torch.ops.aten.native_layer_norm_backward(dy, x, x.shape[-1:], mean, rstd, w, b, [True] * 3)
+
+
+def layer_norm_bwd_ref64(dy, x, w, b, mean, rstd):
+    return layer_norm_bwd_torch(*(t.double() for t in (dy, x, w, b, mean, rstd)))
+
+
+def layer_norm_bwd_sum_size(dy, x, w, b, mean, rstd):
+    """dx's two means are sums of g and g xhat, whose errors reach dx times rstd and rstd xhat."""
+    dy, x, w, mean, r = (t.double() for t in (dy, x, w, mean, rstd))
+    g, xhat = dy * w, (x - mean) * r
+    dx = r * (g.abs() + g.abs().mean(-1, keepdim=True) + xhat.abs() * (g * xhat).abs().mean(-1, keepdim=True))
+    rows = tuple(range(x.dim() - 1))
+    return dx, (dy * xhat).abs().sum(rows), dy.abs().sum(rows)
+
+
+def rms_norm_bwd_inputs(case: Case, gen: torch.Generator):
+    x, w = norm_inputs(case, gen, 1)
+    dy = make_tensor(replace(case, values="normal"), gen)
+    return dy, x, w, rms_norm_torch(x, w)[1]
+
+
+def rms_norm_bwd_torch(dy, x, w, rstd):
+    return torch.ops.aten._fused_rms_norm_backward(dy, x, x.shape[-1:], rstd, w, [True, True])
+
+
+def rms_norm_bwd_ref64(dy, x, w, rstd):
+    """The closed form in float64: torch's float64 rms_norm backward runs only on CUDA."""
+    dy, x, w, r = (t.double() for t in (dy, x, w, rstd))
+    g, xhat = dy * w, x * r
+    return r * (g - xhat * (g * xhat).mean(-1, keepdim=True)), (dy * xhat).sum(tuple(range(x.dim() - 1)))
+
+
+def rms_norm_bwd_sum_size(dy, x, w, rstd):
+    dy, x, w, r = (t.double() for t in (dy, x, w, rstd))
+    g, xhat = dy * w, x * r
+    dx = r * (g.abs() + xhat.abs() * (g * xhat).abs().mean(-1, keepdim=True))
+    return dx, (dy * xhat).abs().sum(tuple(range(x.dim() - 1)))
+
+
+def norm_bwd(name, builder, make_inputs, torch_call, ref64, sum_size, n_params) -> Op:
+    """n_params: 2 for layer_norm (dw and db), 1 for rms_norm (dw)."""
+    def torch_fn(*xs, out):
+        for y, t in zip(out, torch_call(*xs)):
+            y.copy_(t)
+
+    def make_out(dy, x, w, *rest):
+        return (torch.empty_like(x),) + tuple(torch.empty_like(w) for _ in range(n_params))
+
+    def nbytes(dy, x, w, *rest):  # layer_norm's bias gives db its shape and is not read
+        stats = rest[n_params - 1:]
+        return (2 * dy.nbytes + x.nbytes + (1 + n_params) * w.nbytes + sum(t.nbytes for t in stats))
+
+    def sizes(*xs):  # 0 where a row's statistics are not finite; dx is NaN there
+        return tuple(t.nan_to_num(0.0, 0.0, 0.0) for t in sum_size(*xs))
+
+    return Op(name, builder, make_inputs, torch_fn, torch_call, ref64, make_out=make_out,
+              rule=("sum_scaled",) * (1 + n_params), nbytes=nbytes, dev_cases=norm_dev_cases,
+              heldout_cases=norm_heldout_cases,
+              perf_cases=NORM_PERF_CASES, sum_size=sizes)
+
+
+# The backward of the reductions over the last dim, from x, the forward's result r and its
+# gradient dy, on the softmax cases. torch's call is the formula its autograd runs, in
+# torch/csrc/autograd/FunctionsManual.cpp, op by op at the input's dtype; the reference is the
+# same formula in float64. sum's backward is dy expanded, a view with nothing to compute.
+# amax's count is rounded to x's dtype before torch divides by it, and the kernels' is not, so
+# it is checked as relative and not exact.
+CORRECTION = 1  # var and std
+
+
+def last(t):  # r or dy as a column, to broadcast along each row
+    return t.unsqueeze(-1)
+
+
+def var_formula(x, dy):
+    return (2.0 / (x.shape[-1] - CORRECTION)) * last(dy) * (x - x.mean(-1, keepdim=True))
+
+
+REDUCTION_BWD = {
+    # name: (forward, torch's backward formula, rule)
+    "mean_bwd": (lambda x: x.mean(-1), lambda x, r, dy: last(dy).expand(x.shape) / x.shape[-1], "relative"),
+    "amax_bwd": (lambda x: x.amax(-1), lambda x, r, dy: (last(dy) / (last(r) == x).sum(-1, keepdim=True)) * (last(r) == x),
+                 "relative"),
+    "amin_bwd": (lambda x: x.amin(-1), lambda x, r, dy: (last(dy) / (last(r) == x).sum(-1, keepdim=True)) * (last(r) == x),
+                 "relative"),
+    "var_bwd": (lambda x: x.var(-1, correction=CORRECTION), lambda x, r, dy: var_formula(x, dy), "sum_scaled"),
+    "std_bwd": (lambda x: x.std(-1, correction=CORRECTION),
+                lambda x, r, dy: var_formula(x, (dy / (r * 2)).masked_fill(r == 0, 0)), "sum_scaled"),
+    "norm1_bwd": (lambda x: torch.linalg.vector_norm(x, 1, -1), lambda x, r, dy: x.sgn() * last(dy), "exact"),
+    "norm2_bwd": (lambda x: torch.linalg.vector_norm(x, 2, -1),
+                  lambda x, r, dy: last(dy) * (x / last(r)).masked_fill(last(r) == 0, 0), "relative"),
+    "norm_inf_bwd": (lambda x: torch.linalg.vector_norm(x, float("inf"), -1),
+                     lambda x, r, dy: x.sgn() * ((last(dy) / ((x.abs() == last(r)) | x.isnan()).sum(-1, keepdim=True))
+                                                 * ((x.abs() == last(r)) | x.isnan())), "relative"),
+    "logsumexp_bwd": (lambda x: x.logsumexp(-1), lambda x, r, dy: last(dy) * (x - last(r)).exp(), "relative"),
+}
+
+
+def reduction_bwd_build(name, x, r, dy):
+    """The kernel: the ones that reduce again on the reduction builder, the others elementwise."""
+    out = torch.empty_like(x, device="meta")
+    fused = {"amax_bwd": AMAX_BWD, "amin_bwd": AMAX_BWD, "norm_inf_bwd": NORM_INF_BWD, "var_bwd": VAR_BWD,
+             "std_bwd": STD_BWD}
+    if name in fused:
+        fn = reduction_builder(fused[name], x, last(r), last(dy), dims=(x.dim() - 1,), outs_like=(out,),
+                               params=(float(CORRECTION),))
+        return lambda x, r, dy, *, out: fn(x, last(r), last(dy), out=(out,))
+    if name == "mean_bwd":  # torch divides by a scalar as a product with its float32 reciprocal
+        inv_n = torch.tensor(1.0, device=x.device) / x.shape[-1]
+        fn = elementwise_builder(lambda dy, s: dy * s, last(dy).expand(x.shape), inv_n, out_like=out,
+                                 common_dtype=torch.float32)
+        return lambda x, r, dy, *, out: fn(last(dy).expand(x.shape), inv_n, out=out)
+    f = {"norm1_bwd": lambda x, r, dy: sgn(x) * dy,
+         "norm2_bwd": lambda x, r, dy: dy * elementwise_select(r == 0.0, 0.0, x / r),
+         "logsumexp_bwd": lambda x, r, dy: dy * cute.math.exp(x - r)}[name]
+    fn = elementwise_builder(f, x, last(r), last(dy), out_like=out, common_dtype=torch.float32)
+    return lambda x, r, dy, *, out: fn(x, last(r), last(dy), out=out)
+
+
+def reduction_bwd(name) -> Op:
+    forward, formula, rule = REDUCTION_BWD[name]
+
+    def make_inputs(case, gen):
+        x = make_tensor(case, gen)
+        return x, forward(x), make_tensor(replace(case, cols=1, offset=0, values="normal"), gen)[:, 0]
+
+    def sum_size(x, r, dy):
+        """var and std: x - mean carries the float32 mean's error, the size of the mean of |x|."""
+        x, r, dy = x.double(), r.double(), dy.double()
+        g = dy if name == "var_bwd" else (dy / (2 * r)).masked_fill(r == 0, 0)
+        c = 2.0 / (x.shape[-1] - CORRECTION)
+        size = (c * last(g)).abs() * ((x - x.mean(-1, keepdim=True)).abs() + x.abs().mean(-1, keepdim=True))
+        return size.nan_to_num(0.0, 0.0, 0.0)
+
+    def nbytes(x, r, dy):
+        """The gradient written, dy and r read, and x read except by mean's, which never needs it."""
+        return (1 if name == "mean_bwd" else 2) * x.nbytes + r.nbytes + dy.nbytes
+
+    return Op(name, lambda x, r, dy: reduction_bwd_build(name, x, r, dy), make_inputs,
+              lambda x, r, dy, *, out: out.copy_(formula(x, r, dy)), formula,
+              lambda x, r, dy: formula(x.double(), r.double(), dy.double()), make_out=lambda x, r, dy: torch.empty_like(x),
+              rule=rule, nbytes=nbytes, dev_cases=dev_cases,
+              heldout_cases=heldout_cases, perf_cases=NORM_PERF_CASES,
+              sum_size=sum_size if rule == "sum_scaled" else None)
+
+
 def attention_torch_call(q, k, v, *, is_causal, scale):
     return F.scaled_dot_product_attention(q, k, v, is_causal=is_causal, scale=scale,
                                           enable_gqa=q.shape[1] != k.shape[1])
@@ -358,25 +554,33 @@ def attention_torch(q, k, v, *, out, is_causal, scale):
     return out.copy_(attention_torch_call(q, k, v, is_causal=is_causal, scale=scale))
 
 
-def attention_probs64(q, k, v, *, is_causal, scale):
-    """The float64 softmax probabilities P, and the V they weight, for one batch, head and
-    block of query rows at a time, so that P fits on the card at the perf shapes. Yields
-    (batch, head, rows, P, V)."""
+def attention_scores64(q, k, *, is_causal, scale):
+    """The float64 scaled scores S, -inf where the mask hides a key, for one batch, head and
+    block of query rows at a time, so that S fits on the card at the perf shapes. Yields
+    (batch, head, rows, S)."""
     scale = q.shape[-1] ** -0.5 if scale is None else scale
     group = q.shape[1] // k.shape[1]
     sq, sk = q.shape[2], k.shape[2]
     block = max(1, 2**25 // sk)  # 256 MiB of float64 scores
     for b in range(q.shape[0]):
         for h in range(q.shape[1]):
-            kh, vh = k[b, h // group].double(), v[b, h // group].double()
+            kh = k[b, h // group].double()
             for start in range(0, sq, block):
                 rows = slice(start, min(start + block, sq))
                 s = q[b, h, rows].double() @ kh.T * scale
                 if is_causal:  # torch's causal mask: query i sees keys 0..i, also when Sq != Sk
                     i = torch.arange(rows.start, rows.stop, device=q.device)[:, None]
                     s.masked_fill_(torch.arange(sk, device=q.device) > i, float("-inf"))
-                e = (s - s.amax(dim=-1, keepdim=True)).exp()
-                yield b, h, rows, e / e.sum(dim=-1, keepdim=True), vh
+                yield b, h, rows, s
+
+
+def attention_probs64(q, k, v, *, is_causal, scale):
+    """The float64 softmax probabilities P, and the V they weight, a block of query rows at a
+    time as in attention_scores64. Yields (batch, head, rows, P, V)."""
+    group = q.shape[1] // k.shape[1]
+    for b, h, rows, s in attention_scores64(q, k, is_causal=is_causal, scale=scale):
+        e = (s - s.amax(dim=-1, keepdim=True)).exp()
+        yield b, h, rows, e / e.sum(dim=-1, keepdim=True), v[b, h // group].double()
 
 
 def attention_ref64(q, k, v, *, is_causal, scale):
@@ -430,6 +634,100 @@ ATTENTION_PERF_CASES = [AttentionCase(b, h, kv, s, s, d, dtype, causal, seed=1)
                         for causal in (False, True)]
 
 
+
+def attention_bwd_inputs(case: AttentionCase, gen: torch.Generator):
+    """q, k and v, the output O rounded from float64 to the input dtype, its gradient dO, and
+    the float32 log-sum-exp of each row's scaled scores, as the forward saves them."""
+    q, k, v = make_attention_inputs(case, gen)
+    do = torch.randn(q.shape, generator=gen, device=gen.device).to(q.dtype)
+    o = attention_ref64(q, k, v, is_causal=case.causal, scale=case.scale).to(q.dtype)
+    lse = torch.empty(q.shape[:3], dtype=torch.float32, device=q.device)
+    for b, h, rows, s in attention_scores64(q, k, is_causal=case.causal, scale=case.scale):
+        lse[b, h, rows] = s.logsumexp(dim=-1).float()
+    return q, k, v, o, do, lse
+
+
+def attention_bwd_torch(q, k, v, o, do, lse, *, out, is_causal, scale):
+    """torch's gradients at the input dtype: autograd through its forward and backward. It
+    recomputes O and the log-sum-exp itself."""
+    q, k, v = (t.detach().requires_grad_() for t in (q, k, v))
+    with torch.enable_grad():
+        y = attention_torch_call(q, k, v, is_causal=is_causal, scale=scale)
+        for g, t in zip(out, torch.autograd.grad(y, (q, k, v), do)):
+            g.copy_(t)
+
+
+def attention_bwd_torch_call(q, k, v, o, do, lse, *, is_causal, scale):
+    """torch's flash-attention backward alone, on the forward's O and log-sum-exp. The
+    arguments are the ones torch's forward returns for dense inputs without dropout: no
+    cumulative sequence lengths, and a seed and offset that no dropout reads."""
+    seed = torch.empty(2, dtype=torch.uint64, device=q.device)
+    offset = torch.empty((), dtype=torch.uint64, device=q.device)
+    return torch.ops.aten._scaled_dot_product_flash_attention_backward(
+        do, q, k, v, o, lse, None, None, q.shape[2], k.shape[2], 0.0, is_causal, seed, offset, scale=scale)
+
+
+def attention_grads64(q, k, v, o, do, *, is_causal, scale):
+    """Per block of query rows of attention_probs64: the float64 P, dP = dO V^T, dS = P (dP - D)
+    for D_i = sum_j P_ij dP_ij, the K and V they use and the norm of dO_i O_i over the head dim.
+    Yields (batch, head, kv_head, rows, P, dS, K, norm)."""
+    group = q.shape[1] // k.shape[1]
+    for b, h, rows, p, vh in attention_probs64(q, k, v, is_causal=is_causal, scale=scale):
+        dor = do[b, h, rows].double()
+        dp = dor @ vh.T
+        ds = p * (dp - (p * dp).sum(dim=-1, keepdim=True))
+        norm = (dor * o[b, h, rows].double()).norm(dim=-1, keepdim=True)
+        yield b, h, h // group, rows, p, ds, k[b, h // group].double(), norm
+
+
+def attention_bwd_ref64(q, k, v, o, do, lse, *, is_causal, scale):
+    """dQ = scale dS K, dK = scale dS^T Q and dV = P^T dO in float64, from q, k, v and dO alone."""
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    dq = torch.empty(q.shape, dtype=torch.float64, device=q.device)
+    dk = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    dv = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    for b, h, kvh, rows, p, ds, kh, _ in attention_grads64(q, k, v, o, do, is_causal=is_causal, scale=scale):
+        dq[b, h, rows] = scale * ds @ kh
+        dk[b, kvh] += scale * ds.T @ q[b, h, rows].double()
+        dv[b, kvh] += p.T @ do[b, h, rows].double()
+    return dq, dk, dv
+
+
+def attention_bwd_sum_size(q, k, v, o, do, lse, *, is_causal, scale):
+    """Each gradient is a sum of products, as O is in the forward. A correct 16-bit kernel
+    rounds every P_ij and dS_ij once to the input dtype, and takes D_i from the O it is given,
+    which is off by about eps |O| per element: dS_ij moves by P_ij times eps ||dO_i O_i||. These
+    roundings add up like a random walk, to the root sum of squares of the terms, except
+    D_i's in dQ_i: it is the same for every key of the row, so it adds up as |sum_j P_ij K_j|.
+    Below the dtype's smallest normal, rounding is no longer relative but in fixed steps, the
+    smallest normal's ulp: a P or dS there may be off by as much as one at the smallest normal
+    is. In fp16 (smallest normal 6.1e-5) that decides keys whose dS terms are all subnormal."""
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    tiny = torch.finfo(q.dtype).tiny
+    dq = torch.empty(q.shape, dtype=torch.float64, device=q.device)
+    dk = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    dv = torch.zeros(k.shape, dtype=torch.float64, device=q.device)
+    for b, h, kvh, rows, p, ds, kh, norm in attention_grads64(q, k, v, o, do, is_causal=is_causal, scale=scale):
+        qr, dor = q[b, h, rows].double(), do[b, h, rows].double()
+        # what rounding P and dS may move them by, in units of eps; a value that is exactly 0,
+        # as P is where the causal mask hides a key, rounds exactly
+        p_r, ds_r = (torch.where(x == 0, 0.0, x.abs().clamp_min(tiny)) for x in (p, ds))
+        dq[b, h, rows] = scale * (ds_r * ds_r @ (kh * kh) + (norm * (p @ kh)) ** 2).sqrt()
+        dk[b, kvh] += scale**2 * (ds_r * ds_r + (p * norm) ** 2).T @ (qr * qr)
+        dv[b, kvh] += (p_r * p_r).T @ (dor * dor)
+    return dq, dk.sqrt(), dv.sqrt()
+
+
+def attention_bwd_nbytes(q, k, v, o, do, lse, *, is_causal, scale):
+    # q, k, v, O, dO and the log-sum-exp read once and dQ, dK and dV written once: the least any
+    # kernel can move
+    return 4 * q.nbytes + 2 * (k.nbytes + v.nbytes) + lse.nbytes
+
+
+def attention_bwd_flops(q, k, v, o, do, lse, *, is_causal, scale):
+    """Five matmuls over the scored pairs: S = Q K^T again, dP = dO V^T, dV, dK and dQ."""
+    return attention_flops(q, k, v, is_causal=is_causal, scale=scale) * 5 // 2
+
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
@@ -440,6 +738,11 @@ OPS = {
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
     "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
     "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
+    "layer_norm_bwd": norm_bwd("layer_norm_bwd", layer_norm_bwd_builder, layer_norm_bwd_inputs, layer_norm_bwd_torch,
+                               layer_norm_bwd_ref64, layer_norm_bwd_sum_size, 2),
+    "rms_norm_bwd": norm_bwd("rms_norm_bwd", rms_norm_bwd_builder, rms_norm_bwd_inputs, rms_norm_bwd_torch,
+                             rms_norm_bwd_ref64, rms_norm_bwd_sum_size, 1),
+    **{name: reduction_bwd(name) for name in REDUCTION_BWD},
     "attention_fwd": Op("attention_fwd", attention_fwd_builder, make_attention_inputs, attention_torch,
                         attention_torch_call, attention_ref64, nbytes=attention_nbytes,
                         make_out=lambda q, k, v, **o: torch.empty_like(q),
@@ -448,4 +751,14 @@ OPS = {
                         instruction=lambda q, k, v: MMA_F32ACC[q.dtype],
                         options=lambda case: {"is_causal": case.causal, "scale": case.scale},
                         torch_backend=attention_backend),
+    "attention_bwd": Op("attention_bwd", attention_bwd_builder, attention_bwd_inputs, attention_bwd_torch,
+                        attention_bwd_torch_call, attention_bwd_ref64, nbytes=attention_bwd_nbytes,
+                        make_out=lambda q, k, v, o, do, lse, **opts: (torch.empty_like(q), torch.empty_like(k),
+                                                                      torch.empty_like(v)),
+                        rule=("rss_scaled",) * 3, dev_cases=attention_dev_cases, heldout_cases=attention_heldout_cases,
+                        perf_cases=ATTENTION_PERF_CASES, sum_size=attention_bwd_sum_size, flops=attention_bwd_flops,
+                        instruction=lambda q, k, v, o, do, lse: MMA_F32ACC[q.dtype],
+                        options=lambda case: {"is_causal": case.causal, "scale": case.scale},
+                        # the timed call is flash's backward, whatever the forward would dispatch to
+                        torch_backend=lambda *xs, **opts: "flash_attention"),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
