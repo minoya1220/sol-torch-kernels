@@ -416,6 +416,28 @@ def test_a_logcumsumexp_with_a_16_bit_carry_fails():
     assert over_bound(split(torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
 
 
+# Values near -8: the result passes through 0 near the 3000th element, far below its max. The
+# kernel rounds log(s), of size |m - result|, then adds m, so near 0 its error is a rounding of 8,
+# not of the result. The review found that a sum size of 1 failed a correct float32 kernel there at
+# 1.22 to 1.29 times the bound (1.75 here); the sum size is now the larger of 1 and |running max|,
+# which puts it at 0.22 and still fails a bf16 state by thousands of times.
+def test_a_float32_logcumsumexp_through_0_passes_and_a_16_bit_one_fails():
+    x, t, ref, sum_size = scan_case("logcumsumexp", "below_zero", torch.float32)
+    assert (ref[:, 0] < -7).all() and (ref[:, -1] > 0).all()
+    assert compare(scan_states(x, *LSE), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_states(x, *LSE, dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+# With no float32 output the kernel runs each op without its error terms (ScanOp.narrow). A float32
+# state there passes, and a bf16 state fails, on the bf16 rows of the dev cases.
+def test_a_16_bit_output_from_a_float32_state_passes_and_from_a_16_bit_one_fails():
+    plain_prod = (lambda v: (v,), lambda a, b: (a[0] * b[0],), lambda s: s[0])
+    for name, values, n, state in (("cumprod", "near_one", 4099, plain_prod), ("logcumsumexp", "normal", 65536, LSE)):
+        x, t, ref, sum_size = scan_case(name, values, torch.bfloat16, n=n)
+        assert compare(scan_states(x, *state).bfloat16(), t, ref, "sum_scaled", sum_size) is None
+        assert over_bound(scan_states(x, *state, dtype=torch.bfloat16).bfloat16(), t, ref, "sum_scaled", sum_size) >= 2
+
+
 def scatter_add_case():
     """1024 src rows scattered into 4 rows: about 256 terms per place."""
     op = OPS["scatter_add"]

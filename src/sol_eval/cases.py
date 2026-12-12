@@ -193,7 +193,7 @@ class ReductionCase:
     dtype: torch.dtype
     keepdim: bool = False
     layout: str = "contiguous"
-    values: str = "normal"  # make_tensor's, or "ties" (small integers), "shifted" (1000 + randn) or "near_one"
+    values: str = "normal"  # make_tensor's, or "ties" (small integers), "shifted" (1000 + randn), "near_one" or "below_zero"
     seed: int = 0
     correction: int = 1
 
@@ -265,7 +265,7 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
     """The case's input, in its layout. Callers seed gen with case.seed."""
     shape = list(case.shape)
     dtype = torch.float32 if case.dtype == torch.bool else case.dtype
-    values = "normal" if case.values in ("ties", "shifted", "near_one") else case.values
+    values = "normal" if case.values in ("ties", "shifted", "near_one", "below_zero") else case.values
     alloc = list(shape)  # the shape that is allocated, before the view
     if case.layout == "padded":
         alloc[-1] += 3
@@ -287,6 +287,8 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
         x.add_(1000)
     elif case.values == "near_one":  # products that neither vanish nor overflow over thousands of factors
         x.mul_(0.01).add_(1)
+    elif case.values == "below_zero":  # a logcumsumexp of about 3000 of them passes through 0 far below its max
+        x.mul_(0.01).sub_(8)
     return x != 0 if case.dtype == torch.bool else x
 
 
@@ -321,9 +323,11 @@ def move_dev_cases(dtypes: tuple) -> list[ReductionCase]:
             cases += [ReductionCase((63, 1021), dim, d, layout=layout) for layout in REDUCTION_LAYOUTS[1:]]
             if d.is_floating_point:
                 cases += [ReductionCase((63, 1021), dim, d, values=v) for v in FLOAT_VALUES]
-        if d.is_floating_point:  # split lines whose products neither vanish nor overflow
+        if d.is_floating_point:  # split lines whose products neither vanish nor overflow, and results through 0
             cases += [ReductionCase((2, 2**20 + 3), -1, d, values="near_one"),
                       ReductionCase((2**20 + 3, 5), 0, d, values="near_one")]
+            cases += [ReductionCase((63, 4099), -1, d, values="below_zero"),  # results through 0
+                      ReductionCase((4099, 63), 0, d, values="below_zero")]
     return cases
 
 
