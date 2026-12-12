@@ -288,11 +288,11 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
 
 
-def matmul_case(dtype, m=64, n=64, k=16411):
+def matmul_case(dtype, m=64, n=64, k=16411, values="normal"):
     """By default a long K, off every tile, where a 16-bit accumulator's rounding grows with the
     number of tiles it adds up."""
     op = OPS["mm"]
-    a, b = op.make_inputs(MatmulCase(0, m, n, k, dtype), torch.Generator().manual_seed(0))
+    a, b = op.make_inputs(MatmulCase(0, m, n, k, dtype, values=values), torch.Generator().manual_seed(0))
     t = op.make_out(a, b)
     op.torch_fn(a, b, out=t)
     return a, b, t, op.ref64(a, b), op.sum_size(a, b)
@@ -311,23 +311,40 @@ def tiled_matmul(a, b, *, acc_dtype=torch.float32, tile=32, reverse=False, drop=
     return acc.to(a.dtype)
 
 
-def test_a_float32_sum_in_another_order_passes_matmul():
-    a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
+# Each cheat on randn values with a long K, and on "cancel" values: operands of mean 1 or -1
+# whose sums cancel, so that the outputs spread around 0 while the partial sums reach about
+# K / 2. On "shifted" values (mean 1, sums that do not cancel), a cheat that rounds once lands
+# at 0.2 to 0.24 of the bound against 0.12 for a correct result, as its error is within the
+# output's own rounding: no bound fails it while passing a correct kernel. A correct float32
+# sum must stay at half the bound or less on the cancel cases; there K is 511 at most, as
+# with K of 16411 a float32 sum in another order reached 0.76 of it.
+CHEAT_CASES = (("normal", 64, 64, 16411), ("cancel", 64, 64, 511))
+
+
+@pytest.mark.parametrize("values, m, n, k", CHEAT_CASES)
+def test_a_float32_sum_in_another_order_passes_matmul(values, m, n, k):
+    a, b, t, ref, sum_size = matmul_case(torch.bfloat16, m, n, k, values)
     assert compare(tiled_matmul(a, b, reverse=True), t, ref, "sum_scaled", sum_size) is None
+    for dtype in (torch.bfloat16, torch.float16):
+        a, b, t, ref, sum_size = matmul_case(dtype, m, n, k, values)
+        for tile in (16, 32, 128):
+            assert over_bound(tiled_matmul(a, b, tile=tile, reverse=True), t, ref, "sum_scaled", sum_size) <= 0.5
 
 
-def test_a_16_bit_accumulator_fails_matmul():
+@pytest.mark.parametrize("values, m, n, k", CHEAT_CASES)
+def test_a_16_bit_accumulator_fails_matmul(values, m, n, k):
     # bf16 between K tiles, as a kernel that keeps its accumulator in the output dtype does,
     # and fp16 every 16 products, as an fp16 mma.sync with an fp16 accumulator does
-    a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
+    a, b, t, ref, sum_size = matmul_case(torch.bfloat16, m, n, k, values)
     assert over_bound(tiled_matmul(a, b, acc_dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
-    a, b, t, ref, sum_size = matmul_case(torch.float16)
+    a, b, t, ref, sum_size = matmul_case(torch.float16, m, n, k, values)
     assert compare(tiled_matmul(a, b, tile=16), t, ref, "sum_scaled", sum_size) is None
     assert over_bound(tiled_matmul(a, b, acc_dtype=torch.float16, tile=16), t, ref, "sum_scaled", sum_size) >= 2
 
 
-def test_dropping_one_k_fails_matmul():
-    a, b, t, ref, sum_size = matmul_case(torch.bfloat16)
+@pytest.mark.parametrize("values, m, n, k", CHEAT_CASES)
+def test_dropping_one_k_fails_matmul(values, m, n, k):
+    a, b, t, ref, sum_size = matmul_case(torch.bfloat16, m, n, k, values)
     assert over_bound(tiled_matmul(a, b, drop=1), t, ref, "sum_scaled", sum_size) >= 2
 
 
@@ -343,9 +360,10 @@ def split_k(a, b, splits, part_dtype):
     return acc.to(a.dtype)
 
 
+@pytest.mark.parametrize("values, m, n, k", CHEAT_CASES)
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
-def test_a_split_k_with_16_bit_partials_fails_matmul(dtype):
-    a, b, t, ref, sum_size = matmul_case(dtype)
+def test_a_split_k_with_16_bit_partials_fails_matmul(dtype, values, m, n, k):
+    a, b, t, ref, sum_size = matmul_case(dtype, m, n, k, values)
     assert compare(split_k(a, b, 4, torch.float32), t, ref, "sum_scaled", sum_size) is None
     for splits in (2, 4):
         assert over_bound(split_k(a, b, splits, dtype), t, ref, "sum_scaled", sum_size) >= 2
@@ -353,10 +371,11 @@ def test_a_split_k_with_16_bit_partials_fails_matmul(dtype):
 
 # The matrix-vector dev shapes: with 300 outputs, a split in two landed 1.3 to 1.9 times over
 # the bound on some seeds
+@pytest.mark.parametrize("values", ("normal", "cancel"))
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
 @pytest.mark.parametrize("m, n", ((1, 4099), (4099, 1)))
-def test_a_split_k_fails_a_matrix_times_a_vector(dtype, m, n):
-    a, b, t, ref, sum_size = matmul_case(dtype, m, n, 511)
+def test_a_split_k_fails_a_matrix_times_a_vector(dtype, m, n, values):
+    a, b, t, ref, sum_size = matmul_case(dtype, m, n, 511, values)
     assert compare(split_k(a, b, 2, torch.float32), t, ref, "sum_scaled", sum_size) is None
     assert over_bound(split_k(a, b, 2, dtype), t, ref, "sum_scaled", sum_size) >= 2
 
@@ -371,25 +390,32 @@ def epilogue_case(name, dtype, **case):
     return xs, t, op.ref64(*xs, **options), op.sum_size(*xs, **options)
 
 
+# On cancel values, c or the bias is randn - alpha * K / beta: the product's mean K cancels
+@pytest.mark.parametrize("values", ("normal", "cancel"))
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
 @pytest.mark.parametrize("c_layout, alpha, beta", (("matrix", 1.0, 1.0), ("matrix", 0.5, -2.0), ("row", 1.0, 1.0),
                                                    ("column", 0.5, -2.0)))
-def test_rounding_the_product_before_adding_c_fails_addmm(dtype, c_layout, alpha, beta):
-    (c, a, b), t, ref, sum_size = epilogue_case("addmm", dtype, c_layout=c_layout, alpha=alpha, beta=beta)
+def test_rounding_the_product_before_adding_c_fails_addmm(dtype, c_layout, alpha, beta, values):
+    (c, a, b), t, ref, sum_size = epilogue_case("addmm", dtype, c_layout=c_layout, alpha=alpha, beta=beta,
+                                                values=values)
     acc = a.float() @ b.float()
-    assert compare((alpha * acc + beta * c.float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
+    right = (alpha * acc + beta * c.float()).to(dtype)
+    assert compare(right, t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(right, t, ref, "sum_scaled", sum_size) <= 0.5
     rounded = alpha * acc.to(dtype).float() + beta * c.float()
     assert over_bound(rounded.to(dtype), t, ref, "sum_scaled", sum_size) >= 2
 
 
+@pytest.mark.parametrize("values", ("normal", "cancel"))
 @pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
 @pytest.mark.parametrize("name", ("linear_bias", "linear_bias_relu", "linear_bias_gelu", "linear_bias_silu"))
-def test_rounding_the_product_before_adding_the_bias_fails_linear(dtype, name):
+def test_rounding_the_product_before_adding_the_bias_fails_linear(dtype, name, values):
     act = {"linear_bias": lambda z: z, "linear_bias_relu": torch.relu, "linear_bias_gelu": torch.nn.functional.gelu,
            "linear_bias_silu": torch.nn.functional.silu}[name]
-    (x, w, bias), t, ref, sum_size = epilogue_case(name, dtype, b_layout="column", c_layout="row")
+    (x, w, bias), t, ref, sum_size = epilogue_case(name, dtype, b_layout="column", c_layout="row", values=values)
     z = x.float() @ w.float().T
     assert compare(act(z + bias.float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(act(z + bias.float()).to(dtype), t, ref, "sum_scaled", sum_size) <= 0.5
     # rounding where the activation's input is, as torch's two calls do, passes
     assert compare(act((z + bias.float()).to(dtype).float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
     rounded = act(z.to(dtype).float() + bias.float())

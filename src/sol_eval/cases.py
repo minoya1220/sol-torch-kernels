@@ -297,9 +297,10 @@ class MatmulCase:
     batch_layout is "contiguous", "padded" (3 elements between the matrices of a and b) or
     "broadcast" (b is one matrix repeated with stride 0). c is "matrix" (M, N), "row" (N,),
     "column" (M, 1) or "none". values is "normal" (randn), "shifted" (randn + 1, so that every
-    product has mean 1 and the sums do not cancel), "special" (inf, -inf and NaN in a, inf in b:
-    see set_special) or "large" (one row of a and one column of b at 256, so that one output
-    overflows fp16 though float32 holds it)."""
+    product has mean 1 and the sums do not cancel), "cancel" (operands of mean 1 or -1 whose
+    outputs still spread around 0: see make_matmul_operands), "special" (inf, -inf and NaN in a,
+    inf in b: see set_special) or "large" (one row of a and one column of b at 256, so that one
+    output overflows fp16 though float32 holds it)."""
     batch: int  # 0: a and b are matrices
     m: int
     n: int
@@ -339,7 +340,9 @@ MATMUL_SHAPES = ((256, 256, 128), (257, 129, 100), (100, 33, 7), (130, 70, 1), (
 def matmul_dev_cases(batch: str, c_layouts: tuple, scaled: bool) -> list[MatmulCase]:
     """Every shape in both dtypes, every pair of layouts on one shape, the batch layouts for
     ops on stacks, the added term's shapes, and its scales for ops that take alpha and beta;
-    then shifted, special and large values on the tile path and the matrix-vector path. batch,
+    then shifted, cancel, special and large values on the tile path and the matrix-vector path.
+    Cancel cases keep K at 511 or less: there the sums before they cancel reach about K / 2, and
+    on 64 x 64 x 16411 a float32 sum in another order landed at 0.76 of the bound. batch,
     c_layouts and scaled are the op's (see sol_kernels.matmul_ops)."""
     c = c_layouts[0] if c_layouts else "none"
     batches = (0,) if batch == "none" else (3,) if batch == "own" else (0, 3)
@@ -359,6 +362,7 @@ def matmul_dev_cases(batch: str, c_layouts: tuple, scaled: bool) -> list[MatmulC
         for d in MATMUL_DTYPES:
             cases.append(MatmulCase(batches[-1], m, n, k, d, c_layout=c, values="shifted"))
             if k < 16411:
+                cases.append(MatmulCase(batches[-1], m, n, k, d, c_layout=c, values="cancel"))
                 cases.append(MatmulCase(batches[-1], m, n, k, d, c_layout=c, values="special"))
         if k < 16411:
             cases.append(MatmulCase(batches[-1], m, n, k, torch.float16, c_layout=c, values="large"))
@@ -378,7 +382,7 @@ def matmul_heldout_cases(batch: str, c_layouts: tuple, scaled: bool, count: int 
         if not scaled:
             alpha, beta = 1.0, 1.0
         dtype = rng.choice(MATMUL_DTYPES)
-        values = rng.choice(("normal",) * 6 + ("shifted", "shifted", "special", "large"))
+        values = rng.choice(("normal",) * 6 + ("shifted", "cancel", "special", "large"))
         cases.append(MatmulCase(L, m, n, k, dtype, rng.choice(MATMUL_LAYOUTS), rng.choice(MATMUL_LAYOUTS),
                                 rng.choice(batch_layouts), c, alpha, beta, values, seed=rng.getrandbits(63)))
     return cases
@@ -421,8 +425,17 @@ def set_special(a: torch.Tensor, b: torch.Tensor):
 
 
 def make_matmul_operands(case: MatmulCase, shared_b: bool, gen: torch.Generator) -> tuple:
-    """a, b and c for the case; b is one matrix if shared_b. Callers seed gen with case.seed."""
-    shift = 1.0 if case.values == "shifted" else 0.0
+    """a, b and c for the case; b is one matrix if shared_b. Callers seed gen with case.seed.
+
+    "cancel" values: a and b are randn + 1, as for "shifted", and the sums are made to cancel,
+    so that the outputs spread around 0 while the terms and partial sums are large. Where the
+    case adds c with a beta not much smaller than alpha, c is randn - alpha * K / beta, which
+    cancels the product's mean K; otherwise b's second half along K is randn - 1. On "shifted"
+    values no cheat that rounds once (a split K with 16-bit partials, the product rounded before
+    the bias) can be caught: its error is at most about twice a correct result's, which is
+    within the output's own rounding. Where the output is near 0 and the partial sums are not,
+    the same rounding is many times the bound."""
+    shift = 1.0 if case.values in ("shifted", "cancel") else 0.0
     a = make_matrix(case.batch, case.m, case.k, case.a_layout, case.batch_layout, case.dtype, gen, shift)
     b = make_matrix(0 if shared_b else case.batch, case.k, case.n, case.b_layout,
                     case.batch_layout, case.dtype, gen, shift)
@@ -431,9 +444,16 @@ def make_matmul_operands(case: MatmulCase, shared_b: bool, gen: torch.Generator)
     elif case.values == "large":
         a[..., -1, :] = 256
         write(b, (slice(None), -1), 256)
+    cancel_with_c = case.c_layout != "none" and abs(case.beta) >= abs(case.alpha) / 4
+    if case.values == "cancel" and not cancel_with_c:
+        b0 = b[0] if b.dim() == 3 and b.stride(0) == 0 else b  # one matrix repeated: change it once
+        b0[..., (case.k + 1) // 2:, :] -= 2
     c = None
     if case.c_layout != "none":
         shape = {"matrix": (case.batch,) * bool(case.batch) + (case.m, case.n), "row": (case.n,),
                  "column": (case.m, 1)}[case.c_layout]
-        c = torch.randn(shape, generator=gen, device=gen.device).to(case.dtype)
+        c = torch.randn(shape, generator=gen, device=gen.device)
+        if case.values == "cancel" and cancel_with_c:
+            c -= case.alpha * case.k / case.beta
+        c = c.to(case.dtype)
     return a, b, c
