@@ -200,6 +200,10 @@ def dev_cases() -> list[KDACase]:
         cases.append(KDACase(2, 4, 1000, d, True, gate="strong"))
         cases.append(KDACase(1, 1, 257, d))
         cases.append(KDACase(3, 7, 200, d, True))
+        # 32 (batch, head) pairs: kda_fwd's one-CTA-per-head kernel; fewer take its split path
+        for T in (33, 1000):
+            for h0 in (False, True):
+                cases.append(KDACase(4, 8, T, d, h0))
     # short sequences from a state under strong decay, where the final state is far smaller
     # than the writes that made it: held-out cases like these failed before the state's scale
     # took the writes into account

@@ -35,5 +35,7 @@ def test_kda_fwd_builds():
     op = OPS["kda_fwd"]
     for dim in (64, 128):
         for initial_state in (False, True):
-            case = kda.KDACase(2, 3, 45, dim, initial_state)
-            assert callable(op.build(*op.make_inputs(case, torch.Generator().manual_seed(0))))
+            # 6 (batch, head) pairs take the split path, 32 the one-CTA-per-head kernel
+            for batch, heads in ((2, 3), (4, 8)):
+                case = kda.KDACase(batch, heads, 45, dim, initial_state)
+                assert callable(op.build(*op.make_inputs(case, torch.Generator().manual_seed(0))))
