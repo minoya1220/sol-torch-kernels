@@ -40,7 +40,7 @@ from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import ReductionOp
 
 CUTE_DTYPES = {torch.bfloat16: cutlass.BFloat16, torch.float16: cutlass.Float16}
-THREADS = 256  # 8 warps: 4 along the rows of every mma tile, 2 along its columns
+THREADS = 256  # 8 warps, laid out over each mma tile as set at its tiled_mma
 M_BLOCK = 64   # query rows per step
 N_BLOCK = 64   # keys per CTA
 LOG2_E = math.log2(math.e)
@@ -342,13 +342,19 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
             cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), elem, num_bits_per_copy=copy_bits),
             thr_layout, val_layout)
 
-        def tiled_mma():
-            return cute.make_tiled_mma(warp.MmaF16BF16Op(elem, Float32, (16, 8, 16)), (4, 2, 1),
-                                       permutation_mnk=(64, 32, 16))
+        def tiled_mma(warps_m, warps_n):
+            return cute.make_tiled_mma(warp.MmaF16BF16Op(elem, Float32, (16, 8, 16)), (warps_m, warps_n, 1),
+                                       permutation_mnk=(16 * warps_m, 16 * warps_n, 16))
+
+        # S and dP are 64 x 64: a warp takes 16 rows. dK, dV and dQ are 64 x D: at head dim 128
+        # a warp takes a 32 x 32 tile, which reads less of smem than 16 x 64 does (flash-attention's
+        # layout too). At head dim 64 that layout takes the kernel past 128 registers, the most
+        # that lets two CTAs share an SM.
+        warps_64xD = (2, 4) if D == 128 else (4, 2)
 
         grid = (cute.ceil_div(sk, N_BLOCK), kv_heads, batch)
         kernel(mQ, mK, mV, mdO, bhs(pLSE), bhs(pD), mdQ, mdK, mdV, scale, scale * LOG2_E, sQ_layout, sK_layout,
-               sP_layout, gmem_copy, gmem_copy_out, tiled_mma(), tiled_mma(), tiled_mma(),
+               sP_layout, gmem_copy, gmem_copy_out, tiled_mma(4, 2), tiled_mma(*warps_64xD), tiled_mma(*warps_64xD),
                SharedStorage).launch(grid=grid, block=(THREADS, 1, 1), stream=stream)
 
     # any address will do: every tensor is promised 16-byte alignment, which the wrapper checks
