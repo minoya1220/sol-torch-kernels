@@ -131,7 +131,9 @@ def elementwise(e: ElementwiseOp) -> Op:
             return e.torch_fn(*xs)
         # torch converts each input to the output's dtype before computing, so an int64 too
         # large for fp16 is inf there, and the reference takes the same values
-        return e.torch_fn(*(x if x.dtype == torch.bool else x.to(out.dtype).double() for x in xs))
+        xs64 = [x if x.dtype == torch.bool else x.to(out.dtype).double() for x in xs]
+        ref = e.torch_fn(*xs64)
+        return e.fix_ref64(*xs64, ref) if e.fix_ref64 else ref
 
     def wanted(case):
         """Whether the op is checked on this case: torch must accept the inputs' dtypes in the

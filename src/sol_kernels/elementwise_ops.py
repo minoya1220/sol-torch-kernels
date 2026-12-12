@@ -32,6 +32,9 @@ class ElementwiseOp:
     exact: bool = False
     # checked on integer and bool inputs as well as floats, where torch accepts them
     int_inputs: bool = True
+    # (float64 inputs, torch's float64 result) -> the reference, where torch's float64 result
+    # breaks rule 6 of docs/precision.md
+    fix_ref64: Callable | None = None
 
 
 # The values of C's M_SQRT2, M_2_SQRTPI and M_SQRT1_2, which torch's kernels use. Products of
@@ -176,27 +179,31 @@ def softplus(a, beta=1.0, threshold=20.0):
     return select(a * beta > threshold, a, cute.math.log1p(cute.math.exp(a * beta)) / beta)
 
 
-# Below these, exp(-x) overflows and exp(x) underflows to 0 in float64, as the reference
-# computes them. Above them, a float32 exp that underflows to 0 is still positive in the
-# reference, so an infinite dy times it is infinite there, where torch's float32 gives NaN.
-EXP_NEG_OVERFLOWS_64 = -709.782712893384
-EXP_UNDERFLOWS_64 = -745.1332191019411
+def lost_to_underflow(small, x, dy):
+    """Where small is 0 only because exp underflowed, x is finite and dy is infinite: the exact
+    product of dy and a positive number is infinite there, where torch gives NaN."""
+    return (small == 0.0) & (x > -INF) & (cute.math.abs(dy) == INF)
 
 
-def lost_to_underflow(small, x, dy, bound):
-    """Where small is 0 only because the compute type underflowed, and dy is infinite."""
-    return (small == 0.0) & (x >= bound) & (cute.math.abs(dy) == INF)
+def inf_dy_where_exp_underflows(sign):
+    """fix_ref64 for a backward op that multiplies dy by a term that is positive for every
+    finite x but underflows to 0 in float64 far enough below 0: there the exact result for an
+    infinite dy is dy times sign, the term's sign, where float64 gives NaN."""
+    def fix(dy, x, ref):
+        lost = ref.isnan() & dy.isinf() & (x < 0) & x.isfinite()
+        return torch.where(lost, dy * sign, ref)
+    return fix
 
 
 def silu_backward(dy, x):
     s = 1.0 / (1.0 + cute.math.exp(-x))
-    lost = lost_to_underflow(s, x, dy, EXP_NEG_OVERFLOWS_64)
+    lost = lost_to_underflow(s, x, dy)
     return select(lost, dy * (1.0 + x), dy * s * (1.0 + x * (1.0 - s)))
 
 
 def softplus_backward(dy, x, beta=1.0, threshold=20.0):
     z = cute.math.exp(x * beta)
-    lost = lost_to_underflow(z, x * beta, dy, EXP_UNDERFLOWS_64)
+    lost = lost_to_underflow(z, x * beta, dy)
     return select(x * beta > threshold, dy, select(lost, dy, dy * z / (z + 1.0)))
 
 
@@ -204,7 +211,7 @@ def elu_backward(dy, x, alpha=1.0, scale=1.0, input_scale=1.0):
     t = type(x)
     negcoef = t(alpha) * t(scale)
     e = cute.math.exp(x * t(input_scale))
-    lost = lost_to_underflow(e, x * t(input_scale), dy, EXP_UNDERFLOWS_64)
+    lost = lost_to_underflow(e, x * t(input_scale), dy)
     neg = select(lost, dy * t(input_scale) * negcoef, dy * t(input_scale) * negcoef * e)
     return select(x <= 0.0, neg, dy * t(scale))
 
@@ -320,11 +327,15 @@ ELEMENTWISE_OPS = [
                   grad_input(partial(aten.threshold_backward, threshold=0)), exact=True),
     ElementwiseOp("sigmoid_backward", 2, lambda dy, y: dy * (1.0 - y) * y, grad_input(aten.sigmoid_backward)),
     ElementwiseOp("tanh_backward", 2, lambda dy, y: dy * (1.0 - y * y), grad_input(aten.tanh_backward)),
-    ElementwiseOp("silu_backward", 2, silu_backward, grad_input(aten.silu_backward)),
+    # silu's derivative is negative where exp underflows (1 + x < 0 there); the others' positive
+    ElementwiseOp("silu_backward", 2, silu_backward, grad_input(aten.silu_backward),
+                  fix_ref64=inf_dy_where_exp_underflows(-1.0)),
     ElementwiseOp("softplus_backward", 2, softplus_backward,
-                  grad_input(partial(aten.softplus_backward, beta=1.0, threshold=20.0))),
+                  grad_input(partial(aten.softplus_backward, beta=1.0, threshold=20.0)),
+                  fix_ref64=inf_dy_where_exp_underflows(1.0)),
     ElementwiseOp("elu_backward", 2, elu_backward,
-                  grad_input(lambda dy, x, **out: aten.elu_backward(dy, 1.0, 1.0, 1.0, False, x, **out))),
+                  grad_input(lambda dy, x, **out: aten.elu_backward(dy, 1.0, 1.0, 1.0, False, x, **out)),
+                  fix_ref64=inf_dy_where_exp_underflows(1.0)),
     ElementwiseOp("hardsigmoid_backward", 2, lambda dy, x: select((x > -3.0) & (x < 3.0), dy * ONE_SIXTH, 0.0),
                   grad_input(aten.hardsigmoid_backward), exact=True),
     ElementwiseOp("hardswish_backward", 2, hardswish_backward, aten.hardswish_backward),
