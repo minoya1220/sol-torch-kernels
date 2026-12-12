@@ -420,3 +420,53 @@ def test_rounding_the_product_before_adding_the_bias_fails_linear(dtype, name, v
     assert compare(act((z + bias.float()).to(dtype).float()).to(dtype), t, ref, "sum_scaled", sum_size) is None
     rounded = act(z.to(dtype).float() + bias.float())
     assert over_bound(rounded.to(dtype), t, ref, "sum_scaled", sum_size) >= 2
+
+
+# The GEMM epilogue's silu and gelu are faster forms (EPILOGUE_ACTS in sol_kernels.matmul_ops):
+# silu takes an approximate reciprocal (within 1 ulp) of 1 + an approximate exp, and gelu a
+# fast-math erf. Here each approximation errs by a few float32 ulp, both ways: that passes with
+# the 2x margin, and the same forms after rounding the product to 16 bits fail.
+F32_EPS = torch.finfo(torch.float32).eps
+
+
+def fast_silu(z, sign):
+    e = torch.exp(-z) * (1 + sign * 2 * F32_EPS)
+    return (z * ((1 / (1 + e)) * (1 + sign * F32_EPS)).float()).float()
+
+
+def fast_gelu(z, sign):
+    # fast-math erf errs by a few ulp of 1, so where 1 + erf cancels its error is large next to
+    # the result, but small next to the floor that the sum's size sets
+    return (z * 0.5 * (1 + torch.erf(z * 0.7071067811865476) + sign * 4 * F32_EPS)).float()
+
+
+@pytest.mark.parametrize("sign", (1, -1))
+@pytest.mark.parametrize("values", ("normal", "cancel"))
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name, act", (("linear_bias_silu", fast_silu), ("linear_bias_gelu", fast_gelu)))
+def test_epilogue_fast_activations_pass_and_their_16_bit_cheat_fails(name, act, dtype, values, sign):
+    (x, w, bias), t, ref, sum_size = epilogue_case(name, dtype, b_layout="column", c_layout="row", values=values)
+    z = x.float() @ w.float().T
+    right = act(z + bias.float(), sign).to(dtype)
+    assert compare(right, t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(right, t, ref, "sum_scaled", sum_size) <= 0.5
+    cheat = act(z.to(dtype).float() + bias.float(), sign).to(dtype)
+    assert over_bound(cheat, t, ref, "sum_scaled", sum_size) >= 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("values", ("normal", "cancel"))
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name", ("linear_bias_silu", "linear_bias_gelu"))
+def test_epilogue_fast_activations_on_the_card(name, dtype, values):
+    # the kernel's own forms, on the card, with the 2x margin
+    op = OPS[name]
+    case = MatmulCase(0, 257, 129, 100, dtype, b_layout="column", c_layout="row", values=values)
+    xs = op.make_inputs(case, torch.Generator("cuda").manual_seed(0))
+    options = op.options(case)
+    t = op.make_out(*xs, **options)
+    op.torch_fn(*xs, out=t, **options)
+    y = op.make_out(*xs, **options)
+    op.build(*xs, **options)(*xs, out=y)
+    ref, sum_size = op.ref64(*xs, **options), op.sum_size(*xs, **options)
+    assert over_bound(y.cpu(), t.cpu(), ref.cpu(), "sum_scaled", sum_size.cpu()) <= 0.5
