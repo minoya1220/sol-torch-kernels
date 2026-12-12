@@ -89,36 +89,57 @@ def make_inputs(case: KDACase, gen: torch.Generator):
     return inputs + (h0,) if h0 is not None else inputs
 
 
+RECENT = 64  # the tokens whose writes recurrence64 counts as whole terms of o, as a chunked kernel does
+MEAN_KEYS = 64  # tokens in the running mean of the keys in recurrence64; 16 to 64 give the same bounds
+
+
 def recurrence64(q, k, v, g, beta, h0=None):
     """The recurrence token by token in float64. Returns o, the final state and three sizes:
     - per element of the final state, the largest write to it, W, each write shrunk by every
       later gate. Token t writes beta_t k_t[k] (v_t[v] - (k_t^T S)[v]) to S[k, v], and the
-      size of that write is beta_t |k_t[k]| times the root sum of squares of v_t[v] and the
-      terms of the dot product k_t^T S;
+      size of that write is beta_t |k_t[k]| times the larger of |v_t[v] - (k_t^T S)[v]| and
+      the root sum of squares of v_t[v] and the terms of the dot product k_t^T S: a kernel
+      rounds both the terms and the result, and when keys share a direction the terms of
+      k_t^T S add up in a line, so the result can be the larger;
     - per element of the final state, V, the sum of the squares of those writes, each shrunk
-      as an error in S[k, v] is: by the gate, and by the delta rule, which takes a fraction
-      beta_t k_t[k]^2 of row k out of the state at token t;
-    - per element of o, scale times the root sum over k of q_tk^2 (S_t[k, v]^2 + V_t[k, v]):
-      the terms of its dot product and the state's rounding seen through q."""
+      as an error in S[k, v] is: by the gate, and by the delta rule. The delta rule takes
+      out of the state only what lies along the key. Keys that share a direction take out
+      that direction again and again and leave the rest, so V counts as erased only the part
+      of each key that differs from the recent keys: a fraction beta_t (k_t[k] - m_t[k])^2 of
+      row k at token t, with m_t the mean of the keys before t, over about the last MEAN_KEYS of them;
+    - per element of o, scale times the root of the sum over k of q_tk^2 S_t[k, v]^2, the
+      terms of its dot product, plus the larger of two sizes of the state's rounding seen
+      through q: the sum over k of q_tk^2 V_t[k, v], and the sum over the last RECENT tokens j
+      of (q_t . k_j)^2 times the square of j's write size, with k_j decayed to t. A chunked
+      kernel takes the recent writes into o as whole terms, A_tj (v_j - k_j^T S), and when
+      keys share a direction q_t . k_j is large for all of them, which the sum over k misses."""
     q, k, v, g, beta = (x.double() for x in (q, k, v, g, beta))
     B, T, H, K = q.shape
     scale = K**-0.5
     S = h0.double().clone() if h0 is not None else q.new_zeros(B, H, K, v.shape[-1])
     W, V = torch.zeros_like(S), torch.zeros_like(S)
+    m = torch.zeros_like(k[:, 0])  # the mean of the keys before token t
+    recent_k = q.new_zeros(B, H, RECENT, K)  # the last RECENT keys, decayed to token t
+    recent_w = q.new_zeros(B, H, RECENT, v.shape[-1])  # and the v sizes of their writes
     o = torch.empty_like(v)
     rss = torch.empty_like(v)
     for t in range(T):
         decay = g[:, t].exp()[..., None]
         S, W = S * decay, W * decay
-        V = V * (decay * (1 - beta[:, t, :, None, None] * k[:, t, ..., None] ** 2)) ** 2
+        V = V * (decay * (1 - beta[:, t, :, None, None] * (k[:, t] - m)[..., None] ** 2)) ** 2
+        m = m + (k[:, t] - m) / min(t + 1, MEAN_KEYS)
         kS = torch.einsum("bhk,bhkv->bhv", k[:, t], S)
         kS_rss = torch.einsum("bhk,bhkv->bhv", k[:, t] ** 2, S**2).sqrt()
-        bk = (beta[:, t, :, None] * k[:, t]).abs()[..., None]
-        write = bk * (v[:, t] ** 2 + kS_rss**2).sqrt()[:, :, None, :]
+        wv = beta[:, t, :, None] * torch.maximum((v[:, t] ** 2 + kS_rss**2).sqrt(), (v[:, t] - kS).abs())
+        write = k[:, t].abs()[..., None] * wv[:, :, None, :]
         W, V = torch.maximum(W, write), V + write**2
         S = S + torch.einsum("bhk,bhv->bhkv", k[:, t], beta[:, t, :, None] * (v[:, t] - kS))
         o[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t], S)
-        rss[:, t] = scale * torch.einsum("bhk,bhkv->bhv", q[:, t] ** 2, S**2 + V).sqrt()
+        recent_k = recent_k * decay[:, :, None, :, 0]
+        recent_k[:, :, t % RECENT], recent_w[:, :, t % RECENT] = k[:, t], wv
+        qk = torch.einsum("bhk,bhjk->bhj", q[:, t], recent_k)
+        through_q = torch.maximum(torch.einsum("bhk,bhkv->bhv", q[:, t] ** 2, V), torch.einsum("bhj,bhjv->bhv", qk**2, recent_w**2))
+        rss[:, t] = scale * (torch.einsum("bhk,bhkv->bhv", q[:, t] ** 2, S**2) + through_q).sqrt()
     return o, S, rss, W, V
 
 
@@ -133,7 +154,8 @@ def sum_size(*inputs):
     state among them, once per chunk.
     - o: each term scale * q_tk * S_t[k, v] of o's dot product may carry one bf16 rounding,
       and those roundings add up like a random walk, to eps times their root sum of squares.
-      S_t itself carries the roundings of the writes that made it (V), and q reads them too.
+      S_t itself carries the roundings of the writes that made it (V), and q reads them too,
+      the recent ones as whole terms through q . k_j (see recurrence64).
     - the final state: each element may carry bf16 rounding of the size of a typical element
       of its column, sqrt(mean over k of S[k, v]^2). The delta rule and the decay mix a
       column's elements and shrink it, so rounding errors spread across a column and stop
@@ -190,11 +212,14 @@ def dev_cases() -> list[KDACase]:
     cases.append(KDACase(2, 4, 4099, 128, True, gate="none", beta_scale=0.03))
     for d in (64, 128):
         # keys that share a direction: only an exact inverse of the chunk's I + A gets these
-        # right. Past about 0.8 the same bf16 rounding of a key repeats token after token, and a
-        # correct kernel's error grows faster than the scale counts (see docs/eval-design.md).
+        # right. Above 0.8, under a gate, a correct kernel's rounding of the decayed keys builds
+        # up across the shared direction, which the delta rule does not erase; recurrence64's V
+        # counts that (see docs/eval-design.md).
         cases.append(KDACase(2, 4, 1000, d, True, key_corr=0.5))
         cases.append(KDACase(2, 4, 4099, d, True, key_corr=0.8))
         cases.append(KDACase(2, 4, 1000, d, True, gate="none", key_corr=0.8))
+        cases.append(KDACase(2, 4, 1000, d, True, key_corr=0.95))
+        cases.append(KDACase(2, 4, 1000, d, True, key_corr=1.0))  # every key of a head the same
         # v and the state times 2^16: fp16 operands, the only way to a narrower accumulator on
         # these cards, overflow
         cases.append(KDACase(2, 4, 1000, d, True, magnitude=16))
@@ -220,7 +245,7 @@ def heldout_cases(count: int = 100) -> list[KDACase]:
         cases.append(KDACase(batch=rng.randint(1, 4), heads=rng.randint(1, 8), seq=round(2 ** rng.uniform(6, 12)),
                              dim=rng.choice((64, 128)), initial_state=rng.random() < 0.5,
                              gate=rng.choice(("mixed", "mixed", "none", "strong")), seed=rng.getrandbits(63),
-                             key_corr=round(rng.uniform(0.5, 0.8), 2)))
+                             key_corr=round(rng.uniform(0.5, 1.0), 2)))
     return cases
 
 

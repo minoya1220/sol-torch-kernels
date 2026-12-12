@@ -157,14 +157,27 @@ def test_strong_decay_from_a_state(batch, heads, T, dim):
 
 
 @pytest.mark.parametrize("dim", [64, 128])
-@pytest.mark.parametrize("key_corr", [0.5, 0.8])
+@pytest.mark.parametrize("key_corr", [0.5, 0.8, 1.0])
 def test_shared_key_direction(dim, key_corr):
     # Independent random keys are nearly orthogonal, so the chunk's I + A is close to I, and
     # I - A + A^2 - A^3 in place of its inverse passed every case. Keys that share a direction,
-    # as a head's keys can, make A large: then only the exact inverse passes.
+    # as a head's keys can, make A large: then only the exact inverse passes. At key_corr = 1
+    # every key of a head is the same, and a state rounded to bf16 at every token fails too.
     x = inputs(1000, dim, key_corr=key_corr, batch=2)
     assert check(chunked(*x), x) is None
     assert fails_by_2x(chunked(*x, terms=4), x)
+    if key_corr == 1.0:
+        assert fails_by_2x(recurrent(*x, state=r16), x)
+
+
+def test_shared_key_direction_margin():
+    # Keys that share a direction erase only that direction, so the kernel's rounding of its
+    # decayed keys stays in the rest of the state. When the scale let every key erase along
+    # itself in full, the kernel's algorithm reached 5.0 here, past half the bound.
+    x = inputs(1000, 128, key_corr=0.95, batch=2, heads=4)
+    worst = max(error(yi, ri, "fixed", si).max().item()
+                for yi, ri, si in zip(chunked(*x), kda.ref64(*x), kda.sum_size(*x)))
+    assert worst <= K["fixed"] / 2
 
 
 def test_fp16_kernel_fails_at_large_magnitude():
