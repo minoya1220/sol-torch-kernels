@@ -1,4 +1,4 @@
-"""The error rule in sol_eval.check, on small CPU tensors."""
+"""The error rule in sol_eval.check, on small CPU tensors, and on the GPU where noted."""
 
 import pytest
 import torch
@@ -15,7 +15,7 @@ def over_bound(y, t, ref, rule, sum_size=None) -> float:
     """y's largest error as a multiple of its bound, measured as compare() measures it. Rule 5
     of docs/precision.md asks that a known cheat reach at least 2."""
     e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
-    return (e_y / bound(e_t, rule, y.dtype)).max().item()
+    return (e_y / bound(e_t, rule)).max().item()
 
 
 def test_correctly_rounded_result_passes():
@@ -337,14 +337,23 @@ def test_bf16_steps_fail_each_relative_op(name, dtype):
     assert elementwise_check(name, case, kernel_steps(steps_in(torch.bfloat16)))[1] >= 2
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.parametrize("name", list(kernel_steps(None)))
 @pytest.mark.parametrize("values", ["normal", "wide"])
 def test_float32_steps_fail_on_float64(name, values):
-    # rule 5: the reference for a float64 result is torch's own, so a correct kernel may be
-    # two units from it; the kernel's steps in float64 pass by 2x and in float32 fail
-    case = Case(63, 1021, torch.float64, values=values)
-    assert elementwise_check(name, case, kernel_steps(lambda v: v))[1] <= 0.5
-    assert elementwise_check(name, case, kernel_steps(steps_in(torch.float32)))[1] >= 2
+    # rule 5 on the GPU, where the harness runs: a float64 result's reference is torch's own
+    # CUDA result, which CPU torch's float64 math can differ from. The kernel passes by 2x
+    # and the kernel's steps in float32 miss by 2x or more.
+    op = OPS[name]
+    xs = op.make_inputs(Case(63, 1021, torch.float64, values=values), torch.Generator("cuda").manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    ref = op.ref64(*xs)
+    y = op.make_out(*xs)
+    op.build(*xs)(*xs, out=y)
+    assert over_bound(y, t, ref, "relative") <= 0.5
+    cheat = kernel_steps(steps_in(torch.float32))[name](*xs).to(t.dtype)
+    assert over_bound(cheat, t, ref, "relative") >= 2
 
 
 @pytest.mark.parametrize("name", ["sigmoid", "silu", "softplus", "sigmoid_backward"])

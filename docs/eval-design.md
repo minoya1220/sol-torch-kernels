@@ -49,7 +49,7 @@ s_i  = max(|r_i|, (eps_f32 / eps) * A_i, smallest normal)            sum, mean, 
        with A_i the sum size of output i below                       logsumexp, layer_norm, rms_norm
 ```
 
-For a float64 output the reference is torch's own float64 result, since there is nothing more precise to compare with. Then `e_i(t) = 0`. But torch's result may itself be a unit from the exact one, and a correct kernel a unit on the other side, so for a float64 result the floor is two units and the rule allows 4. With a floor of one, the kernels' own float64 formulas reached 0.98 of the bound on CPU (silu on wide values), not the half that rule 5 asks; with two they stay under half, and the same formulas in float32 miss by 10^8 (`tests/test_check.py`).
+For a float64 output the reference is torch's own float64 result, since there is nothing more precise to compare with. Then `e_i(t) = 0`, the floor of one unit applies, and the rule allows 2. On the card the kernels' float64 results match torch's CUDA float64 results to 0 ulp on 50 of 51 ops and to 1 ulp on hypot, so they pass by 2x, and the same formulas in float32 miss by 10^8 (`tests/test_check.py`, on the GPU). CPU torch's float64 math is no guide here: against it the kernels' formulas reached 0.98 of the bound, but the harness compares with CUDA torch.
 
 Why this rule and not a fixed `atol` and `rtol`:
 
