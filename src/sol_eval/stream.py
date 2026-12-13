@@ -98,8 +98,8 @@ def stream_shape(read_bytes: int, write_bytes: int) -> tuple[int, int, int]:
     return reads, total - reads, max(reads, total - reads)
 
 
-@lru_cache(maxsize=None)
-def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int) -> float:
+def _time_stream(reads: int, writes: int, steps: int, block_steps: int) -> float:
+    """GB/s of one timing of the stream, taken now."""
     # a read-only stream still needs a dst for its sink, and a write-only one a src
     src = torch.empty(max(reads, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
     dst = torch.empty(max(writes, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
@@ -115,10 +115,19 @@ def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int) -> float
     return (reads + writes) * STEP_BYTES / us / 1e3
 
 
+_stream_gbps = lru_cache(maxsize=None)(_time_stream)  # the first timing, kept
+
+
 def stream_bandwidth(read_bytes: int, write_bytes: int) -> float:
     """GB/s of the stream kernel in the ratio read_bytes : write_bytes, timed as a kernel is:
     the fastest over the block lengths in BLOCK_STEPS."""
     return max(_stream_gbps(*stream_shape(read_bytes, write_bytes), b) for b in BLOCK_STEPS)
+
+
+def stream_bandwidth_now(read_bytes: int, write_bytes: int) -> float:
+    """As stream_bandwidth, but timed again on every call, for a reference timed next to each
+    timing of the op: run to run, a GPU's bandwidth moves by more than the gaps compared."""
+    return max(_time_stream(*stream_shape(read_bytes, write_bytes), b) for b in BLOCK_STEPS)
 
 
 def main():
