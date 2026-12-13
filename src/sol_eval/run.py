@@ -4,8 +4,9 @@
     python -m sol_eval.run --all [--heldout] [--repeats N] [--json report.json]
 
 --heldout runs the held-out cases instead of the dev cases, from seed 4 unless SOL_HELDOUT_SEED gives another.
---repeats times each case and its reference N times, alternating (default 5): "of ref" is the
-median of the N ratios, and its range their lowest and highest.
+--repeats N (default 1) times each case and its reference N times, alternating: "of ref" is
+then the median of the N ratios, shown with their lowest and highest. For a one-off check of a
+score near 1.00; the default times once, as before.
 Exits with status 1 if any case fails.
 """
 
@@ -47,8 +48,8 @@ def run_performance(op, build, case, published_gbps, reference, repeats=1) -> di
     """Time one case. SoL is the bandwidth over the card's published bandwidth; `reference`
     gives the measured GB/s of a stream with the op's bytes read and written. The op and the
     reference are timed `repeats` times, alternating: us and reference_gbps are the medians,
-    of_reference the median of the per-round ratios, and of_reference_low and _high the lowest
-    and highest of them. An op with a FLOP count also gets compute SoL: its FLOP/s over SMs ×
+    of_reference the median of the per-round ratios, and with more than one, of_reference_low
+    and _high the lowest and highest of them. An op with a FLOP count also gets compute SoL: its FLOP/s over SMs ×
     the card's FLOPs per SM per clock × the SM clock sampled while it was timed."""
     inputs, options = make_inputs(op, case), op.options(case)
     fn = build(*inputs, **options)
@@ -79,8 +80,9 @@ def run_performance(op, build, case, published_gbps, reference, repeats=1) -> di
     gbps = nbytes / us / 1e3
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": median(references), "of_reference": median(ratios),
-              "of_reference_low": min(ratios), "of_reference_high": max(ratios), "repeats": repeats,
               "torch_us": torch_us, "speedup": torch_us / us}
+    if repeats > 1:
+        result.update(of_reference_low=min(ratios), of_reference_high=max(ratios), repeats=repeats)
     if op.flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
@@ -121,13 +123,16 @@ def print_op(report):
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
     compute = any("compute_sol" in r for r in report["performance"])
-    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8} {'range':>11} {'torch us':>9} {'speedup':>8}"
+    repeated = any(r.get("repeats", 1) > 1 for r in report["performance"])
+    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8}" + (f" {'range':>11}" if repeated else "")
+          + f" {'torch us':>9} {'speedup':>8}"
           + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8}" if compute else ""))
     for r in report["performance"]:
         if r["passed"]:
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
-                  f"{r['of_reference']:>8.3f} {r['of_reference_low']:>5.3f}-{r['of_reference_high']:<5.3f} "
-                  f"{r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
+                  + (f"{r['of_reference']:>8.3f} {r['of_reference_low']:>5.3f}-{r['of_reference_high']:<5.3f} " if repeated
+                     else f"{r['of_reference']:>8.2f} ")
+                  + f"{r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
                   + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
@@ -158,7 +163,7 @@ def main() -> int:
     parser.add_argument("op", choices=OPS, nargs="?")
     parser.add_argument("--all", action="store_true", help="every op, with one summary line each")
     parser.add_argument("--heldout", action="store_true")
-    parser.add_argument("--repeats", type=int, default=5, help="timings of each case and its reference")
+    parser.add_argument("--repeats", type=int, default=1, help="timings of each case and its reference")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     if args.all == (args.op is not None):
