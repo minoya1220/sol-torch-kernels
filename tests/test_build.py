@@ -37,6 +37,14 @@ def test_add_builds_for_other_dtypes(dtype):
     assert callable(op.build(*inputs))
 
 
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64, torch.int32])
+def test_nan_to_num_builds(dtype):
+    # f takes the output dtype as a keyword, for the dtype's largest value
+    op = OPS["nan_to_num"]
+    inputs = op.make_inputs(Case(63, 1021, dtype), torch.Generator().manual_seed(0))
+    assert callable(op.build(*inputs))
+
 def test_kernel_accepts_any_stride_on_size_1_dims():
     # torch gives a size-1 dim any stride (a slice, a .t() of a row); the kernel never reads it
     from sol_kernels.elementwise import live_strides

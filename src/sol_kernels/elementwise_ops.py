@@ -112,6 +112,17 @@ def nan_to_num_finite(a):
     return select(a != a, t(0.0), select(isinf(a), select(a > 0.0, t(1.0), t(-1.0)), a))
 
 
+def nan_to_num(a, *, out_dtype):
+    """torch.nan_to_num's defaults: NaN to 0 and +-inf to the output dtype's largest and
+    smallest values. Those values are exact in the compute type, so the output stores them as
+    they are."""
+    t = type(a)
+    if not t.is_float:
+        return a
+    big = torch.finfo(out_dtype).max
+    return select(a != a, t(0.0), select(isinf(a), select(a > 0.0, t(big), t(-big)), a))
+
+
 def hypot(a, b):
     # sqrt(x * x + y * y) with the sum and the larger square rounded once (an fma) is within
     # 0.93 ulp of the exact result. big * sqrt(1 + (small / big)^2) was within 1.9, at the edge
@@ -277,8 +288,7 @@ ELEMENTWISE_OPS = [
     ElementwiseOp("isnan", 1, lambda a: a != a, copy_out(torch.isnan), exact=True),
     ElementwiseOp("isinf", 1, isinf, copy_out(torch.isinf), exact=True),
     ElementwiseOp("isfinite", 1, isfinite, copy_out(torch.isfinite), exact=True),
-    # nan_to_num's default replaces inf with the largest value of the output dtype, which f
-    # does not know when it computes a 16-bit output in float32; finite values stand in
+    ElementwiseOp("nan_to_num", 1, nan_to_num, torch.nan_to_num, exact=True),
     ElementwiseOp("nan_to_num_finite", 1, nan_to_num_finite,
                   partial(torch.nan_to_num, nan=0.0, posinf=1.0, neginf=-1.0), exact=True),
     ElementwiseOp("where", 3, lambda c, a, b: select(c != 0, a, b), torch.where, bool_inputs=(0,), exact=True),

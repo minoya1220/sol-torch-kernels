@@ -6,7 +6,8 @@ common dtype itself, except that bfloat16 and float16 compute in float32 (torch'
 opmath_type). So f takes one value per input in the compute type: Float32 for the 16- and
 32-bit floats, Float64, an integer type, or Boolean. Every conversion follows torch's
 static_cast (see cast). A 0-dim tensor is a scalar operand and broadcasts like any other
-input.
+input. An f with a keyword parameter out_dtype is also given the output's torch dtype, for an
+op whose result depends on it, like nan_to_num's default of the dtype's largest value.
 
 Layout. The inputs are broadcast to the output shape, and neighbouring dims that every
 tensor walks as one are merged, so a contiguous 4x3x8 tensor is one run of 96. The kernel
@@ -23,6 +24,7 @@ inside the same kernel. An input with stride 0 along the row (a broadcast or a s
 loaded once per window; one with any other stride is loaded element by element.
 """
 
+import inspect
 from collections.abc import Callable
 from functools import lru_cache
 from math import prod
@@ -115,6 +117,8 @@ def compile_kernel(f: Callable, dtypes: tuple, common_dtype: torch.dtype, row_st
     common, compute = value_type(common_dtype), compute_type(common_dtype)
     out_value = value_type(dtypes[-1])
     n_in = len(dtypes) - 1
+    # the output dtype is part of the variant, so passing it to f compiles nothing more
+    out_kw = {"out_dtype": dtypes[-1]} if "out_dtype" in inspect.signature(f).parameters else {}
 
     def load(x, k):  # a stored element of input k, in the compute type
         # an element read through a pointer argument has lost its signedness: uint8 reads as int8
@@ -158,7 +162,7 @@ def compile_kernel(f: Callable, dtypes: tuple, common_dtype: torch.dtype, row_st
                         cute.autovec_copy(cute.make_tensor(src, layout), r)
                     rIn.append(r)
                 for i in cutlass.range_constexpr(vec):
-                    rOut[i] = store(f(*[load(r[i], k) for k, r in enumerate(rIn)]))
+                    rOut[i] = store(f(*[load(r[i], k) for k, r in enumerate(rIn)], **out_kw))
                 dst = (starts[-1] + pos).align(vec * out_size)
                 cute.autovec_copy(rOut, cute.make_tensor(dst, cute.make_layout(vec)))
             else:
@@ -169,7 +173,7 @@ def compile_kernel(f: Callable, dtypes: tuple, common_dtype: torch.dtype, row_st
                             g = cute.make_tensor(starts[k] + (pos + i) * steps[k], cute.make_layout(1))
                             xs.append(load(g[0], k))
                         out = cute.make_tensor(starts[-1] + (pos + i), cute.make_layout(1))
-                        out[0] = store(f(*xs))
+                        out[0] = store(f(*xs, **out_kw))
 
     @cute.jit
     def launcher(pIn: tuple, pOut: cute.Pointer, row_len: Int32, windows: Int32, n_threads: Int32,
