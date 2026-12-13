@@ -10,9 +10,12 @@ Each variant is checked with the harness's own rule on 64 rows of the same width
 works in float64 and needs several GiB at full size), and against torch on the full input by
 the largest difference; then all are timed interleaved over 5 rounds against torch on
 2**27 elements, as in softmax_wide.py.
-Run from the repo root: python experiments/softmax_split.py"""
+With an op name (softmax_bwd), the same for that op: its output is compared with the one-block
+kernel's rather than with torch.softmax.
+Run from the repo root: python experiments/softmax_split.py [op]"""
 
 import statistics
+import sys
 
 import torch
 
@@ -23,18 +26,19 @@ from sol_eval.measure import measure
 from sol_eval.ops import OPS
 from sol_eval.stream import stream_bandwidth
 
-op = OPS["softmax_fwd"]
+op = OPS[sys.argv[1] if len(sys.argv) > 1 else "softmax_fwd"]
 ROUNDS = 5
-CLUSTERS = {16384: (1, 2), 32768: (1, 2, 4), 65536: (1, 2, 4), 131072: (1, 2, 4, 8)}
+CLUSTERS = {16384: (1, 2), 32768: (1, 2, 4), 65536: (1, 2, 4), 131072: (1, 2, 4, 8)} if op.name == "softmax_fwd" else \
+    {32768: (1, 2), 65536: (1, 2, 4), 131072: (1, 2, 4)}
 
-ref = stream_bandwidth(1, 1)
-print(f"{torch.cuda.get_device_name()}, 1:1 reference {ref:.1f} GB/s")
+ref = stream_bandwidth(1, 1) if op.name == "softmax_fwd" else stream_bandwidth(2, 1)
+print(f"{torch.cuda.get_device_name()}, {op.name}, reference {ref:.1f} GB/s")
 for cols, clusters in CLUSTERS.items():
     case = Case(2**27 // cols, cols, torch.bfloat16)
     inputs = op.make_inputs(case, torch.Generator("cuda").manual_seed(case.seed))
     small = Case(64, cols, torch.bfloat16)
     small_inputs = op.make_inputs(small, torch.Generator("cuda").manual_seed(small.seed))
-    expect = torch.softmax(inputs[0], -1)
+    expect = torch.softmax(inputs[0], -1) if op.name == "softmax_fwd" else None
     print(f"\n{2**27 // cols} x {cols}")
     fns = {}
     for k in clusters:
@@ -43,8 +47,10 @@ for cols, clusters in CLUSTERS.items():
         failure = check(op, op.build(*small_inputs), small_inputs, {})
         out = torch.empty_like(inputs[0])
         fns[f"cluster {k}"](*inputs, out=out)
+        if expect is None:
+            expect = out.clone()  # the one-block kernel's output, k = 1 coming first
         diff = (out.float() - expect.float()).abs().max().item()
-        print(f"{f'cluster {k}':>12}: harness check on 64 rows {failure or 'pass'}, max |out - torch| {diff:.3g}")
+        print(f"{f'cluster {k}':>12}: harness check on 64 rows {failure or 'pass'}, max |out - expected| {diff:.3g}")
         del out
     red.CLUSTER = 1
     del expect
@@ -52,8 +58,8 @@ for cols, clusters in CLUSTERS.items():
     for _ in range(ROUNDS):
         for name, fn in fns.items():
             times[name].append(measure(fn, inputs, torch.empty_like(inputs[0])))
-        times["torch"].append(measure(lambda x, *, out: torch.softmax(x, -1), inputs, torch.empty_like(inputs[0])))
-    nbytes = 2 * inputs[0].nbytes
+        times["torch"].append(measure(lambda *xs, out: op.torch_call(*xs), inputs, torch.empty_like(inputs[0])))
+    nbytes = op.nbytes(*inputs)
     t_torch = statistics.median(times["torch"])
     print(f"{'variant':>12} {'median us':>10} {'GB/s':>7} {'of ref':>7} {'vs torch':>9} {'extra MiB':>10}")
     for name, ts in times.items():
