@@ -7,16 +7,21 @@ bootstrap 95% interval of it, both medians in GB/s and the SM clock range.
 Kernels: the stream reference at read-only, 1:1 and 2:1 (each the best of its block lengths,
 as the harness takes it), and the builders' add, neg and sum in bf16 and float32 on 2**27
 elements. Each builder variant first passes the harness check on a small case.
-With "stream" after the rounds, only the stream, in four variants against the 16-byte stream as
-the harness runs it: 32 bytes as the compiler unrolls it (at 4 steps per block it unrolls the
+With "stream" after the rounds, only the 1:1 and 2:1 streams, three
+variants against the 16-byte stream as the harness runs it: 32 bytes as the compiler unrolls it (at 4 steps per block it unrolls the
 32-byte loop over steps 4 times and the 16-byte one not at all), 32 bytes with that loop not
-unrolled, and 16 bytes with it unrolled twice. Each row also says which block length was best.
-Run from the repo root: python experiments/wide_loads.py [rounds] [stream]"""
+unrolled, and 16 bytes with it unrolled twice. Each variant's block length is picked once, the
+fastest of BLOCK_STEPS, and then timed in pairs: one timing of the stream moves about 600 GiB
+(capture, warm-up and 5 replays of 100 calls), so taking the best of four block lengths in every
+round ran past 30 minutes. At 10 rounds that is about 150 timings, about 5 minutes on a 5060 Ti.
+Run from the repo root: python experiments/wide_loads.py [rounds] [stream], e.g. 10 stream"""
 
 import random
 import statistics
 import sys
 import threading
+import time
+from functools import partial
 
 import torch
 
@@ -27,6 +32,8 @@ from sol_eval.cases import Case, ReductionCase
 from sol_eval.check import check
 from sol_eval.measure import measure
 from sol_eval.ops import OPS
+
+print = partial(print, flush=True)  # progress shows in a piped log as it happens
 
 ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 BOOT = 2000
@@ -70,19 +77,25 @@ def set_width(nbytes):
     ew.VECTOR_BYTES = red.VECTOR_BYTES = nbytes
 
 
-BEST = {}
-
-
-def stream_timer(read, write, words, outer_unroll=-1):
-    """us of the stream at this ratio and width, the best of its block lengths (kept in BEST)."""
+def stream_timer(read, write, words, outer_unroll=-1, block_steps=None):
+    """us of the stream at this ratio and width: at block_steps steps per block, or the best of
+    BLOCK_STEPS on every call, as the harness takes it."""
     shape = st.stream_shape(read, write)
     moved = (shape[0] + shape[1]) * st.STEP_BYTES
+    lengths = st.BLOCK_STEPS if block_steps is None else (block_steps,)
     def timer():
-        gbps = {b: st._stream_gbps.__wrapped__(*shape, b, words, outer_unroll) for b in st.BLOCK_STEPS}
-        best = max(gbps, key=gbps.get)
-        BEST.setdefault((read, write, words, outer_unroll), []).append(best)
-        return moved / gbps[best] / 1e3
+        return moved / max(st._stream_gbps.__wrapped__(*shape, b, words, outer_unroll) for b in lengths) / 1e3
     return timer, moved
+
+
+def best_block(read, write, words, outer_unroll):
+    """The fastest block length for this stream, one timing each."""
+    shape = st.stream_shape(read, write)
+    gbps = {b: st._stream_gbps.__wrapped__(*shape, b, words, outer_unroll) for b in st.BLOCK_STEPS}
+    best = max(gbps, key=gbps.get)
+    print(f"  {read}:{write} {4 * words} B, unroll {outer_unroll}: " + ", ".join(f"{b} steps {g:.1f}" for b, g in gbps.items())
+          + f" GB/s; using {best}")
+    return best
 
 
 def op_timer(name, case, small):
@@ -121,17 +134,20 @@ def report(label, timers, nbytes, base=16, other=32):
 
 
 if STREAM_ONLY:
+    t0 = time.time()
     print(f"{torch.cuda.get_device_name()}, {ROUNDS} rounds, ratio = 16-byte us / variant us")
+    variants = {"32 B, compiler's unroll": (8, -1), "32 B, steps not unrolled": (8, 1), "16 B, steps unrolled 2x": (4, 2)}
+    rows = []
+    for label, (r, w) in {"1:1": (1, 1), "2:1": (2, 1)}.items():
+        print(f"{label}: picking block lengths ({time.time() - t0:.0f} s)")
+        base, moved = stream_timer(r, w, 4, -1, best_block(r, w, 4, -1))
+        for name, (words, unroll) in variants.items():
+            variant, _ = stream_timer(r, w, words, unroll, best_block(r, w, words, unroll))
+            rows.append((f"{label} {name}", {16: base, 32: variant}, moved))
     print(f"\n{'stream, variant':>26} {'GB/s 16':>8} {'GB/s var':>8} {'median ratio':>13} {'95% interval':>18} {'min':>6} {'max':>6} {'SM MHz':>12}")
-    for label, (r, w) in {"read-only": (1, 0), "1:1": (1, 1), "2:1": (2, 1)}.items():
-        base, moved = stream_timer(r, w, 4)
-        for name, (words, unroll) in {"32 B, compiler's unroll": (8, -1), "32 B, steps not unrolled": (8, 1),
-                                      "16 B, steps unrolled 2x": (4, 2)}.items():
-            variant, _ = stream_timer(r, w, words, unroll)
-            report(f"{label} {name}", {16: base, 32: variant}, moved)
-    print("\nbest block length (steps per block) per variant, over all its timings:")
-    for (r, w, words, unroll), best in BEST.items():
-        print(f"  {r}:{w} {4 * words} B unroll {unroll}: " + ", ".join(f"{b} x{best.count(b)}" for b in sorted(set(best))))
+    for label, timers, moved in rows:
+        report(label, timers, moved)
+    print(f"done in {time.time() - t0:.0f} s")
     sys.exit(0)
 
 print(f"{torch.cuda.get_device_name()}, {ROUNDS} rounds, ratio = 16-byte us / 32-byte us")
