@@ -42,6 +42,8 @@ class ReductionOp:
     window: Callable | None = None  # (state, xs, i) -> the state with a whole window folded in, in
                                     # the inner mode: xs[k] holds the window's elements of reduction
                                     # input k, the first at index i and the rest at i + 1, i + 2, ...
+    max_cluster: int = 1  # a fused op's long rows may be split across up to this many blocks;
+                          # 1 for an op where the split has not been measured to help
 
 
 def select(cond, a, b):
@@ -232,7 +234,8 @@ def layer_norm_finish(s, n, params):  # the mean from the plain sum, as in var_m
 # The fused ops. Each one's torch call is in sol_eval.ops, since its inputs and options differ.
 SOFTMAX_FWD = ReductionOp("softmax_fwd", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update,
                           lse_combine, softmax_finish, None,
-                          epilogue=lambda xs, v, p: cute.math.exp(xs[0] - v[0]) * v[1], window=lse_window)
+                          epilogue=lambda xs, v, p: cute.math.exp(xs[0] - v[0]) * v[1], window=lse_window,
+                          max_cluster=4)
 SOFTMAX_BWD = ReductionOp("softmax_bwd", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0] * xs[1],),
                           lambda a, b: (a[0] + b[0],), first, None, reduce_inputs=2,
                           epilogue=lambda xs, v, p: xs[0] * (xs[1] - v[0]))

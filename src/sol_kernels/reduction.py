@@ -41,11 +41,14 @@ After the team has merged its state, every thread of the team finishes it and wr
 full-size output over the row. The first `cache` windows of each thread stay in registers
 from the first pass; the rest are read again. Only the inputs the reduction reads are cached;
 the epilogue's others are read in the second pass. A row longer than twice what one block
-caches is split across a cluster of up to MAX_CLUSTER blocks along grid y, each taking a share
+caches is split across a cluster of up to op.max_cluster blocks along grid y, each taking a share
 of the windows in turn as the split does. The blocks merge their states through distributed
 shared memory, every block combining all of them in rank order, and each writes its share of
 the output. Otherwise a long row's re-read misses L2 (softmax forward at 1024 x 131072 bf16
-ran at 0.78 of the 1:1 reference with one block per row, 1.01 with four).
+ran at 0.78 of the 1:1 reference with one block per row, 1.01 with four). Only softmax forward
+takes the split: softmax backward, which caches two inputs, was slower split at every width
+from 32768 to 131072 columns (0.943 of its reference with one block at 131072, 0.890 with
+four), and the norms have not been measured.
 
 In the inner mode a window that lies wholly inside the row is folded without a test per
 element. An op may also give `window`, which folds such a window into one state in one call
@@ -93,11 +96,6 @@ def dim_size(shape) -> Int32:
     for s in shape:
         n = n * s
     return n
-
-
-# A fused op's row longer than 2 * MAX_CACHE windows per thread of one block is split across a
-# cluster of up to this many blocks (see the module doc).
-MAX_CLUSTER = 4
 
 
 @lru_cache(maxsize=None)
@@ -528,7 +526,7 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     # windows per thread, so that it re-reads at most half its share (card run of 38eadda)
     cluster = 1
     if fused and mode == "inner" and tx == BLOCK:
-        cluster = max(1, min(MAX_CLUSTER, -(-windows // (2 * tx * MAX_CACHE))))
+        cluster = max(1, min(op.max_cluster, -(-windows // (2 * tx * MAX_CACHE))))
     cache = min(MAX_CACHE, -(-windows // (tx * cluster))) if fused else 0
     work = [torch.empty(max(splits * n_out, 1), dtype=STATE_DTYPES[t], device=x.device) for t in op.state]
     # the furthest element of every tensor is within 32-bit offsets: a full-size tensor spans
