@@ -428,6 +428,9 @@ ATTENTION_PERF_CASES = [AttentionCase(b, h, kv, s, s, d, dtype, causal, seed=1)
                                                       (4, 32, 8, 4096, 128, torch.bfloat16),
                                                       (4, 16, 16, 4096, 128, torch.float16))
                         for causal in (False, True)]
+# torch's (batch, seq, heads, head_dim) layout, transposed: strided loads and stores
+ATTENTION_PERF_CASES += [AttentionCase(4, 16, 16, 4096, 4096, 128, torch.bfloat16, causal, seed=1, layout="bshd")
+                         for causal in (False, True)]
 
 
 OPS = {
