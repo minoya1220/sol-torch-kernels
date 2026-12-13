@@ -42,6 +42,13 @@ full-size output over the row. The first `cache` windows of each thread stay in 
 from the first pass; the rest are read again, which for long rows mostly hits L2. Only the
 inputs the reduction reads are cached; the epilogue's others are read in the second pass.
 
+In the inner mode a window that lies wholly inside the row is folded without a test per
+element. An op may also give `window`, which folds such a window into one state in one call
+(cross-entropy takes the window's max first, so it rescales its sum once per window, not once
+per element); the windows at the row's ends still go element by element. An input with stride
+0 along the walked axis (cross-entropy's target, the same for every element of a row) is loaded
+once per window, not once per element.
+
 Shapes, strides, addresses and the op's scalar parameters are run-time arguments, so one compile
 serves every case with the same op, dtypes, mode, team shape, vector width, number of merged
 dims, split flag and cache size.
@@ -85,12 +92,15 @@ def dim_size(shape) -> Int32:
 
 @lru_cache(maxsize=None)
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
-                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int):
+                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int,
+                    window: bool = False):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's output; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
-    is static (0 or 1; None for any other stride). Returns the compiled main kernel and, for a
-    split, the compiled kernel that merges the splits."""
+    is static (0 or 1; None for any other stride). window: whether the inner mode folds a
+    window inside the row with op.window (only where the index steps by 1 along the row).
+    Returns the compiled main kernel and, for a split, the compiled kernel that merges the
+    splits."""
     full_types = [element_type(d) for d in full_dtypes]
     full_sizes = [torch.empty(0, dtype=d).element_size() for d in full_dtypes]
     row_types = [element_type(d) for d in row_dtypes]
@@ -144,7 +154,13 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         for k in cutlass.range_constexpr(lo, n):
             r = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
             src = starts[k] + pos * step[k]
-            if inside:
+            if cutlass.const_expr(steps[k] == 0):
+                # every element of the window is the one at the line's start: one load (steps
+                # holds 0 only where the axis is not empty)
+                v0 = cute.make_tensor(starts[k], cute.make_layout(1))[0]
+                for i in cutlass.range_constexpr(vec):
+                    r[i] = v0
+            elif inside:
                 aligned = vec * full_sizes[k]
                 if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
                     cute.autovec_copy(cute.make_tensor(src.align(aligned), cute.make_layout(vec)), r)
@@ -160,11 +176,21 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
     @cute.jit
     def fold_window(states, at, pos, row_len, step, index, n: cutlass.Constexpr):
         """Load the window at pos of the first n full-size tensors and fold element i of it, if
-        inside the row, into state i. Returns the window's registers."""
+        inside the row, into state i. With op.window, everything goes into state 0, a window
+        inside the row in one call. Returns the window's registers."""
         regs, inside = load_window(at, pos, row_len, step, 0, n)
-        for i in cutlass.range_constexpr(vec):
-            if inside | in_line(pos + i, row_len):
-                fold(states, i, regs, i, index + (pos + i) * step[n_full])
+        if inside:
+            if cutlass.const_expr(window):
+                xs = [[load(regs[k][i], k) for i in range(vec)] for k in range(op.reduce_inputs)]
+                put(states, 0, op.window(get(states, 0), xs, index + pos * step[n_full]))
+            else:
+                for i in cutlass.range_constexpr(vec):
+                    fold(states, i, regs, i, index + (pos + i) * step[n_full])
+        else:
+            # with op.window every window goes into state 0, so the other states stay unused
+            for i in cutlass.range_constexpr(vec):
+                if in_line(pos + i, row_len):
+                    fold(states, 0 if window else i, regs, i, index + (pos + i) * step[n_full])
         return regs
 
     @cute.jit
@@ -439,7 +465,9 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
         axis_len = kept_n[0]
     sizes = [t.element_size() for t in full_like]
     vec = VECTOR_BYTES // max(size for size, s in zip(sizes, axis) if s == 1) if axis[0] == 1 and axis_len > 1 else 1
-    steps = tuple(s if s in (0, 1) else None for s in axis)
+    # a stride of 0 is static only along a non-empty axis: the kernels then load the line's first
+    # element once per window, which an empty row does not have
+    steps = tuple(s if s == 1 or (s == 0 and axis_len > 0) else None for s in axis)
 
     # the team shape, and whether to split the reduced elements across blocks
     sms = torch.cuda.get_device_properties(x.device).multi_processor_count if x.is_cuda else CPU_SMS
@@ -468,7 +496,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     assert span(red_n, red_st[-1]) < 2**31
 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
-                               tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params))
+                               tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params),
+                               mode == "inner" and op.window is not None and red_st[-1][0] == 1)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
 

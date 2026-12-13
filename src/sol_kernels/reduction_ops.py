@@ -39,6 +39,9 @@ class ReductionOp:
     reduce_inputs: int = 1  # how many of the inputs the reduction reads
     epilogue: Callable | None = None  # (xs, values, params) -> one element of the full-size output
     bool_input: bool = False  # also checked on bool inputs
+    window: Callable | None = None  # (state, xs, i) -> the state with a whole window folded in, in
+                                    # the inner mode: xs[k] holds the window's elements of reduction
+                                    # input k, the first at index i and the rest at i + 1, i + 2, ...
 
 
 def select(cond, a, b):
@@ -132,6 +135,20 @@ def lse_update(s, xs, i):
     return m, select(x > s[0], s[1] * e + 1.0, s[1] + e)
 
 
+def lse_window(s, xs, i):
+    """A whole window folded in at once: the window's max first, so the running sum is rescaled
+    once per window and each element costs one exp (lse_update rescales per element)."""
+    x = xs[0]
+    wm = x[0]
+    for v in x[1:]:
+        wm = fmax(wm, v)
+    m = fmax(s[0], wm)
+    e = select(s[0] == m, s[1], s[1] * cute.math.exp(s[0] - m))  # also when both are -inf or inf
+    for v in x:
+        e = e + select(v == m, 1.0, cute.math.exp(v - m))
+    return m, e
+
+
 def lse_combine(a, b):
     m = fmax(a[0], b[0])
     sa = select(a[0] == m, a[1], a[1] * cute.math.exp(a[0] - m))
@@ -193,7 +210,7 @@ REDUCTION_OPS = [
                 lambda x, dim, keepdim: torch.linalg.vector_norm(x, INF, dim, keepdim)),
     ReductionOp("logsumexp", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update, lse_combine,
                 lambda s, n, p: (s[0] + cute.math.log(s[1]),),
-                lambda x, dim, keepdim: torch.logsumexp(x, dims_or_all(dim), keepdim=keepdim)),
+                lambda x, dim, keepdim: torch.logsumexp(x, dims_or_all(dim), keepdim=keepdim), window=lse_window),
     # all and any keep 1.0 for true and 0.0 for false, which the bool output stores as 1 and 0
     ReductionOp("all", (Float32,), lambda: (Float32(1.0),), lambda s, xs, i: (select(xs[0] != 0.0, s[0], 0.0),),
                 lambda a, b: (cute.math.min(a[0], b[0]),), first,
@@ -215,7 +232,7 @@ def layer_norm_finish(s, n, params):  # the mean from the plain sum, as in var_m
 # The fused ops. Each one's torch call is in sol_eval.ops, since its inputs and options differ.
 SOFTMAX_FWD = ReductionOp("softmax_fwd", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update,
                           lse_combine, softmax_finish, None,
-                          epilogue=lambda xs, v, p: cute.math.exp(xs[0] - v[0]) * v[1])
+                          epilogue=lambda xs, v, p: cute.math.exp(xs[0] - v[0]) * v[1], window=lse_window)
 SOFTMAX_BWD = ReductionOp("softmax_bwd", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0] * xs[1],),
                           lambda a, b: (a[0] + b[0],), first, None, reduce_inputs=2,
                           epilogue=lambda xs, v, p: xs[0] * (xs[1] - v[0]))
