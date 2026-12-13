@@ -10,8 +10,11 @@ import torch
 from sol_eval import kda
 from sol_kernels.kda_fwd import kda_fwd_builder
 
+# (batch, heads, T, d): 4 to 128 (batch, head) pairs at d = 128, 8 to 64 at d = 64, to set
+# the number of pairs below which kda_fwd takes the split path
 SHAPES = [(1, 4, 8192, 128), (1, 8, 8192, 128), (1, 16, 8192, 128), (2, 16, 4096, 128),
-          (4, 16, 4096, 128), (1, 8, 8192, 64), (4, 16, 4096, 64)]
+          (4, 16, 4096, 128), (2, 32, 8192, 128), (8, 16, 4096, 128),
+          (1, 8, 8192, 64), (1, 16, 8192, 64), (2, 16, 4096, 64), (4, 16, 4096, 64), (8, 16, 4096, 64)]
 
 
 def median_us(fn, runs=20):
