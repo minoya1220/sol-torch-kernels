@@ -34,13 +34,14 @@ SINK = 0x5EED  # the xor of every word read is stored only if it equals this, wh
 
 
 @lru_cache(maxsize=None)
-def compile_stream(block_steps: int, words: int = WORDS):
+def compile_stream(block_steps: int, words: int = WORDS, outer_unroll: int = -1):
     """One kernel for every ratio. The stream is `steps` steps long; `reads` of them read a
     block's STEP_BYTES and `writes` of them write it, spread evenly over the steps (one
     Bresenham counter each). Block b runs steps b * block_steps onward, and the n-th read of
     the whole stream reads the n-th STEP_BYTES of src, so every access is coalesced and each
     block's reads and writes are contiguous. Experiment: words is the Int32 words per load and
-    store (4: 16 bytes, 8: 32 bytes); the unroll shrinks to keep STEP_BYTES."""
+    store (4: 16 bytes, 8: 32 bytes); the unroll shrinks to keep STEP_BYTES. outer_unroll: how
+    far the loop over a block's steps is unrolled (-1: as the compiler chooses)."""
     unroll = UNROLL * WORDS // words
 
     @cute.kernel
@@ -54,7 +55,7 @@ def compile_stream(block_steps: int, words: int = WORDS):
         acc = cute.make_rmem_tensor(cute.make_layout(words), Int32)
         for k in cutlass.range_constexpr(words):
             acc[k] = Int32(0)
-        for j in range(block_steps):
+        for j in cutlass.range(block_steps, unroll=outer_unroll):
             if first + j < steps:
                 due_r += reads
                 if due_r >= steps:
@@ -103,11 +104,11 @@ def stream_shape(read_bytes: int, write_bytes: int) -> tuple[int, int, int]:
 
 
 @lru_cache(maxsize=None)
-def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int, words: int = WORDS) -> float:
+def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int, words: int = WORDS, outer_unroll: int = -1) -> float:
     # a read-only stream still needs a dst for its sink, and a write-only one a src
     src = torch.empty(max(reads, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
     dst = torch.empty(max(writes, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
-    compiled = compile_stream(block_steps, words)
+    compiled = compile_stream(block_steps, words, outer_unroll)
 
     def launch(s, *, out):
         compiled(make_ptr(Int32, s.data_ptr(), cute.AddressSpace.gmem, assumed_align=4 * words),

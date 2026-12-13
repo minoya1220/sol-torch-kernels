@@ -7,7 +7,11 @@ bootstrap 95% interval of it, both medians in GB/s and the SM clock range.
 Kernels: the stream reference at read-only, 1:1 and 2:1 (each the best of its block lengths,
 as the harness takes it), and the builders' add, neg and sum in bf16 and float32 on 2**27
 elements. Each builder variant first passes the harness check on a small case.
-Run from the repo root: python experiments/wide_loads.py [rounds]"""
+With "stream" after the rounds, only the stream, in four variants against the 16-byte stream as
+the harness runs it: 32 bytes as the compiler unrolls it (at 4 steps per block it unrolls the
+32-byte loop over steps 4 times and the 16-byte one not at all), 32 bytes with that loop not
+unrolled, and 16 bytes with it unrolled twice. Each row also says which block length was best.
+Run from the repo root: python experiments/wide_loads.py [rounds] [stream]"""
 
 import random
 import statistics
@@ -66,13 +70,18 @@ def set_width(nbytes):
     ew.VECTOR_BYTES = red.VECTOR_BYTES = nbytes
 
 
-def stream_timer(read, write, words):
-    """us of the stream at this ratio and width, the best of its block lengths."""
+BEST = {}
+
+
+def stream_timer(read, write, words, outer_unroll=-1):
+    """us of the stream at this ratio and width, the best of its block lengths (kept in BEST)."""
     shape = st.stream_shape(read, write)
     moved = (shape[0] + shape[1]) * st.STEP_BYTES
     def timer():
-        gbps = max(st._stream_gbps.__wrapped__(*shape, b, words) for b in st.BLOCK_STEPS)
-        return moved / gbps / 1e3
+        gbps = {b: st._stream_gbps.__wrapped__(*shape, b, words, outer_unroll) for b in st.BLOCK_STEPS}
+        best = max(gbps, key=gbps.get)
+        BEST.setdefault((read, write, words, outer_unroll), []).append(best)
+        return moved / gbps[best] / 1e3
     return timer, moved
 
 
@@ -95,6 +104,36 @@ def op_timer(name, case, small):
 
 
 rng = random.Random(4)
+STREAM_ONLY = len(sys.argv) > 2 and sys.argv[2] == "stream"
+
+
+def report(label, timers, nbytes, base=16, other=32):
+    ratios, ta, tb, clocks = [], [], [], []
+    for i in range(ROUNDS):
+        order = (base, other) if i % 2 == 0 else (other, base)
+        t = {w: with_clock(timers[w]) for w in order}
+        ta.append(t[base][0]), tb.append(t[other][0]), ratios.append(t[base][0] / t[other][0])
+        clocks += [t[base][1], t[other][1]]
+    lo, hi = median_interval(ratios, rng)
+    print(f"{label:>26} {nbytes / statistics.median(ta) / 1e3:>8.1f} {nbytes / statistics.median(tb) / 1e3:>8.1f} "
+          f"{statistics.median(ratios):>13.4f} {f'{lo:.4f} to {hi:.4f}':>18} {min(ratios):>6.3f} {max(ratios):>6.3f} "
+          f"{f'{min(clocks):.0f}-{max(clocks):.0f}':>12}")
+
+
+if STREAM_ONLY:
+    print(f"{torch.cuda.get_device_name()}, {ROUNDS} rounds, ratio = 16-byte us / variant us")
+    print(f"\n{'stream, variant':>26} {'GB/s 16':>8} {'GB/s var':>8} {'median ratio':>13} {'95% interval':>18} {'min':>6} {'max':>6} {'SM MHz':>12}")
+    for label, (r, w) in {"read-only": (1, 0), "1:1": (1, 1), "2:1": (2, 1)}.items():
+        base, moved = stream_timer(r, w, 4)
+        for name, (words, unroll) in {"32 B, compiler's unroll": (8, -1), "32 B, steps not unrolled": (8, 1),
+                                      "16 B, steps unrolled 2x": (4, 2)}.items():
+            variant, _ = stream_timer(r, w, words, unroll)
+            report(f"{label} {name}", {16: base, 32: variant}, moved)
+    print("\nbest block length (steps per block) per variant, over all its timings:")
+    for (r, w, words, unroll), best in BEST.items():
+        print(f"  {r}:{w} {4 * words} B unroll {unroll}: " + ", ".join(f"{b} x{best.count(b)}" for b in sorted(set(best))))
+    sys.exit(0)
+
 print(f"{torch.cuda.get_device_name()}, {ROUNDS} rounds, ratio = 16-byte us / 32-byte us")
 kernels = {}
 for label, (r, w) in {"stream read-only": (1, 0), "stream 1:1": (1, 1), "stream 2:1": (2, 1)}.items():
