@@ -44,7 +44,7 @@ LOG2_E = math.log2(math.e)
 
 @lru_cache(maxsize=None)
 def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool, m_block: int | None = None,
-                   threads: int = THREADS):
+                   threads: int = THREADS, exp: bool = True):
     """The kernel for one dtype, head dim and causal flag. Shapes and the scale are passed at
     run time."""
     elem = CUTE_DTYPES[dtype]
@@ -97,11 +97,13 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool, m_block: int
             # A row that has seen no key yet keeps max -inf; shift it by 0, so that exp2 of its
             # masked scores is 0 rather than NaN.
             shift = 0.0 if row_max == -Float32.inf else row_max * s.scale_log2
-            p = cute.math.exp2(row * s.scale_log2 - shift, fastmath=True)
+            p = cute.math.exp2(row * s.scale_log2 - shift, fastmath=True) if cutlass.const_expr(exp) \
+                else row * s.scale_log2 - shift  # experiment: the softmax without its exp
             row_sum = p.reduce(cute.ReductionOp.ADD, Float32.zero, 0)
             if cutlass.const_expr(not is_first):
                 # 0 while the row had seen no key: its old max is -inf
-                correction = cute.math.exp2(s.row_max[r] * s.scale_log2 - shift, fastmath=True)
+                correction = cute.math.exp2(s.row_max[r] * s.scale_log2 - shift, fastmath=True) \
+                    if cutlass.const_expr(exp) else s.row_max[r] * s.scale_log2 - shift
                 row_sum = row_sum + s.row_sum[r] * correction
                 acc_O_mn[r, None] = acc_O_mn[r, None].load() * correction
             s.row_max[r] = row_max
