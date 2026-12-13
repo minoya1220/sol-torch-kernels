@@ -28,3 +28,6 @@ def test_reductions_build():
     for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
+    # a row long enough to split across a cluster of blocks
+    op = OPS["softmax_fwd"]
+    assert callable(op.build(*op.make_inputs(Case(3, 131072 + 5, torch.bfloat16), torch.Generator().manual_seed(0))))

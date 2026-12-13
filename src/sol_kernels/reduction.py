@@ -39,8 +39,16 @@ writes its team's state to a workspace, and a second kernel merges the splits an
 A fused op (one with an `epilogue`) runs in the inner mode with one line per row and no split.
 After the team has merged its state, every thread of the team finishes it and writes the
 full-size output over the row. The first `cache` windows of each thread stay in registers
-from the first pass; the rest are read again, which for long rows mostly hits L2. Only the
-inputs the reduction reads are cached; the epilogue's others are read in the second pass.
+from the first pass; the rest are read again. Only the inputs the reduction reads are cached;
+the epilogue's others are read in the second pass. A row longer than twice what one block
+caches is split across a cluster of up to op.max_cluster blocks along grid y, each taking a share
+of the windows in turn as the split does. The blocks merge their states through distributed
+shared memory, every block combining all of them in rank order, and each writes its share of
+the output. Otherwise a long row's re-read misses L2 (softmax forward at 1024 x 131072 bf16
+ran at 0.78 of the 1:1 reference with one block per row, 1.01 with four). Only softmax forward
+takes the split: softmax backward, which caches two inputs, was slower split at every width
+from 32768 to 131072 columns (0.943 of its reference with one block at 131072, 0.890 with
+four), and the norms have not been measured.
 
 In the inner mode a window that lies wholly inside the row is folded without a test per
 element. An op may also give `window`, which folds such a window into one state in one call
@@ -93,12 +101,13 @@ def dim_size(shape) -> Int32:
 @lru_cache(maxsize=None)
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
                     steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int,
-                    window: bool = False):
+                    window: bool = False, cluster: int = 1):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's output; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
     is static (0 or 1; None for any other stride). window: whether the inner mode folds a
     window inside the row with op.window (only where the index steps by 1 along the row).
+    cluster: the blocks of a fused op's cluster that share each row (1: one block per row).
     Returns the compiled main kernel and, for a split, the compiled kernel that merges the
     splits."""
     full_types = [element_type(d) for d in full_dtypes]
@@ -198,6 +207,13 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         xs = tuple(load(regs[k][i], k) for k in range(op.reduce_inputs))
         put(states, j, op.update(get(states, j), xs, index))
 
+    def load_peer(t, rank, dtype):
+        """Element 0 of shared tensor t in the cluster's block `rank` (ld.shared::cluster)."""
+        addr = Int32(cute.arch.map_dsmem_ptr(t.iterator, rank).toint())
+        suffix = "f32" if dtype is Float32 else "s32"
+        return cute.arch.inline_ptx(f"ld.shared::cluster.{suffix} {{$w0}}, [{{$r0}}];", write_only_types=[dtype],
+                                    read_only_args=[addr])
+
     @cute.jit
     def merge_vec(states):
         """Merge the vec states into state 0, in a tree."""
@@ -265,6 +281,23 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
             for k in cutlass.range_constexpr(n_parts):
                 states[k][0] = buffers[k][(tidx // tx) * warps + tidx % warps]
             merge_lanes(states, warps)
+            if cutlass.const_expr(cluster > 1):
+                # the cluster's blocks share one row: each block's state goes to its shared
+                # memory, and every block combines all of them in rank order, so all get the same
+                shared = [smem.allocate_tensor(t, cute.make_layout(1), byte_alignment=16) for t in op.state]
+                if tidx == 0:
+                    for k in cutlass.range_constexpr(n_parts):
+                        shared[k][0] = states[k][0]
+                cute.arch.cluster_arrive()
+                cute.arch.cluster_wait()
+                merged = None
+                for r in cutlass.range_constexpr(cluster):
+                    peer = tuple(load_peer(shared[k], r, op.state[k]) for k in range(n_parts))
+                    merged = peer if r == 0 else op.combine(merged, peer)
+                put(states, 0, merged)
+                # no block may leave, freeing its shared memory, while another still reads it
+                cute.arch.cluster_arrive()
+                cute.arch.cluster_wait()
 
         if c < n_out:
             if cutlass.const_expr(split):
@@ -392,7 +425,11 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         n_out = dim_size(kept_shape)
         if cutlass.const_expr(mode == "inner"):
             blocks = (n_out + BLOCK // tx - 1) // (BLOCK // tx)
-            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream)
+            if cutlass.const_expr(cluster > 1):
+                inner_kernel(*args).launch(grid=(blocks, cluster, 1), block=(BLOCK, 1, 1), cluster=(1, cluster, 1),
+                                           stream=stream)
+            else:
+                inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream)
         else:
             n_win = (kept_shape[0] + vec - 1) // vec + (1 if vec > 1 else 0)
             blocks = (dim_size(kept_shape[1:]) * n_win + tx - 1) // tx
@@ -485,7 +522,12 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
         blocks = -(-(n_out // max(axis_len, 1) * n_win) // tx)
         splits = min(-(-target // max(blocks, 1)), n_red // (4 * ty))
     splits = 1 if fused else max(1, min(splits, MAX_SPLITS))
-    cache = min(MAX_CACHE, -(-windows // tx)) if fused else 0
+    # a long row of a fused op: each of `cluster` blocks takes a share of at most 2 * MAX_CACHE
+    # windows per thread, so that it re-reads at most half its share (card run of 38eadda)
+    cluster = 1
+    if fused and mode == "inner" and tx == BLOCK:
+        cluster = max(1, min(op.max_cluster, -(-windows // (2 * tx * MAX_CACHE))))
+    cache = min(MAX_CACHE, -(-windows // (tx * cluster))) if fused else 0
     work = [torch.empty(max(splits * n_out, 1), dtype=STATE_DTYPES[t], device=x.device) for t in op.state]
     # the furthest element of every tensor is within 32-bit offsets: a full-size tensor spans
     # the kept and the reduced dims, a row output the kept ones, and the index the reduced ones
@@ -497,7 +539,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
                                tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params),
-                               mode == "inner" and op.window is not None and red_st[-1][0] == 1)
+                               mode == "inner" and op.window is not None and red_st[-1][0] == 1,
+                               cluster)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
 
