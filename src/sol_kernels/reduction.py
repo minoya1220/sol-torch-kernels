@@ -96,12 +96,16 @@ def dim_size(shape) -> Int32:
 import os as _os
 SMEM_PAD = int(_os.environ.get("SOL_EXP_SMEM_PAD", "0"))
 MAX_CACHE = int(_os.environ.get("SOL_EXP_MAX_CACHE", str(MAX_CACHE)))
+# Experiment: a fused op's row split across a cluster of this many blocks (rows of one block's
+# width only), each block caching its share; the blocks merge their states through
+# distributed shared memory. 1: as the builder is.
+CLUSTER = int(_os.environ.get("SOL_EXP_CLUSTER", "1"))
 
 
 @lru_cache(maxsize=None)
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
                     steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int,
-                    window: bool = False, smem_pad: int = 0):
+                    window: bool = False, smem_pad: int = 0, cluster: int = 1):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's output; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
@@ -206,6 +210,13 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         xs = tuple(load(regs[k][i], k) for k in range(op.reduce_inputs))
         put(states, j, op.update(get(states, j), xs, index))
 
+    def load_peer(t, rank, dtype):
+        """Element 0 of shared tensor t in the cluster's block `rank` (ld.shared::cluster)."""
+        addr = Int32(cute.arch.map_dsmem_ptr(t.iterator, rank).toint())
+        suffix = "f32" if dtype is Float32 else "s32"
+        return cute.arch.inline_ptx(f"ld.shared::cluster.{suffix} {{$w0}}, [{{$r0}}];", write_only_types=[dtype],
+                                    read_only_args=[addr])
+
     @cute.jit
     def merge_vec(states):
         """Merge the vec states into state 0, in a tree."""
@@ -273,6 +284,23 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
             for k in cutlass.range_constexpr(n_parts):
                 states[k][0] = buffers[k][(tidx // tx) * warps + tidx % warps]
             merge_lanes(states, warps)
+            if cutlass.const_expr(cluster > 1):
+                # the cluster's blocks share one row: each block's state goes to its shared
+                # memory, and every block combines all of them in rank order, so all get the same
+                shared = [smem.allocate_tensor(t, cute.make_layout(1), byte_alignment=16) for t in op.state]
+                if tidx == 0:
+                    for k in cutlass.range_constexpr(n_parts):
+                        shared[k][0] = states[k][0]
+                cute.arch.cluster_arrive()
+                cute.arch.cluster_wait()
+                merged = None
+                for r in cutlass.range_constexpr(cluster):
+                    peer = tuple(load_peer(shared[k], r, op.state[k]) for k in range(n_parts))
+                    merged = peer if r == 0 else op.combine(merged, peer)
+                put(states, 0, merged)
+                # no block may leave, freeing its shared memory, while another still reads it
+                cute.arch.cluster_arrive()
+                cute.arch.cluster_wait()
 
         if c < n_out:
             if cutlass.const_expr(split):
@@ -400,8 +428,12 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         n_out = dim_size(kept_shape)
         if cutlass.const_expr(mode == "inner"):
             blocks = (n_out + BLOCK // tx - 1) // (BLOCK // tx)
-            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream,
-                                       **({"smem": smem_pad} if smem_pad else {}))
+            if cutlass.const_expr(cluster > 1):
+                inner_kernel(*args).launch(grid=(blocks, cluster, 1), block=(BLOCK, 1, 1), cluster=(1, cluster, 1),
+                                           stream=stream)
+            else:
+                inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream,
+                                           **({"smem": smem_pad} if smem_pad else {}))
         else:
             n_win = (kept_shape[0] + vec - 1) // vec + (1 if vec > 1 else 0)
             blocks = (dim_size(kept_shape[1:]) * n_win + tx - 1) // tx
@@ -494,7 +526,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
         blocks = -(-(n_out // max(axis_len, 1) * n_win) // tx)
         splits = min(-(-target // max(blocks, 1)), n_red // (4 * ty))
     splits = 1 if fused else max(1, min(splits, MAX_SPLITS))
-    cache = min(MAX_CACHE, -(-windows // tx)) if fused else 0
+    cluster = CLUSTER if fused and mode == "inner" and tx == BLOCK and CLUSTER > 1 else 1
+    cache = min(MAX_CACHE, -(-windows // (tx * cluster))) if fused else 0
     work = [torch.empty(max(splits * n_out, 1), dtype=STATE_DTYPES[t], device=x.device) for t in op.state]
     # the furthest element of every tensor is within 32-bit offsets: a full-size tensor spans
     # the kept and the reduced dims, a row output the kept ones, and the index the reduced ones
@@ -507,7 +540,7 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
                                tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params),
                                mode == "inner" and op.window is not None and red_st[-1][0] == 1,
-                               SMEM_PAD if mode == "inner" else 0)
+                               SMEM_PAD if mode == "inner" else 0, cluster)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
 
