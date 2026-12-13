@@ -22,9 +22,14 @@ from cutlass.cute.runtime import make_ptr
 from sol_eval.measure import L2_BUFFER_SIZE, measure
 
 THREADS = 256
-UNROLL = 8  # 16-byte vectors per thread per step, so that each thread has 8 loads in flight
-WORDS = 4  # Int32 words in one 16-byte vector
-STEP_BYTES = THREADS * UNROLL * WORDS * 4  # what one block moves in one step: 32 KiB
+# Loads and stores are 32 bytes wide: on sm_120, ld.global.v8.b32 is one LDG.E.ENL2.256. On the
+# 5060 Ti, at the same 32 KiB step, the 1:1 stream ran 1.1% faster with them than with 16-byte
+# ones and the 2:1 stream 0.85% faster, in paired rounds at a steady SM clock. Unrolling the
+# 16-byte stream's loop over steps twice gained nothing, so the gain is the width.
+UNROLL = 4  # 32-byte vectors per thread per step, so that each thread has 4 loads in flight
+WORDS = 8  # Int32 words in one 32-byte vector
+VECTOR_BYTES = WORDS * 4
+STEP_BYTES = THREADS * UNROLL * VECTOR_BYTES  # what one block moves in one step: 32 KiB
 # steps per block, each timed; the reference is the fastest. Long blocks give a 1:1 stream only
 # about 5 waves of blocks on a 36-SM card, so its last wave runs part empty: at 16 steps the
 # stream lost 1% to torch's copy and 0.6% to its add, while the read-only stream, at 9.5 waves,
@@ -61,7 +66,7 @@ def compile_stream(block_steps: int):
                     for u in cutlass.range_constexpr(UNROLL):
                         r = cute.make_rmem_tensor(cute.make_layout(WORDS), Int32)
                         p = src + ((done_r * UNROLL + u) * THREADS + tidx) * WORDS
-                        cute.autovec_copy(cute.make_tensor(p.align(16), cute.make_layout(WORDS)), r)
+                        cute.autovec_copy(cute.make_tensor(p.align(VECTOR_BYTES), cute.make_layout(WORDS)), r)
                         regs.append(r)
                     for u in cutlass.range_constexpr(UNROLL):
                         for k in cutlass.range_constexpr(WORDS):
@@ -72,9 +77,11 @@ def compile_stream(block_steps: int):
                     due_w -= steps
                     for u in cutlass.range_constexpr(UNROLL):
                         p = dst + ((done_w * UNROLL + u) * THREADS + tidx) * WORDS
-                        cute.autovec_copy(acc, cute.make_tensor(p.align(16), cute.make_layout(WORDS)))
+                        cute.autovec_copy(acc, cute.make_tensor(p.align(VECTOR_BYTES), cute.make_layout(WORDS)))
                     done_w += 1
-        x = acc[0] ^ acc[1] ^ acc[2] ^ acc[3]
+        x = acc[0]
+        for k in cutlass.range_constexpr(1, WORDS):
+            x = x ^ acc[k]
         if x == SINK:
             sink = cute.make_tensor(dst + tidx * WORDS, cute.make_layout(1))
             sink[0] = x
@@ -85,7 +92,7 @@ def compile_stream(block_steps: int):
         kernel(src, dst, reads, writes, steps).launch(
             grid=((steps + block_steps - 1) // block_steps, 1, 1), block=(THREADS, 1, 1), stream=stream)
 
-    p = make_ptr(Int32, 4096, cute.AddressSpace.gmem, assumed_align=16)
+    p = make_ptr(Int32, 4096, cute.AddressSpace.gmem, assumed_align=VECTOR_BYTES)
     one = Int32(1)
     return cute.compile(launcher, p, p, one, one, one, cuda.CUstream(0))
 
@@ -106,8 +113,8 @@ def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int) -> float
     compiled = compile_stream(block_steps)
 
     def launch(s, *, out):
-        compiled(make_ptr(Int32, s.data_ptr(), cute.AddressSpace.gmem, assumed_align=16),
-                 make_ptr(Int32, out.data_ptr(), cute.AddressSpace.gmem, assumed_align=16),
+        compiled(make_ptr(Int32, s.data_ptr(), cute.AddressSpace.gmem, assumed_align=VECTOR_BYTES),
+                 make_ptr(Int32, out.data_ptr(), cute.AddressSpace.gmem, assumed_align=VECTOR_BYTES),
                  reads, writes, steps, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
