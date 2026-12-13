@@ -84,9 +84,16 @@ def dim_size(shape) -> Int32:
     return n
 
 
+# Experiment (scratch branch only): windows each thread loads before it folds any, in the inner
+# mode's main loop. 1 is the builder as it is: one 16-byte load in flight per thread.
+UNROLL = 1
+# Experiment: the inner kernel's minimum blocks per SM, which caps its registers (0: no cap).
+MIN_BLOCKS = 0
+
+
 @lru_cache(maxsize=None)
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
-                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int):
+                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int, unroll: int = 1, min_blocks: int = 0):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's outputs; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
@@ -169,6 +176,13 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         return regs
 
     @cute.jit
+    def fold_loaded(states, regs, inside, pos, row_len, step, index):
+        """fold_window's second half, on a window already loaded."""
+        for i in cutlass.range_constexpr(vec):
+            if inside | in_line(pos + i, row_len):
+                fold(states, i, regs, i, index + (pos + i) * step[n_full])
+
+    @cute.jit
     def fold(states, j, regs, i, index):
         xs = tuple(load(regs[k][i], k) for k in range(op.reduce_inputs))
         put(states, j, op.update(get(states, j), xs, index))
@@ -222,8 +236,20 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                         for k in cutlass.range_constexpr(op.reduce_inputs):
                             for i in cutlass.range_constexpr(vec):
                                 cached[k][i, j] = regs_c[k][i]
-                for w in range(lane + cache * team, n_win, team):
-                    fold_window(states, at, w * vec - shift, row_len, step, index, op.reduce_inputs)
+                if cutlass.const_expr(unroll == 1):
+                    for w in range(lane + cache * team, n_win, team):
+                        fold_window(states, at, w * vec - shift, row_len, step, index, op.reduce_inputs)
+                else:
+                    # load `unroll` windows, then fold them in the same order as above. A window
+                    # past the row's end loads nothing (every element is out of the line).
+                    for w in range(lane + cache * team, n_win, team * unroll):
+                        loaded = []
+                        for u in cutlass.range_constexpr(unroll):
+                            pos = (w + u * team) * vec - shift
+                            regs, inside = load_window(at, pos, row_len, step, 0, op.reduce_inputs)
+                            loaded.append((regs, inside, pos))
+                        for u in cutlass.range_constexpr(unroll):
+                            fold_loaded(states, loaded[u][0], loaded[u][1], loaded[u][2], row_len, step, index)
 
         # merge the thread's states pairwise, then the team: across lanes in a warp, then across
         # the team's warps
@@ -377,7 +403,8 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         n_out = dim_size(kept_shape)
         if cutlass.const_expr(mode == "inner"):
             blocks = (n_out + BLOCK // tx - 1) // (BLOCK // tx)
-            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream)
+            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream, min_blocks_per_mp=min_blocks,
+                                               **({"preferred_smem_carveout": 0} if min_blocks > 1 else {}))
         else:
             n_win = (kept_shape[0] + vec - 1) // vec + (1 if vec > 1 else 0)
             blocks = (dim_size(kept_shape[1:]) * n_win + tx - 1) // tx
@@ -480,7 +507,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     assert span(red_n, red_st[-1]) < 2**31
 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
-                               tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params))
+                               tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params),
+                               UNROLL if mode == "inner" else 1, MIN_BLOCKS if mode == "inner" else 0)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
 
