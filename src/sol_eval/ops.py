@@ -347,58 +347,96 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+def attention_build(q, k, v, *, is_causal, scale):
+    """The kernel, called with out = (O, lse) as the harness gives it."""
+    fn = attention_fwd_builder(q, k, v, is_causal=is_causal, scale=scale)
+    return lambda q, k, v, *, out: fn(q, k, v, out=out[0], lse=out[1])
+
+
+def attention_make_out(q, k, v, **options):
+    """O, and the float32 log-sum-exp of each row's scaled scores, which the backward reads."""
+    return torch.empty_like(q), torch.empty(q.shape[:3], dtype=torch.float32, device=q.device)
+
+
 def attention_torch_call(q, k, v, *, is_causal, scale):
     return F.scaled_dot_product_attention(q, k, v, is_causal=is_causal, scale=scale,
                                           enable_gqa=q.shape[1] != k.shape[1])
 
 
 def attention_torch(q, k, v, *, out, is_causal, scale):
-    # torch has no out= form of attention, so the check copies its result; only the
-    # usual call is timed
-    return out.copy_(attention_torch_call(q, k, v, is_causal=is_causal, scale=scale))
+    # torch has no out= form of attention, so the check copies its result; only the usual
+    # call, which returns O alone, is timed. torch's public call returns no log-sum-exp, so
+    # torch's error on it is torch's float32 logsumexp of the float32 scores.
+    out[0].copy_(attention_torch_call(q, k, v, is_causal=is_causal, scale=scale))
+    for b, h, rows, s in attention_scores64(q, k, is_causal=is_causal, scale=scale, dtype=torch.float32):
+        out[1][b, h, rows] = s.logsumexp(dim=-1)
+    return out
 
 
-def attention_probs64(q, k, v, *, is_causal, scale):
-    """The float64 softmax probabilities P, and the V they weight, for one batch, head and
-    block of query rows at a time, so that P fits on the card at the perf shapes. Yields
-    (batch, head, rows, P, V)."""
+def attention_scores64(q, k, *, is_causal, scale, dtype=torch.float64):
+    """The scaled scores S in float64 (or dtype), -inf where the mask hides a key, for one
+    batch, head and block of query rows at a time, so that S fits on the card at the perf
+    shapes. Yields (batch, head, rows, S)."""
     scale = q.shape[-1] ** -0.5 if scale is None else scale
     group = q.shape[1] // k.shape[1]
     sq, sk = q.shape[2], k.shape[2]
     block = max(1, 2**25 // sk)  # 256 MiB of float64 scores
     for b in range(q.shape[0]):
         for h in range(q.shape[1]):
-            kh, vh = k[b, h // group].double(), v[b, h // group].double()
+            kh = k[b, h // group].to(dtype)
             for start in range(0, sq, block):
                 rows = slice(start, min(start + block, sq))
-                s = q[b, h, rows].double() @ kh.T * scale
+                s = q[b, h, rows].to(dtype) @ kh.T * scale
                 if is_causal:  # torch's causal mask: query i sees keys 0..i, also when Sq != Sk
                     i = torch.arange(rows.start, rows.stop, device=q.device)[:, None]
                     s.masked_fill_(torch.arange(sk, device=q.device) > i, float("-inf"))
-                e = (s - s.amax(dim=-1, keepdim=True)).exp()
-                yield b, h, rows, e / e.sum(dim=-1, keepdim=True), vh
+                yield b, h, rows, s
+
+
+def attention_probs64(q, k, v, *, is_causal, scale):
+    """The float64 softmax probabilities P, and the V they weight, a block of query rows at a
+    time as in attention_scores64. Yields (batch, head, rows, P, V)."""
+    group = q.shape[1] // k.shape[1]
+    for b, h, rows, s in attention_scores64(q, k, is_causal=is_causal, scale=scale):
+        e = (s - s.amax(dim=-1, keepdim=True)).exp()
+        yield b, h, rows, e / e.sum(dim=-1, keepdim=True), v[b, h // group].double()
 
 
 def attention_ref64(q, k, v, *, is_causal, scale):
+    """O = P V, and each row's log-sum-exp m + log sum_j exp(S_j - m), with m the row's max."""
     out = torch.empty(q.shape, dtype=torch.float64, device=q.device)
-    for b, h, rows, p, vh in attention_probs64(q, k, v, is_causal=is_causal, scale=scale):
-        out[b, h, rows] = p @ vh
-    return out
+    lse = torch.empty(q.shape[:3], dtype=torch.float64, device=q.device)
+    group = q.shape[1] // k.shape[1]
+    for b, h, rows, s in attention_scores64(q, k, is_causal=is_causal, scale=scale):
+        m = s.amax(dim=-1, keepdim=True)
+        e = (s - m).exp()
+        total = e.sum(dim=-1, keepdim=True)
+        out[b, h, rows] = e / total @ v[b, h // group].double()
+        lse[b, h, rows] = (m + total.log()).squeeze(-1)
+    return out, lse
 
 
 def attention_sum_size(q, k, v, *, is_causal, scale):
     # O_id = sum_j P_ij V_jd. A correct 16-bit kernel rounds each P_ij once to the input
     # dtype, and those roundings add up like a random walk: to the root sum of squares of
     # the terms, not to the sum of their sizes.
-    out = torch.empty(q.shape, dtype=torch.float64, device=q.device)
+    rss = torch.empty(q.shape, dtype=torch.float64, device=q.device)
     for b, h, rows, p, vh in attention_probs64(q, k, v, is_causal=is_causal, scale=scale):
-        out[b, h, rows] = (p * p @ (vh * vh)).sqrt()
-    return out
+        rss[b, h, rows] = (p * p @ (vh * vh)).sqrt()
+    # The log-sum-exp moves by sum_j P_j times score j's error, at most the largest. A float32
+    # score sum_d q_d k_d may be off by eps32 times the sum of its terms' sizes. The rest is
+    # for the backward, which computes P = exp(S - lse) and rounds P to the input dtype: an
+    # error of eps(dtype) / 32 in lse is a 32nd of an ulp of P.
+    lse = torch.empty(q.shape[:3], dtype=torch.float64, device=q.device)
+    for b, h, rows, s in attention_scores64(q.abs(), k.abs(), is_causal=is_causal, scale=scale):
+        lse[b, h, rows] = s.amax(dim=-1)
+    floor = torch.finfo(q.dtype).eps / (32 * torch.finfo(torch.float32).eps)
+    return rss, lse + floor
 
 
 def attention_nbytes(q, k, v, *, is_causal, scale):
-    # q, k and v read once and O written once: the least any kernel can move
-    return 2 * q.nbytes + k.nbytes + v.nbytes
+    # q, k and v read once, and O and the log-sum-exp written once: the least any kernel can move
+    return 2 * q.nbytes + k.nbytes + v.nbytes + q[..., 0].numel() * 4
 
 
 def attention_flops(q, k, v, *, is_causal, scale):
@@ -440,10 +478,9 @@ OPS = {
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
     "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
     "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
-    "attention_fwd": Op("attention_fwd", attention_fwd_builder, make_attention_inputs, attention_torch,
+    "attention_fwd": Op("attention_fwd", attention_build, make_attention_inputs, attention_torch,
                         attention_torch_call, attention_ref64, nbytes=attention_nbytes,
-                        make_out=lambda q, k, v, **o: torch.empty_like(q),
-                        rule="rss_scaled", dev_cases=attention_dev_cases, heldout_cases=attention_heldout_cases,
+                        make_out=attention_make_out, rule=("rss_scaled", "sum_scaled"), dev_cases=attention_dev_cases, heldout_cases=attention_heldout_cases,
                         perf_cases=ATTENTION_PERF_CASES, sum_size=attention_sum_size, flops=attention_flops,
                         instruction=lambda q, k, v: MMA_F32ACC[q.dtype],
                         options=lambda case: {"is_causal": case.causal, "scale": case.scale},
