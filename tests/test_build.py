@@ -7,6 +7,7 @@ import torch
 from sol_eval import kda
 from sol_eval.cases import Case, ReductionCase
 from sol_eval.ops import OPS
+from sol_kernels.kda_fwd import kda_fwd_builder
 
 
 def test_add_builds():
@@ -35,7 +36,8 @@ def test_kda_fwd_builds():
     op = OPS["kda_fwd"]
     for dim in (64, 128):
         for initial_state in (False, True):
-            # 6 (batch, head) pairs take the split path, 32 the one-CTA-per-head kernel
-            for batch, heads in ((2, 3), (4, 8)):
-                case = kda.KDACase(batch, heads, 45, dim, initial_state)
-                assert callable(op.build(*op.make_inputs(case, torch.Generator().manual_seed(0))))
+            # both paths: the split path and the one-CTA-per-head kernel
+            inputs = op.make_inputs(kda.KDACase(2, 3, 45, dim, initial_state), torch.Generator().manual_seed(0))
+            assert callable(op.build(*inputs))
+            for split in (False, True):
+                assert callable(kda_fwd_builder(*inputs, split=split))

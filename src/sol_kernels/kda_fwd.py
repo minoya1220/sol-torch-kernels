@@ -40,15 +40,18 @@ every shape with the same head dim and the same choice of initial state.
 
 With few (batch, head) pairs that kernel leaves most of the card's 36 SMs idle, and its time
 is the sequence's chunks one after another, about 4 ms at T = 8192 however few heads there
-are. So below SPLIT_BELOW pairs it takes a split path of two kernels. "prep" runs a CTA per chunk, all
+are. So it can take a split path of two kernels instead. "prep" runs a CTA per chunk, all
 at once, and writes each chunk's A-side results to scratch memory: w, u, q exp(G),
 k exp(G_last - G), Aqk and G_last. "state" then walks the chunks with only the products with
 the state left, and splits the state's columns across CTAs, since each column of S evolves on
 its own, and loads each chunk's scratch while it computes the one before. prep keeps its
 shared memory under 48 KB at d = 128, so that two of its CTAs share an SM. Both do the fused
-kernel's arithmetic with its roundings, and so give its output bit for bit. On the card the split path won at 16 pairs (6.2
-against 7.1 ms at 1 x 16 x 8192, d = 128) and lost at 32 (4.6 against 3.7 ms at 2 x 16 x
-4096), so SPLIT_BELOW is 32.
+kernel's arithmetic with its roundings, and so give its output bit for bit.
+
+On the card (2dd0cee) the split path beat the fused kernel at every shape measured at d = 128,
+4 to 128 pairs: 3.9x at 4 pairs and 1.12x to 1.14x from 32 up. At d = 64 it won up to 32
+pairs (1.64x at 32) and lost at 64 and 128 (0.94x to 0.95x). So kda_fwd_builder takes it at d = 128, and at d = 64
+below 64 pairs (SPLIT_BELOW), unless its scratch memory would pass SPLIT_SCRATCH_LIMIT.
 """
 
 import math
@@ -819,7 +822,8 @@ def compile_kernel(dim: int, has_h0: bool, part: str = "fused", slice_warps: int
 SCRATCH_ELEMS = (BFloat16, BFloat16, BFloat16, Float32, BFloat16, Float32)
 PREP_ELEMS = (BFloat16,) * 5 + SCRATCH_ELEMS
 STATE_ELEMS = SCRATCH_ELEMS + (Float32, BFloat16, Float32)
-SPLIT_BELOW = 32  # batch times heads under which kda_fwd_builder takes the split path
+SPLIT_BELOW = {64: 64, 128: None}  # per head dim, the pairs below which the split path is taken; None: any
+SPLIT_SCRATCH_LIMIT = 2**31  # bytes of scratch memory above which the fused kernel is taken instead
 SMS = 36  # the RTX 5060 Ti's SMs
 
 
@@ -830,9 +834,9 @@ def kda_fwd_builder(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.
     d_k = d_v = dim, 64 or 128, and g <= 0 (the gate in log space). Returns fn(q, k, v, g, beta, h0=None, *, out), which writes o
     and the final state to out = (o, ht), o bf16 like v and ht float32 like h0.
 
-    With fewer than SPLIT_BELOW (batch, head) pairs, or with split=True, it takes the split
-    path: two kernels and scratch memory of about (5 d + 32) * 2 bytes per token and head,
-    allocated here."""
+    With fewer than SPLIT_BELOW[dim] (batch, head) pairs and at most SPLIT_SCRATCH_LIMIT bytes
+    of scratch, or with split=True, it takes the split path: two kernels and scratch memory of
+    about (10 d + 64) bytes per token and head, allocated here (split_scratch_bytes)."""
     batch, seq, heads, dim = q.shape
     assert dim in (64, 128), "head dims 64 and 128"
     assert k.shape == v.shape == g.shape == q.shape and beta.shape == q.shape[:3]
@@ -845,7 +849,9 @@ def kda_fwd_builder(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.
     assert not has_h0 or (h0.shape == state_shape and h0.dtype == torch.float32)
     shapes = tuple(t.shape for t in (q, k, v, g, beta))
     if split is None:
-        split = batch * heads < SPLIT_BELOW
+        below = SPLIT_BELOW[dim]
+        split = ((below is None or batch * heads < below)
+                 and split_scratch_bytes(batch, seq, heads, dim) <= SPLIT_SCRATCH_LIMIT)
     if split:
         return split_builder(shapes, has_h0, q.device)
     compiled = compile_kernel(dim, has_h0)
@@ -868,6 +874,13 @@ def kda_fwd_builder(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, g: torch.
         return out
 
     return kernel_wrapper
+
+
+def split_scratch_bytes(batch: int, seq: int, heads: int, dim: int) -> int:
+    """The split path's scratch memory: per chunk and head, w, q exp(G) and k exp(G_last - G)
+    in bf16, u in float32, Aqk in bf16 and G_last in float32, as split_builder allocates."""
+    per_chunk = 3 * C * dim * 2 + C * dim * 4 + C * C * 2 + dim * 4
+    return batch * heads * -(-seq // C) * per_chunk
 
 
 def split_builder(shapes, has_h0: bool, device) -> Callable:
