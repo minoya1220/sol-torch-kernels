@@ -39,6 +39,9 @@ class ReductionOp:
     reduce_inputs: int = 1  # how many of the inputs the reduction reads
     epilogue: Callable | None = None  # (xs, values, params) -> one element of the full-size output
     bool_input: bool = False  # also checked on bool inputs
+    window: Callable | None = None  # (state, xs, i) -> the state with a whole window folded in, in
+                                    # the inner mode: xs[k] holds the window's elements of reduction
+                                    # input k, the first at index i and the rest at i + 1, i + 2, ...
 
 
 def select(cond, a, b):
