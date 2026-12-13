@@ -291,7 +291,8 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
 
 @dataclass(frozen=True)
 class AttentionCase:
-    """q is (batch, heads, sq, head_dim); k and v are (batch, kv_heads, sk, head_dim)."""
+    """q is (batch, heads, sq, head_dim); k and v are (batch, kv_heads, sk, head_dim), each laid
+    out as ATTENTION_LAYOUTS describes."""
     batch: int
     heads: int
     kv_heads: int
@@ -303,15 +304,22 @@ class AttentionCase:
     scale: float | None = None  # None is torch's default, 1 / sqrt(head_dim)
     values: str = "normal"      # "normal", or "wide": q times 30, so that exp of an unshifted score overflows
     seed: int = 0
+    layout: str = "bhsd"
 
     def __str__(self):
         heads = f"{self.heads}/{self.kv_heads}" if self.kv_heads != self.heads else f"{self.heads}"
+        layout = "" if self.layout == "bhsd" else f"-{self.layout}"
         return (f"{self.batch}x{heads}x{self.sq}x{self.sk}x{self.head_dim}-{str(self.dtype).removeprefix('torch.')}"
-                f"-{'causal' if self.causal else 'full'}-scale{self.scale or 'default'}-{self.values}")
+                f"-{'causal' if self.causal else 'full'}-scale{self.scale or 'default'}-{self.values}{layout}")
 
 
 # the kernels take 16-bit inputs and accumulate in float32
 ATTENTION_DTYPES = (torch.bfloat16, torch.float16)
+# how q, k and v are laid out, each a (batch, heads, seq, head_dim) view: contiguous; torch's
+# (batch, seq, heads, head_dim) transposed; or, where sq == sk, slices along the heads of one
+# (batch, seq, heads + 2 kv_heads, head_dim) tensor, as a fused projection makes them. Each
+# gives the kernel other batch, head and seq strides.
+ATTENTION_LAYOUTS = ("bhsd", "bshd", "packed")
 # (sq, sk): a multiple of every tile, lengths off the tiles, sq != sk both ways, length 1,
 # and a long row, where rounding error grows with the number of keys
 ATTENTION_LENGTHS = ((128, 128), (257, 257), (1, 1), (1, 1000), (1000, 1), (100, 333), (333, 100), (64, 65536))
@@ -327,6 +335,9 @@ def attention_dev_cases() -> list[AttentionCase]:
                 cases.append(AttentionCase(2, 8, 2, 257, 257, d, dtype, causal))  # grouped-query
                 cases.append(AttentionCase(2, 4, 4, 257, 257, d, dtype, causal, scale=0.3))
                 cases.append(AttentionCase(2, 4, 4, 257, 257, d, dtype, causal, values="wide"))
+                cases.append(AttentionCase(2, 4, 4, 100, 333, d, dtype, causal, layout="bshd"))
+                for layout in ("bshd", "packed"):
+                    cases.append(AttentionCase(2, 8, 2, 257, 257, d, dtype, causal, layout=layout))
             # a causal query row i sees keys 0..i, so only long query rows reach deep into the keys
             cases.append(AttentionCase(1, 1, 1, 16384, 16384, d, dtype, True))
     return cases
@@ -339,7 +350,8 @@ def attention_heldout_cases(count: int = 100) -> list[AttentionCase]:
     for _ in range(count):
         batch, kv_heads, causal = rng.randint(1, 3), rng.choice((1, 2, 4)), rng.choice((False, True))
         heads = kv_heads * rng.choice((1, 1, 2, 4))
-        if rng.random() < 0.1:  # a few long key rows, where a 16-bit running state drifts
+        long = rng.random() < 0.1  # a few long key rows, where a 16-bit running state drifts
+        if long:
             batch = 1
             if causal:  # query row i sees keys 0..i, so the query rows must be as long
                 sq = sk = round(2 ** rng.uniform(12, 14))
@@ -348,8 +360,12 @@ def attention_heldout_cases(count: int = 100) -> list[AttentionCase]:
         else:
             sq, sk = (max(1, round(2 ** rng.uniform(0, 12))) for _ in range(2))
         scale = rng.choice((None, None, rng.uniform(0.02, 1.0)))
+        layout = rng.choice(ATTENTION_LAYOUTS[:2] if long else ATTENTION_LAYOUTS)
+        if layout == "packed":
+            sk = sq
         cases.append(AttentionCase(batch, heads, kv_heads, sq, sk, rng.choice((64, 128)), rng.choice(ATTENTION_DTYPES),
-                                   causal, scale, rng.choice(("normal", "normal", "wide")), seed=rng.getrandbits(63)))
+                                   causal, scale, rng.choice(("normal", "normal", "wide")), seed=rng.getrandbits(63),
+                                   layout=layout))
     return cases
 
 
@@ -362,4 +378,10 @@ def make_attention_inputs(case: AttentionCase, gen: torch.Generator) -> tuple[to
     q, k, v = randn(case.heads, case.sq), randn(case.kv_heads, case.sk), randn(case.kv_heads, case.sk)
     if case.values == "wide":
         q.mul_(30)
+    if case.layout == "bshd":
+        return tuple(t.transpose(1, 2).contiguous().transpose(1, 2) for t in (q, k, v))
+    if case.layout == "packed":
+        assert case.sq == case.sk
+        packed = torch.cat([t.transpose(1, 2) for t in (q, k, v)], dim=2)
+        return tuple(t.transpose(1, 2) for t in packed.split((case.heads, case.kv_heads, case.kv_heads), dim=2))
     return q, k, v
