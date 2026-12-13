@@ -43,7 +43,8 @@ LOG2_E = math.log2(math.e)
 
 
 @lru_cache(maxsize=None)
-def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
+def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool, m_block: int | None = None,
+                   threads: int = THREADS):
     """The kernel for one dtype, head dim and causal flag. Shapes and the scale are passed at
     run time."""
     elem = CUTE_DTYPES[dtype]
@@ -51,7 +52,7 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
     # Query rows per CTA and keys per block, the largest that keep the accumulators in
     # registers without spilling (ptxas -v, CuTe DSL 4.8.1). Q, K and V take 32 KiB of shared
     # memory for D = 64 and 48 KiB for D = 128, so two CTAs fit on an SM.
-    M_BLOCK = 128 if D == 64 else 64
+    M_BLOCK = m_block or (128 if D == 64 else 64)
     N_BLOCK = 64
     mask_steps = M_BLOCK // N_BLOCK if causal else 1
 
@@ -314,7 +315,7 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
         # global to smem with 128-bit cp.async (and smem to global for O): 8 threads per row of 64
         copy_bits = 128
         per_copy = copy_bits // elem.width
-        thr_layout = cute.make_layout((THREADS // 8, 8), stride=(8, 1))
+        thr_layout = cute.make_layout((threads // 8, 8), stride=(8, 1))
         val_layout = cute.make_layout((1, per_copy))
         gmem_copy = cute.make_tiled_copy_tv(
             cute.make_copy_atom(cpasync.CopyG2SOp(cache_mode=cpasync.LoadCacheMode.GLOBAL), elem,
@@ -323,12 +324,12 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
             cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), elem, num_bits_per_copy=copy_bits),
             thr_layout, val_layout)
 
-        tiled_mma = cute.make_tiled_mma(warp.MmaF16BF16Op(elem, Float32, (16, 8, 16)), (THREADS // 32, 1, 1),
-                                        permutation_mnk=(THREADS // 32 * 16, 16, 16))
+        tiled_mma = cute.make_tiled_mma(warp.MmaF16BF16Op(elem, Float32, (16, 8, 16)), (threads // 32, 1, 1),
+                                        permutation_mnk=(threads // 32 * 16, 16, 16))
 
         grid = (cute.ceil_div(sq, M_BLOCK), heads, batch)
         kernel(mQ, mK, mV, mO, mLSE, scale_log2, sQ_layout, sKV_layout, gmem_copy, gmem_copy_O, tiled_mma,
-               SharedStorage).launch(grid=grid, block=(THREADS, 1, 1), stream=stream)
+               SharedStorage).launch(grid=grid, block=(threads, 1, 1), stream=stream)
 
     # any address will do: every tensor is promised 16-byte alignment, which the wrapper checks
     p = [make_ptr(e, 4096, cute.AddressSpace.gmem, assumed_align=16) for e in (elem,) * 4 + (Float32,)]
