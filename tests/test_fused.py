@@ -97,10 +97,19 @@ def test_glu_backward_bound(name, act):
 
 # ---- cross-entropy: the row sums in float32 against bfloat16 ----
 
+def approx_exp(y):
+    """The kernel's approximate exp: exp2 of y * log2(e) rounded to float32, off by up to 2^-22
+    relative (PTX's bound for ex2.approx), with results below float32's normal range flushed."""
+    e = torch.exp2((y * 1.4426950408889634).float())
+    sign = torch.randint(0, 2, y.shape, generator=torch.Generator().manual_seed(0)) * 2 - 1
+    e = e * (1 + sign * 2.0**-22)
+    return torch.where(e < 2.0**-126, 0.0, e)
+
+
 def ce_forward(x, target, dtype, reduction, ignore_index, label_smoothing):
     x = x.float()
     m = x.amax(-1, keepdim=True)
-    lse = m[:, 0] + torch.log(blocked_sum(torch.exp(x - m), dtype))
+    lse = m[:, 0] + torch.log(blocked_sum(approx_exp(x - m), dtype))
     x_t = x.gather(1, target.clamp(0, x.shape[1] - 1)[:, None])[:, 0]
     loss = lse - (1 - label_smoothing) * x_t - label_smoothing * blocked_sum(x, dtype) / x.shape[1]
     valid = target != ignore_index
@@ -139,7 +148,7 @@ def test_cross_entropy_backward_bound():
 def test_cross_entropy_rejects_out_of_range_target():
     # torch raises on such a target; the kernel would give a loss of lse
     x, target = torch.randn(4, 10), torch.tensor([0, 9, -100, 10])
-    with pytest.raises(AssertionError, match="outside"):
+    with pytest.raises(ValueError, match="outside"):
         cross_entropy_fwd_builder(x, target, reduction="mean", ignore_index=-100, label_smoothing=0.0)
 
 
@@ -169,6 +178,24 @@ def test_add_rms_norm_forward_bound(n):
     def kernel(square_dtype):
         r = (blocked_sum((s.float() ** 2).to(square_dtype), torch.float32)[:, None] / n + 1e-5).rsqrt()
         return s, (s.float() * r * w.float()).to(s.dtype), r
+
+    assert compare_all(op, kernel(torch.float32), refs) is None
+    assert worst(op, kernel(torch.bfloat16), refs) >= 2
+
+
+# ---- residual add and layer_norm forward: squares in float32 against squares in 16 bits ----
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="torch's CPU layer_norm returns 16-bit statistics")
+@pytest.mark.parametrize("n", [128, 4099])
+def test_add_layer_norm_forward_bound(n):
+    op, (x, residual, w, b), _, refs = setup("add_layer_norm_fwd", Case(63, n, torch.bfloat16), "cuda")
+    s = x + residual
+
+    def kernel(square_dtype):
+        mu = blocked_sum(s, torch.float32)[:, None] / n
+        var = blocked_sum(((s.float() - mu) ** 2).to(square_dtype), torch.float32)[:, None] / n
+        r = (var + 1e-5).rsqrt()
+        return s, ((s.float() - mu) * r * w.float() + b.float()).to(s.dtype), mu, r
 
     assert compare_all(op, kernel(torch.float32), refs) is None
     assert worst(op, kernel(torch.bfloat16), refs) >= 2

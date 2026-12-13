@@ -40,6 +40,9 @@ class ReductionOp:
     epilogue: Callable | None = None  # (xs, values, params) -> one element of the full-size output,
                                       # or a tuple with one element of each
     full_outputs: int = 1  # how many full-size outputs the epilogue writes
+    columns: Callable | None = None  # (xs, values, params) -> a fused op's terms at one element,
+                                     # each summed over the rows into a column output
+    column_outputs: int = 0
     bool_input: bool = False  # also checked on bool inputs
 
 
@@ -126,11 +129,11 @@ def welford_sum_combine(a, b):
 
 
 # log-sum-exp as a running max m and sum of exp(x - m)
-def lse_update(s, xs, i):
+def lse_update(s, xs, i, fast=False):
     x = xs[0]
     m = fmax(s[0], x)
     small = fmin(s[0], x)
-    e = select(small == m, 1.0, cute.math.exp(small - m))  # also when both are -inf or inf
+    e = select(small == m, 1.0, cute.math.exp(small - m, fastmath=fast))  # also when both are -inf or inf
     return m, select(x > s[0], s[1] * e + 1.0, s[1] + e)
 
 

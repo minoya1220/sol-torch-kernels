@@ -650,7 +650,12 @@ ADAMW = Op("adamw", adamw_build, adamw_inputs, adamw_torch_fn, adamw_torch_call,
            rule="sum_scaled", dev_cases=adamw_dev_cases, heldout_cases=adamw_heldout_cases,
            perf_cases=[adamw_case((2**22,) * 8, torch.bfloat16), adamw_case((2**22,) * 8, torch.float32),
                        adamw_case((2**17,) * 256, torch.bfloat16)],
-           sum_size=adamw_sum_size, options=case_options, torch_inputs=adamw_torch_inputs)
+           sum_size=adamw_sum_size, options=case_options, torch_inputs=adamw_torch_inputs,
+           note="the bfloat16 rows are not like for like. torch's fused step has no float32 moments for "
+                "16-bit parameters, so it moves 14 bytes per element to our 22, and the speedup there is "
+                "that byte ratio; compare SoL. torch.compile is n/a: Dynamo does not trace the fused step, "
+                "which is already one kernel.",
+           compiled=False)
 
 
 FUSED_OPS = {op.name: op for op in (

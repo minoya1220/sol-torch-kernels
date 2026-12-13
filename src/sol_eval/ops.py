@@ -45,6 +45,10 @@ class Op:
     # For a backward: (*inputs, **options) -> the tensors torch's own forward saves for it, which
     # torch_call takes in place of the inputs when it is timed. None when they are the inputs.
     torch_inputs: Callable | None = None
+    # Printed under the op's table, for what its torch columns do not compare like for like.
+    note: str = ""
+    # False where torch.compile cannot trace torch's call; the column then reads n/a.
+    compiled: bool = True
 
 
 # 2^27 bf16 elements is 256 MiB per tensor, far above L2, while the float64

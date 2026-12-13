@@ -13,6 +13,7 @@ RoPE and the AdamW step have their own kernels (rope.py, adamw.py). sol_eval/fus
 these into ops the harness checks and times.
 """
 
+from dataclasses import replace
 from functools import lru_cache
 
 import cutlass.cute as cute
@@ -127,47 +128,61 @@ def glu_bwd_builder(dy: torch.Tensor, x: torch.Tensor, act: str):
 
 # ---- cross-entropy over the last dim of logits x [N, V], with an int64 target [N] ----
 
-# One row's state: the running max and sum of exp(x - max), the target's logit, the row's sum
-# for label smoothing, and the target. Every element of a row carries the row's target, so
-# the max over them is the target; the one element whose column equals it gives its logit.
-def ce_update(s, xs, i):
-    x, target = xs
-    m, e = lse_update(s[:2], (x,), i)
-    return m, e, select(Float32(i) == target, x, s[2]), s[3] + x, fmax(s[4], target)
+# One row's state: the running max and sum of exp(x - max), the target's logit, and with label
+# smoothing the row's sum. Every element of a row carries the row's target; the one element
+# whose column equals it gives its logit. An ignored target matches no column, so its row's
+# loss is lse, and the pass over the rows drops it.
+@lru_cache(maxsize=None)
+def ce_rows_op(smoothing: bool) -> ReductionOp:
+    def update(s, xs, i):
+        x, target = xs
+        # the approximate exp makes the pass about 2% faster on the card, with no change in
+        # the log-sum-exp's worst error against float64 on the perf shapes
+        m, e = lse_update(s[:2], (x,), i, fast=True)
+        hit = select(Float32(i) == target, x, s[2])
+        return (m, e, hit, s[3] + x) if smoothing else (m, e, hit)
+
+    def combine(a, b):
+        return *lse_combine(a[:2], b[:2]), *(u + v for u, v in zip(a[2:], b[2:]))
+
+    def finish(s, n, params):
+        """The row's loss and its log-sum-exp. With label smoothing eps, torch's loss is
+        (1 - eps) * nll + eps * mean(-log p)."""
+        eps = params[0]
+        lse = s[0] + cute.math.log(s[1])
+        if smoothing:
+            return lse - (1.0 - eps) * s[2] - eps * (s[3] / n), lse
+        return lse - s[2], lse
+
+    parts = 4 if smoothing else 3
+    return ReductionOp("cross_entropy_rows", (Float32,) * parts,
+                       lambda: (Float32(-float("inf")),) + (Float32(0.0),) * (parts - 1),
+                       update, combine, finish, None, reduce_inputs=2)
 
 
-def ce_combine(a, b):
-    return *lse_combine(a[:2], b[:2]), a[2] + b[2], a[3] + b[3], fmax(a[4], b[4])
+# the losses of the rows whose target is not ignore_index, and their count, which is torch's
+# total_weight; finish gives the mean or the sum, and the count
+@lru_cache(maxsize=None)
+def ce_batch_op(ignore_index: int) -> ReductionOp:
+    def update(s, xs, i):
+        counts = xs[1] != float(ignore_index)
+        return s[0] + select(counts, xs[0], 0.0), s[1] + select(counts, 1.0, 0.0)
 
-
-def ce_finish(s, n, params):
-    """The row's loss (0 where the target is ignore_index), its log-sum-exp, and whether it
-    counts. With label smoothing eps, torch's loss is (1 - eps) * nll + eps * mean(-log p)."""
-    ignore_index, smoothing = params
-    lse = s[0] + cute.math.log(s[1])
-    # without smoothing, the row's sum takes no part: 0 times an infinite sum would be NaN
-    smooth = select(smoothing == 0.0, 0.0, smoothing * (s[3] / n))
-    loss = lse - (1.0 - smoothing) * s[2] - smooth
-    ignored = s[4] == ignore_index
-    return select(ignored, 0.0, loss), lse, select(ignored, 0.0, 1.0)
-
-
-CE_ROWS = ReductionOp("cross_entropy_rows", (Float32,) * 5,
-                      lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
-                      ce_update, ce_combine, ce_finish, None, reduce_inputs=2)
-# the rows' losses and counts: the mean or the sum, and the count, which is torch's total_weight
-CE_BATCH = ReductionOp("cross_entropy_batch", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
-                       lambda s, xs, i: (s[0] + xs[0], s[1] + xs[1]), lambda a, b: (a[0] + b[0], a[1] + b[1]),
+    return ReductionOp("cross_entropy_batch", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)), update,
+                       lambda a, b: (a[0] + b[0], a[1] + b[1]),
                        lambda s, n, p: (select(p[0] != 0.0, s[0] / s[1], s[0]), s[1]), None, reduce_inputs=2)
 
 
 def check_targets(x, target, ignore_index):
     """torch raises on a target outside [0, V) that is not ignore_index, where the kernels
     would give a loss of lse. They compare a target with the column in float32, which is exact
-    below 2^24 columns. The targets are checked when the kernel is built."""
-    assert x.shape[1] < 2**24, f"{x.shape[1]} classes: the kernels compare columns in float32"
+    below 2^24 columns. The targets are checked when the kernel is built. These raise rather than
+    assert, because python -O drops an assert."""
+    if x.shape[1] >= 2**24:
+        raise ValueError(f"{x.shape[1]} classes: the kernels compare columns in float32")
     in_range = (target == ignore_index) | ((target >= 0) & (target < x.shape[1]))
-    assert in_range.all(), "a target is outside [0, V) and is not ignore_index"
+    if not in_range.all():
+        raise ValueError("a target is outside [0, V) and is not ignore_index")
 
 
 def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reduction: str, ignore_index: int,
@@ -176,16 +191,16 @@ def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reductio
     rows not ignored, as nll_loss's total_weight."""
     check_targets(x, target, ignore_index)
     n = x.shape[0]
-    rows = reduction_builder(CE_ROWS, x, target[:, None], dims=(1,),
-                             outs_like=(meta(n, torch.float32),) * 3, params=(ignore_index, label_smoothing))
-    loss_rows, valid = (torch.empty(n, dtype=torch.float32, device=x.device) for _ in range(2))
-    batch = reduction_builder(CE_BATCH, loss_rows, valid, dims=(0,),
+    rows = reduction_builder(ce_rows_op(label_smoothing != 0.0), x, target[:, None], dims=(1,),
+                             outs_like=(meta(n, torch.float32),) * 2, params=(label_smoothing,))
+    loss_rows = torch.empty(n, dtype=torch.float32, device=x.device)
+    batch = reduction_builder(ce_batch_op(ignore_index), loss_rows, target, dims=(0,),
                               outs_like=(meta((), x.dtype), meta((), torch.float32)), params=(reduction == "mean",))
 
     def fn(x, target, *, out):
         loss, lse, total_weight = out
-        rows(x, target[:, None], out=(loss_rows, lse, valid))
-        batch(loss_rows, valid, out=(loss, total_weight))
+        rows(x, target[:, None], out=(loss_rows, lse))
+        batch(loss_rows, target, out=(loss, total_weight))
         return out
 
     return fn
@@ -271,14 +286,28 @@ def add_layer_norm_dx(xs, v, p):
     return r * (w * dy - v[0] - (s - mu) * r * r * (v[1] - mu * v[0])) + ds
 
 
-ADD_NORM_DX = {
-    kind: ReductionOp(f"add_{kind}_norm_dx", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
+# The weight's gradient sum(dy (s - mu) r) and the bias's sum(dy) over the rows, as column
+# sums of the same pass; rms has no mu and no bias.
+def add_rms_norm_dw(xs, v, p):
+    dy, s, w, ds, r = xs
+    return (dy * s * r,)
+
+
+def add_layer_norm_dw(xs, v, p):
+    dy, s, w, ds, mu, r = xs
+    return dy * (s - mu) * r, dy
+
+
+ADD_NORM_BWD = {
+    kind: ReductionOp(f"add_{kind}_norm_bwd", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
                       lambda s, xs, i: (s[0] + xs[2] * xs[0], s[1] + xs[2] * xs[0] * xs[1]),
                       lambda a, b: (a[0] + b[0], a[1] + b[1]), lambda s, n, p: (s[0] / n, s[1] / n), None,
-                      reduce_inputs=3, epilogue=epilogue)
-    for kind, epilogue in (("rms", add_rms_norm_dx), ("layer", add_layer_norm_dx))
+                      reduce_inputs=3, epilogue=epilogue, columns=columns, column_outputs=n_col)
+    for kind, epilogue, columns, n_col in (("rms", add_rms_norm_dx, add_rms_norm_dw, 1),
+                                           ("layer", add_layer_norm_dx, add_layer_norm_dw, 2))
 }
-# the weight's gradient sum(dy (s - mu) r) and the bias's sum(dy) over the rows; rms has no mu
+# where one pass doesn't fit: the same row pass without the column sums, then the column sums
+# as a reduction over the rows
 ADD_NORM_DW = {
     "rms": ReductionOp("add_rms_norm_dw", (Float32,), lambda: (Float32(0.0),),
                        lambda s, xs, i: (s[0] + xs[0] * xs[1] * xs[2],), lambda a, b: (a[0] + b[0],),
@@ -294,10 +323,17 @@ def add_norm_bwd_builder(kind: str, dy, ds, s, w, *stats):
     ds (the sum's), from the saved sum s and statistics: the gradient of x (which is also the
     residual's), then the weight's, then for layer the bias's. stats is (rstd,) for rms and
     (mean, rstd) for layer, each with a trailing dim of 1."""
-    rows = tuple(range(s.dim() - 1))
-    dx = reduction_builder(ADD_NORM_DX[kind], dy, s, w, ds, *stats, dims=(s.dim() - 1,), outs_like=(meta(s.shape, s.dtype),))
-    dw = reduction_builder(ADD_NORM_DW[kind], dy, s, *stats, dims=rows,
-                           outs_like=(meta(w.shape, w.dtype),) * len(ADD_NORM_DW[kind].state))
+    op = ADD_NORM_BWD[kind]
+    last, n_col = s.dim() - 1, op.column_outputs
+    one_pass = reduction_builder(op, dy, s, w, ds, *stats, dims=(last,),
+                                 outs_like=(meta(s.shape, s.dtype),) + (meta(w.shape, w.dtype),) * n_col)
+    if one_pass is not None:
+        return lambda dy, ds, s, w, *stats, out: one_pass(dy, s, w, ds, *stats, out=out)
+
+    dx = reduction_builder(replace(op, columns=None, column_outputs=0), dy, s, w, ds, *stats, dims=(last,),
+                           outs_like=(meta(s.shape, s.dtype),))
+    dw = reduction_builder(ADD_NORM_DW[kind], dy, s, *stats, dims=tuple(range(last)),
+                           outs_like=(meta(w.shape, w.dtype),) * n_col)
 
     def fn(dy, ds, s, w, *stats, out):
         dx(dy, s, w, ds, *stats, out=out[:1])
