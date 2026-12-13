@@ -41,6 +41,9 @@ class ReductionOp:
                                       # or a tuple with one element of each
     full_outputs: int = 1  # how many full-size outputs the epilogue writes
     bool_input: bool = False  # also checked on bool inputs
+    window: Callable | None = None  # (state, xs, i) -> the state with a whole window folded in, in
+                                    # the inner mode: xs[k] holds the window's elements of reduction
+                                    # input k, the first at index i and the rest at i + 1, i + 2, ...
 
 
 def select(cond, a, b):
