@@ -10,8 +10,9 @@ then O += P V in float32. cp.async loads the next K block while P V runs and the
 while Q K^T runs.
 
 Changes from the example:
-- tensors are torch's (batch, heads, seq, head_dim), contiguous. Batch, heads and sequence
-  lengths are run-time values, so one compile serves every shape of a dtype, head dim and
+- tensors are torch's (batch, heads, seq, head_dim) in any layout with head_dim contiguous,
+  such as (batch, seq, heads, head_dim) transposed. Batch, heads, sequence lengths and strides
+  are run-time values, so one compile serves every shape and layout of a dtype, head dim and
   causal flag;
 - grouped-query attention: query head h reads key and value head h // (heads // kv_heads);
 - the causal mask is torch's: query i sees keys 0..i, also when Sq != Sk;
@@ -292,12 +293,16 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
     @cute.jit
     def launcher(pQ: cute.Pointer, pK: cute.Pointer, pV: cute.Pointer, pO: cute.Pointer, pLSE: cute.Pointer,
                  batch: Int32, heads: Int32, kv_heads: Int32, sq: Int32, sk: Int32, scale_log2: Float32,
+                 q_strides: tuple, k_strides: tuple, v_strides: tuple, o_strides: tuple,
                  stream: cuda.CUstream):
-        def bhsd(p, h, s):  # torch's contiguous (batch, heads, seq, head_dim)
-            return cute.make_tensor(p, cute.make_ordered_layout((batch, h, s, D), order=(3, 2, 1, 0)))
+        def bhsd(p, h, s, strides):
+            # (batch, heads, seq, head_dim) in any layout with head_dim innermost. Each stride is
+            # a multiple of 8 elements, so that a row starts on 16 bytes, as 128-bit copies need.
+            return cute.make_tensor(p, cute.make_layout(
+                (batch, h, s, D), stride=(*(cute.assume(st, divby=8) for st in strides), 1)))
 
-        mQ, mO = bhsd(pQ, heads, sq), bhsd(pO, heads, sq)
-        mK, mV = bhsd(pK, kv_heads, sk), bhsd(pV, kv_heads, sk)
+        mQ, mO = bhsd(pQ, heads, sq, q_strides), bhsd(pO, heads, sq, o_strides)
+        mK, mV = bhsd(pK, kv_heads, sk, k_strides), bhsd(pV, kv_heads, sk, v_strides)
         mLSE = cute.make_tensor(pLSE, cute.make_ordered_layout((batch, heads, sq), order=(2, 1, 0)))
 
         # 8 x 64 smem atoms, swizzled so that ldmatrix reads them without bank conflicts
@@ -332,43 +337,53 @@ def compile_kernel(dtype: torch.dtype, head_dim: int, causal: bool):
 
     # any address will do: every tensor is promised 16-byte alignment, which the wrapper checks
     p = [make_ptr(e, 4096, cute.AddressSpace.gmem, assumed_align=16) for e in (elem,) * 4 + (Float32,)]
-    one = Int32(1)
-    return cute.compile(launcher, *p, one, one, one, one, one, Float32(1.0), cuda.CUstream(0))
+    one, eight = Int32(1), (Int32(8),) * 3
+    return cute.compile(launcher, *p, one, one, one, one, one, Float32(1.0), eight, eight, eight, eight,
+                        cuda.CUstream(0))
 
 
 def attention_fwd_builder(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, is_causal: bool = False,
                           scale: float | None = None) -> Callable:
     """The kernel for these shapes and dtype. q is (batch, heads, Sq, D), k and v are
-    (batch, kv_heads, Sk, D), all contiguous, with heads a multiple of kv_heads. Returns
-    fn(q, k, v, *, out, lse=None), which writes O to out and, if given, the natural-log
-    log-sum-exp of each row's scaled scores to lse, a float32 (batch, heads, Sq) tensor."""
+    (batch, kv_heads, Sk, D), with heads a multiple of kv_heads, each in any layout with D
+    innermost and contiguous, such as torch's (batch, seq, heads, D) transposed to (batch, heads,
+    seq, D), or slices of one packed tensor. Returns fn(q, k, v, *, out, lse=None), which writes
+    O to out, in its own such layout, and, if given, the natural-log log-sum-exp of each row's
+    scaled scores to lse, a contiguous float32 (batch, heads, Sq) tensor."""
     assert q.dtype in CUTE_DTYPES and q.dtype == k.dtype == v.dtype
     batch, heads, sq, d = q.shape
     _, kv_heads, sk, _ = k.shape
     assert d in (64, 128), "head dims 64 and 128"
     assert k.shape == v.shape == (batch, kv_heads, sk, d) and heads % kv_heads == 0
     assert sq > 0 and sk > 0
-    assert q.numel() < 2**31 and k.numel() < 2**31  # the kernel indexes with 32-bit integers
     scale = d**-0.5 if scale is None else scale
     assert scale > 0  # a masked score is -inf before scaling, and must stay -inf after
     shapes = (q.shape, k.shape, v.shape)
     compiled = compile_kernel(q.dtype, d, is_causal)
     elem = CUTE_DTYPES[q.dtype]
 
+    def strides(t: torch.Tensor) -> tuple[int, int, int]:
+        """t's batch, head and seq strides. The kernel indexes with 32-bit integers and loads
+        16 bytes at a time, so D must be contiguous, the span below 2^31 elements and each
+        stride a multiple of 8 elements. A dim of size 1 is never stepped along: its stride is 0."""
+        assert t.stride(3) == 1 and t.data_ptr() % 16 == 0
+        assert sum((n - 1) * st for n, st in zip(t.shape, t.stride())) < 2**31
+        st = tuple(st if n > 1 else 0 for n, st in zip(t.shape[:3], t.stride()[:3]))
+        assert all(x % 8 == 0 for x in st)
+        return st
+
     def kernel_wrapper(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, *, out: torch.Tensor,
                        lse: torch.Tensor | None = None) -> torch.Tensor:
-        # The kernel takes pointers and shapes; it does not check them against the tensors.
+        # The kernel takes pointers, shapes and strides; it does not check them against the tensors.
         assert (q.shape, k.shape, v.shape) == shapes and out.shape == q.shape
         assert q.dtype == k.dtype == v.dtype == out.dtype
         if lse is None:
             lse = torch.empty(q.shape[:3], dtype=torch.float32, device=q.device)
-        assert lse.shape == q.shape[:3] and lse.dtype == torch.float32
-        tensors = (q, k, v, out, lse)
-        for t in tensors:
-            assert t.is_contiguous() and t.data_ptr() % 16 == 0
+        assert lse.shape == q.shape[:3] and lse.dtype == torch.float32 and lse.is_contiguous()
+        assert lse.data_ptr() % 16 == 0
         p = [make_ptr(e, t.data_ptr(), cute.AddressSpace.gmem, assumed_align=16)
-             for t, e in zip(tensors, (elem,) * 4 + (Float32,))]
-        compiled(*p, batch, heads, kv_heads, sq, sk, scale * LOG2_E,
+             for t, e in zip((q, k, v, out, lse), (elem,) * 4 + (Float32,))]
+        compiled(*p, batch, heads, kv_heads, sq, sk, scale * LOG2_E, *(strides(t) for t in (q, k, v, out)),
                  cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
