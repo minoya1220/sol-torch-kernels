@@ -34,12 +34,14 @@ SINK = 0x5EED  # the xor of every word read is stored only if it equals this, wh
 
 
 @lru_cache(maxsize=None)
-def compile_stream(block_steps: int):
+def compile_stream(block_steps: int, words: int = WORDS):
     """One kernel for every ratio. The stream is `steps` steps long; `reads` of them read a
     block's STEP_BYTES and `writes` of them write it, spread evenly over the steps (one
     Bresenham counter each). Block b runs steps b * block_steps onward, and the n-th read of
     the whole stream reads the n-th STEP_BYTES of src, so every access is coalesced and each
-    block's reads and writes are contiguous."""
+    block's reads and writes are contiguous. Experiment: words is the Int32 words per load and
+    store (4: 16 bytes, 8: 32 bytes); the unroll shrinks to keep STEP_BYTES."""
+    unroll = UNROLL * WORDS // words
 
     @cute.kernel
     def kernel(src: cute.Pointer, dst: cute.Pointer, reads: Int32, writes: Int32, steps: Int32):
@@ -49,8 +51,8 @@ def compile_stream(block_steps: int):
         # where the Bresenham counters stand at this block's first step: steps * reads < 2^31
         due_r, done_r = (first * reads) % steps, (first * reads) // steps
         due_w, done_w = (first * writes) % steps, (first * writes) // steps
-        acc = cute.make_rmem_tensor(cute.make_layout(WORDS), Int32)
-        for k in cutlass.range_constexpr(WORDS):
+        acc = cute.make_rmem_tensor(cute.make_layout(words), Int32)
+        for k in cutlass.range_constexpr(words):
             acc[k] = Int32(0)
         for j in range(block_steps):
             if first + j < steps:
@@ -58,25 +60,27 @@ def compile_stream(block_steps: int):
                 if due_r >= steps:
                     due_r -= steps
                     regs = []
-                    for u in cutlass.range_constexpr(UNROLL):
-                        r = cute.make_rmem_tensor(cute.make_layout(WORDS), Int32)
-                        p = src + ((done_r * UNROLL + u) * THREADS + tidx) * WORDS
-                        cute.autovec_copy(cute.make_tensor(p.align(16), cute.make_layout(WORDS)), r)
+                    for u in cutlass.range_constexpr(unroll):
+                        r = cute.make_rmem_tensor(cute.make_layout(words), Int32)
+                        p = src + ((done_r * unroll + u) * THREADS + tidx) * words
+                        cute.autovec_copy(cute.make_tensor(p.align(4 * words), cute.make_layout(words)), r)
                         regs.append(r)
-                    for u in cutlass.range_constexpr(UNROLL):
-                        for k in cutlass.range_constexpr(WORDS):
+                    for u in cutlass.range_constexpr(unroll):
+                        for k in cutlass.range_constexpr(words):
                             acc[k] = acc[k] ^ regs[u][k]
                     done_r += 1
                 due_w += writes
                 if due_w >= steps:
                     due_w -= steps
-                    for u in cutlass.range_constexpr(UNROLL):
-                        p = dst + ((done_w * UNROLL + u) * THREADS + tidx) * WORDS
-                        cute.autovec_copy(acc, cute.make_tensor(p.align(16), cute.make_layout(WORDS)))
+                    for u in cutlass.range_constexpr(unroll):
+                        p = dst + ((done_w * unroll + u) * THREADS + tidx) * words
+                        cute.autovec_copy(acc, cute.make_tensor(p.align(4 * words), cute.make_layout(words)))
                     done_w += 1
-        x = acc[0] ^ acc[1] ^ acc[2] ^ acc[3]
+        x = acc[0]
+        for k in cutlass.range_constexpr(1, words):
+            x = x ^ acc[k]
         if x == SINK:
-            sink = cute.make_tensor(dst + tidx * WORDS, cute.make_layout(1))
+            sink = cute.make_tensor(dst + tidx * words, cute.make_layout(1))
             sink[0] = x
 
     @cute.jit
@@ -85,7 +89,7 @@ def compile_stream(block_steps: int):
         kernel(src, dst, reads, writes, steps).launch(
             grid=((steps + block_steps - 1) // block_steps, 1, 1), block=(THREADS, 1, 1), stream=stream)
 
-    p = make_ptr(Int32, 4096, cute.AddressSpace.gmem, assumed_align=16)
+    p = make_ptr(Int32, 4096, cute.AddressSpace.gmem, assumed_align=4 * words)
     one = Int32(1)
     return cute.compile(launcher, p, p, one, one, one, cuda.CUstream(0))
 
@@ -99,15 +103,15 @@ def stream_shape(read_bytes: int, write_bytes: int) -> tuple[int, int, int]:
 
 
 @lru_cache(maxsize=None)
-def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int) -> float:
+def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int, words: int = WORDS) -> float:
     # a read-only stream still needs a dst for its sink, and a write-only one a src
     src = torch.empty(max(reads, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
     dst = torch.empty(max(writes, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
-    compiled = compile_stream(block_steps)
+    compiled = compile_stream(block_steps, words)
 
     def launch(s, *, out):
-        compiled(make_ptr(Int32, s.data_ptr(), cute.AddressSpace.gmem, assumed_align=16),
-                 make_ptr(Int32, out.data_ptr(), cute.AddressSpace.gmem, assumed_align=16),
+        compiled(make_ptr(Int32, s.data_ptr(), cute.AddressSpace.gmem, assumed_align=4 * words),
+                 make_ptr(Int32, out.data_ptr(), cute.AddressSpace.gmem, assumed_align=4 * words),
                  reads, writes, steps, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
@@ -115,10 +119,10 @@ def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int) -> float
     return (reads + writes) * STEP_BYTES / us / 1e3
 
 
-def stream_bandwidth(read_bytes: int, write_bytes: int) -> float:
+def stream_bandwidth(read_bytes: int, write_bytes: int, words: int = WORDS) -> float:
     """GB/s of the stream kernel in the ratio read_bytes : write_bytes, timed as a kernel is:
     the fastest over the block lengths in BLOCK_STEPS."""
-    return max(_stream_gbps(*stream_shape(read_bytes, write_bytes), b) for b in BLOCK_STEPS)
+    return max(_stream_gbps(*stream_shape(read_bytes, write_bytes), b, words) for b in BLOCK_STEPS)
 
 
 def main():

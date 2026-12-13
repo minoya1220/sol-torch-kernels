@@ -1,0 +1,122 @@
+"""Are 32-byte (256-bit) global loads and stores faster than 16-byte ones on this card? On
+sm_120, ld.global.v8.b32 compiles to one LDG.E.ENL2.256 (and the store to one STG.E.ENL2.256),
+and the builders emit it when VECTOR_BYTES is 32. Paired test: each round times the 16-byte
+and the 32-byte variant of the same kernel on the same inputs, in alternating order, and keeps
+the ratio t16 / t32 (above 1: 32 bytes is faster). Reports per kernel the median ratio, a
+bootstrap 95% interval of it, both medians in GB/s and the SM clock range.
+Kernels: the stream reference at read-only, 1:1 and 2:1 (each the best of its block lengths,
+as the harness takes it), and the builders' add, neg and sum in bf16 and float32 on 2**27
+elements. Each builder variant first passes the harness check on a small case.
+Run from the repo root: python experiments/wide_loads.py [rounds]"""
+
+import random
+import statistics
+import sys
+import threading
+
+import torch
+
+import sol_eval.stream as st
+import sol_kernels.elementwise as ew
+import sol_kernels.reduction as red
+from sol_eval.cases import Case, ReductionCase
+from sol_eval.check import check
+from sol_eval.measure import measure
+from sol_eval.ops import OPS
+
+ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 20
+BOOT = 2000
+
+try:
+    import pynvml
+    pynvml.nvmlInit()
+    HANDLE = pynvml.nvmlDeviceGetHandleByIndex(torch.cuda.current_device())
+except Exception as e:
+    print(f"NVML unavailable ({e}); clocks not sampled")
+    HANDLE = None
+
+
+def with_clock(timer):
+    """timer() -> us, with the mean SM clock (MHz) sampled while it ran."""
+    if HANDLE is None:
+        return timer(), float("nan")
+    sm, stop = [], threading.Event()
+
+    def sample():
+        while not stop.is_set():
+            sm.append(pynvml.nvmlDeviceGetClockInfo(HANDLE, pynvml.NVML_CLOCK_SM))
+            stop.wait(0.01)
+
+    thread = threading.Thread(target=sample)
+    thread.start()
+    try:
+        us = timer()
+    finally:
+        stop.set()
+        thread.join()
+    return us, statistics.mean(sm) if sm else float("nan")
+
+
+def median_interval(xs, rng):
+    meds = sorted(statistics.median(rng.choices(xs, k=len(xs))) for _ in range(BOOT))
+    return meds[int(0.025 * BOOT)], meds[int(0.975 * BOOT) - 1]
+
+
+def set_width(nbytes):
+    ew.VECTOR_BYTES = red.VECTOR_BYTES = nbytes
+
+
+def stream_timer(read, write, words):
+    """us of the stream at this ratio and width, the best of its block lengths."""
+    shape = st.stream_shape(read, write)
+    moved = (shape[0] + shape[1]) * st.STEP_BYTES
+    def timer():
+        gbps = max(st._stream_gbps.__wrapped__(*shape, b, words) for b in st.BLOCK_STEPS)
+        return moved / gbps / 1e3
+    return timer, moved
+
+
+def op_timer(name, case, small):
+    """Per width, a timer of the builder's kernel for op `name` on case, after the harness
+    check on small at that width."""
+    op = OPS[name]
+    gen = torch.Generator("cuda").manual_seed(case.seed)
+    inputs, options = op.make_inputs(case, gen), op.options(case)
+    small_inputs = op.make_inputs(small, torch.Generator("cuda").manual_seed(small.seed))
+    timers = {}
+    for width in (16, 32):
+        set_width(width)
+        failure = check(op, op.build(*small_inputs, **op.options(small)), small_inputs, op.options(small))
+        print(f"{name} {case.dtype} at {width} bytes: harness check {failure or 'pass'}")
+        fn, out = op.build(*inputs, **options), op.make_out(*inputs, **options)
+        timers[width] = (lambda fn=fn, out=out: measure(fn, inputs, out))
+    set_width(16)
+    return timers, op.nbytes(*inputs, **options)
+
+
+rng = random.Random(4)
+print(f"{torch.cuda.get_device_name()}, {ROUNDS} rounds, ratio = 16-byte us / 32-byte us")
+kernels = {}
+for label, (r, w) in {"stream read-only": (1, 0), "stream 1:1": (1, 1), "stream 2:1": (2, 1)}.items():
+    (t16, moved), (t32, _) = stream_timer(r, w, 4), stream_timer(r, w, 8)
+    kernels[label] = ({16: t16, 32: t32}, moved)
+n = 2**27
+for dtype in (torch.bfloat16, torch.float32):
+    tag = "bf16" if dtype is torch.bfloat16 else "f32"
+    rows = n // 4096 if dtype is torch.bfloat16 else n // 8192
+    kernels[f"add {tag}"] = op_timer("add", Case(rows, n // rows, dtype), Case(63, 1021, dtype))
+    kernels[f"neg {tag}"] = op_timer("neg", Case(rows, n // rows, dtype), Case(63, 1021, dtype))
+    kernels[f"sum {tag} rows"] = op_timer("sum", ReductionCase((rows, n // rows), -1, dtype), ReductionCase((63, 1021), -1, dtype))
+
+print(f"\n{'kernel':>18} {'GB/s 16':>8} {'GB/s 32':>8} {'median ratio':>13} {'95% interval':>18} {'min':>6} {'max':>6} {'SM MHz':>12}")
+for label, (timers, nbytes) in kernels.items():
+    ratios, t16s, t32s, clocks = [], [], [], []
+    for i in range(ROUNDS):
+        order = (16, 32) if i % 2 == 0 else (32, 16)
+        t = {w: with_clock(timers[w]) for w in order}
+        t16s.append(t[16][0]), t32s.append(t[32][0]), ratios.append(t[16][0] / t[32][0])
+        clocks += [t[16][1], t[32][1]]
+    lo, hi = median_interval(ratios, rng)
+    print(f"{label:>18} {nbytes / statistics.median(t16s) / 1e3:>8.1f} {nbytes / statistics.median(t32s) / 1e3:>8.1f} "
+          f"{statistics.median(ratios):>13.4f} {f'{lo:.4f} to {hi:.4f}':>18} {min(ratios):>6.3f} {max(ratios):>6.3f} "
+          f"{f'{min(clocks):.0f}-{max(clocks):.0f}':>12}")
