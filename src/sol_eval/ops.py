@@ -13,6 +13,7 @@ import torch
 from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
                             heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
                             reduction_dev_cases, reduction_heldout_cases)
+from sol_eval.check import MAX_DIFFERING
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.reduction import reduction_builder
@@ -35,6 +36,8 @@ class Op:
     heldout_cases: Callable
     perf_cases: list       # cases to time
     sum_size: Callable | None = None  # (*inputs) -> per element, the size of the terms of the sum it uses
+    # the share of a 16-bit output's elements that may differ from torch (rule 8 of docs/precision.md)
+    max_differing: float | None = None
     # A compute-bound op gives its FLOPs and the instruction it runs on, a key of the card's
     # flops_per_sm_clock in sol_eval/cards.py, and is then reported against that limit too.
     flops: Callable | None = None  # (*inputs, **options) -> FLOPs the op must do
@@ -160,6 +163,7 @@ def elementwise(e: ElementwiseOp) -> Op:
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + out_meta(*xs).nbytes,
               make_out=lambda *xs: empty_on(out_meta(*xs), xs[0].device),
               rule="exact" if e.exact else "relative",
+              max_differing=None if e.exact or e.torch_rounds_16_bit else MAX_DIFFERING,
               dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if wanted(c)],
               heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if wanted(c)],
               perf_cases=perf_cases)

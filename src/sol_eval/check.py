@@ -9,6 +9,12 @@ import torch
 # backward) measures every entry against the larger of itself and the size of the sum it uses.
 K = {"max_scaled": 4, "sum_scaled": 4, "relative": 2}
 
+# Rule 8 of docs/precision.md: the share of a 16-bit output's elements that may differ from
+# torch, on outputs of at least MIN_ELEMENTS_FOR_SHARE elements. On the card a correct kernel
+# differed on at most 0.018%, and a kernel that rounds every step to 16 bits on at least 11.3%.
+MAX_DIFFERING = 0.01
+MIN_ELEMENTS_FOR_SHARE = 256
+
 
 def error(x: torch.Tensor, ref: torch.Tensor, rule: str, sum_size: torch.Tensor | None = None) -> torch.Tensor:
     """Error of each element of x, in units of eps of x's dtype, over the elements where ref
@@ -36,20 +42,26 @@ def bound(e_t: torch.Tensor, rule: str) -> torch.Tensor:
     return K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0)
 
 
+def differing(y: torch.Tensor, t: torch.Tensor) -> int:
+    """How many elements of y differ from torch's t, counting NaN as equal to NaN."""
+    same = y == t
+    if y.is_floating_point():
+        same |= y.isnan() & t.isnan()
+    return (~same).sum().item()
+
+
 def compare(y: torch.Tensor, t: torch.Tensor, ref: torch.Tensor, rule: str,
-            sum_size: torch.Tensor | None = None) -> str | None:
+            sum_size: torch.Tensor | None = None, max_differing: float | None = None) -> str | None:
     """None if y passes under the op's rule, else why it fails. t is torch's result on the
-    same inputs."""
+    same inputs. With max_differing, a bf16 or fp16 y of MIN_ELEMENTS_FOR_SHARE elements or
+    more also fails if more than that share of its elements differ from torch's."""
     if y.shape != t.shape or y.dtype != t.dtype:
         return f"got {tuple(y.shape)} {y.dtype}, torch gives {tuple(t.shape)} {t.dtype}"
     if rule == "exact" or not y.is_floating_point():
         # An integer or bool result has one right answer, whatever the op's rule.
         # Values, not bits: torch's CUDA maximum(+0, -0) may return either zero, so the sign
         # of zero is not compared, and NaN payloads are not either.
-        same = y == t
-        if y.is_floating_point():
-            same |= y.isnan() & t.isnan()
-        wrong = (~same).sum().item()
+        wrong = differing(y, t)
         return f"{wrong} of {y.numel()} elements differ from torch" if wrong else None
     # A reference too large for y's dtype rounds to inf, and y must be inf there too.
     # Measured as finite, it gave torch an infinite error and so an infinite bound.
@@ -68,6 +80,12 @@ def compare(y: torch.Tensor, t: torch.Tensor, ref: torch.Tensor, rule: str,
         i = (e_y / b).nan_to_num(float("inf")).argmax()
         return (f"{bad.sum().item()} elements over the bound; worst error {e_y[i].item():.3g} ulp, "
                 f"bound {b[i].item():.3g} (torch {e_t[i].item():.3g})")
+    if (max_differing is not None and y.dtype in (torch.bfloat16, torch.float16)
+            and y.numel() >= MIN_ELEMENTS_FOR_SHARE):
+        wrong = differing(y, t)
+        if wrong > max_differing * y.numel():
+            return (f"{wrong} of {y.numel()} elements ({100 * wrong / y.numel():.2g}%) differ from torch, "
+                    f"more than {100 * max_differing:g}%")
     return None
 
 
@@ -89,7 +107,7 @@ def compare_all(op, y, references) -> str | None:
     """compare on every output, each under its own rule."""
     rules = op.rule if isinstance(op.rule, tuple) else (op.rule,)
     for i, (y, t, ref, rule, sum_size) in enumerate(zip(as_tuple(y), *references[:2], rules, references[2])):
-        failure = compare(y, t, ref, rule, sum_size)
+        failure = compare(y, t, ref, rule, sum_size, op.max_differing)
         if failure:
             return f"output {i}: {failure}" if len(rules) > 1 else failure
     return None

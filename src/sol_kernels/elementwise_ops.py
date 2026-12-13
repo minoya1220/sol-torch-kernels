@@ -35,6 +35,10 @@ class ElementwiseOp:
     # (float64 inputs, torch's float64 result) -> the reference, where torch's float64 result
     # breaks rule 6 of docs/precision.md
     fix_ref64: Callable | None = None
+    # torch's CUDA kernel rounds its steps to a 16-bit output's own type, so a kernel that
+    # computes in float32, as rule 2 asks, differs from torch on many elements; rule 8 of
+    # docs/precision.md does not apply
+    torch_rounds_16_bit: bool = False
 
 
 # The values of C's M_SQRT2, M_2_SQRTPI and M_SQRT1_2, which torch's kernels use. Products of
@@ -324,7 +328,8 @@ ELEMENTWISE_OPS = [
                   partial(aten.softplus, beta=2.0, threshold=10.0)),
     # torch's softsign is x / (x.abs() + 1) in three ops, so on integers abs and + wrap in the
     # integer type before the division
-    ElementwiseOp("softsign", 1, lambda a: a / (cute.math.abs(a) + 1.0), copy_out(F.softsign), int_inputs=False),
+    ElementwiseOp("softsign", 1, lambda a: a / (cute.math.abs(a) + 1.0), copy_out(F.softsign), int_inputs=False,
+                  torch_rounds_16_bit=True),
     ElementwiseOp("mish", 1, lambda a: a * cute.math.tanh(cute.math.log1p(cute.math.exp(a))), aten.mish),
     ElementwiseOp("hardsigmoid", 1, lambda a: minimum(maximum(a + 3.0, 0.0), 6.0) * ONE_SIXTH, aten.hardsigmoid),
     ElementwiseOp("hardswish", 1, lambda a: a * minimum(maximum(a + 3.0, 0.0), 6.0) * ONE_SIXTH, aten.hardswish),
@@ -335,8 +340,10 @@ ELEMENTWISE_OPS = [
     # torch's float32 results there were within an ulp, so the bound of 2 failed them.
     ElementwiseOp("threshold_backward", 2, lambda dy, y: select(y <= 0, 0, dy),
                   grad_input(partial(aten.threshold_backward, threshold=0)), exact=True),
-    ElementwiseOp("sigmoid_backward", 2, lambda dy, y: dy * (1.0 - y) * y, grad_input(aten.sigmoid_backward)),
-    ElementwiseOp("tanh_backward", 2, lambda dy, y: dy * (1.0 - y * y), grad_input(aten.tanh_backward)),
+    ElementwiseOp("sigmoid_backward", 2, lambda dy, y: dy * (1.0 - y) * y, grad_input(aten.sigmoid_backward),
+                  torch_rounds_16_bit=True),
+    ElementwiseOp("tanh_backward", 2, lambda dy, y: dy * (1.0 - y * y), grad_input(aten.tanh_backward),
+                  torch_rounds_16_bit=True),
     # silu's derivative is negative where exp underflows (1 + x < 0 there); the others' positive
     ElementwiseOp("silu_backward", 2, silu_backward, grad_input(aten.silu_backward),
                   fix_ref64=inf_dy_where_exp_underflows(-1.0)),

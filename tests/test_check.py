@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from sol_eval.cases import Case, ReductionCase, make_reduction_input
-from sol_eval.check import bound, compare, error
+from sol_eval.check import MAX_DIFFERING, MIN_ELEMENTS_FOR_SHARE, bound, compare, error
 from sol_eval.ops import NORM_EPS, OPS
 from sol_kernels.elementwise_ops import SELU_ALPHA, SELU_SCALE
 
@@ -377,3 +377,33 @@ def test_flushing_subnormals_fails(dtype):
     flushed = torch.where(t.abs() < torch.finfo(dtype).tiny, 0, t)
     assert compare(t.clone(), t, ref, "relative") is None
     assert over_bound(flushed, t, ref, "relative") >= 2
+
+
+@pytest.mark.parametrize("name", ["sigmoid", "silu", "softplus", "selu", "hypot"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_16_bit_steps_fail_the_share_of_differing_elements(name, dtype):
+    # rule 8: steps in the output's own 16-bit type stay within the per-element bound on bf16
+    # outputs, but differ from torch on many more elements than MAX_DIFFERING allows. This
+    # compares with CPU torch; logit_backward is left out because CPU torch rounds it
+    # differently from CUDA torch (9.9% of bf16 elements), which the card run checks.
+    op = OPS[name]
+    assert op.max_differing == MAX_DIFFERING
+    xs = op.make_inputs(Case(63, 1021, dtype), torch.Generator().manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    ref = op.ref64(*xs)
+    for steps, passes in [(kernel_steps(lambda v: v), True), (kernel_steps(steps_in(dtype)), False)]:
+        y = steps[name](*(x.float() for x in xs)).to(t.dtype)
+        failure = compare(y, t, ref, "relative", max_differing=op.max_differing)
+        assert (failure is None) == passes, failure
+
+
+def test_the_share_check_skips_small_outputs_and_ops_torch_rounds_in_16_bit():
+    t = torch.ones(MIN_ELEMENTS_FOR_SHARE - 1, dtype=torch.bfloat16)
+    y = t.clone()
+    y[:10] = 1.0078125  # one bf16 ulp above 1, within the bound of 2
+    assert compare(y, t, t.double(), "relative", max_differing=MAX_DIFFERING) is None
+    t, y = torch.cat([t, t[:1]]), torch.cat([y, t[:1]])
+    assert "differ from torch" in compare(y, t, t.double(), "relative", max_differing=MAX_DIFFERING)
+    for name in ("tanh_backward", "sigmoid_backward", "softsign"):
+        assert OPS[name].max_differing is None
