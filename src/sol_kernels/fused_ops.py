@@ -220,6 +220,22 @@ def ce_window_ns_fast(s, xs, i0):
 # reduction.py calls the picker when it builds, so FAST on and off are separate compiled kernels
 WINDOW_UPDATES["cross_entropy_rows_ns"] = lambda: ce_window_ns_fast if FAST else ce_window_ns
 
+def ce_window(s, xs, i0):
+    """CE_ROWS's state (with the label-smoothing sum) with a whole window folded in: as
+    ce_window_ns, plus the window's sum of logits added to s[3]."""
+    m, e, tl, t = ce_window_ns((s[0], s[1], s[2], s[4]), xs, i0)
+    w = xs[0][0]
+    for v in xs[0][1:]:
+        w = w + v
+    return m, e, tl, s[3] + w, t
+
+
+def ce_window_fast(s, xs, i0):
+    return ce_window(s, xs, i0)
+
+
+WINDOW_UPDATES["cross_entropy_rows"] = lambda: ce_window_fast if FAST else ce_window
+
 CE_ROWS = ReductionOp("cross_entropy_rows", (Float32,) * 5,
                       lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
                       ce_update, ce_combine, ce_finish, None, reduce_inputs=2)

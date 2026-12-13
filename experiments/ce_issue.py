@@ -1,6 +1,8 @@
 """Cutting per-element instructions in cross-entropy forward. Times PR 20's CE forward as built
 today against variants, torch.compile and torch, interleaved, at 4194 x 32000 bf16, and checks
-each variant against the float64 reference with the harness's own rule.
+each variant against the float64 reference with the harness's own rule, printing the worst
+error against the bound. The third case has label smoothing 0.1, which keeps the row's sum:
+there lean and window use the five-part state, and the no-smoothing switch has no effect.
 
 Variants (module switches on this scratch branch; registers from ptxas, sm_120a):
 - builder: as today. 117 regs.
@@ -19,7 +21,7 @@ import torch
 
 import sol_kernels.fused_ops as fo
 import sol_kernels.reduction as red
-from sol_eval.check import compare_all
+from sol_eval.check import K, compare_all, error
 from sol_eval.fused import CE_FWD, ce_case
 from sol_eval.measure import measure
 
@@ -33,6 +35,19 @@ VARIANTS = {  # MIN_BLOCKS, LEAN, NO_SMOOTHING_OP, WINDOW, FAST
 ROUNDS = 5
 
 
+def worst_against_bound(op, out, references):
+    """Per output under an error rule: the largest error in ulp, and the largest error over
+    its bound (the harness passes an output when this is at most 1)."""
+    parts = []
+    for i, (y, t, ref, rule, size) in enumerate(zip(out, *references[:2], op.rule, references[2])):
+        if rule == "exact":
+            continue
+        e_y, e_t = error(y, ref, rule, size), error(t, ref, rule, size)
+        bound = K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0)
+        parts.append(f"out{i} worst {e_y.max().item():.3g} ulp, worst/bound {(e_y / bound).max().item():.3g}")
+    return "; ".join(parts)
+
+
 def set_switches(minb, lean, ns, window, fast):
     red.UNROLL, red.MIN_BLOCKS, red.LEAN, red.WINDOW = 1, minb, lean, window
     fo.NO_SMOOTHING_OP, fo.FAST = ns, fast
@@ -40,6 +55,7 @@ def set_switches(minb, lean, ns, window, fast):
 
 op = CE_FWD
 cases = [ce_case(2**27 // v, v, torch.bfloat16) for v in (32000, 128256)]
+cases.append(ce_case(2**27 // 128256, 128256, torch.bfloat16, label_smoothing=0.1))  # the smoothing path
 for case in cases:
     gen = torch.Generator("cuda").manual_seed(case.seed)
     inputs = op.make_inputs(case, gen)
@@ -65,6 +81,7 @@ for case in cases:
         failure = compare_all(op, out, references)
         print(f"{name:>12}: equal to the builder: {same}; harness check: {failure or 'pass'}; "
               f"loss {out[0].item():.6f}, max |lse - builder| {(out[1] - base[1]).abs().max().item():.3g}")
+        print(f"{'':>12}  {worst_against_bound(op, out, references)}")
 
     compiled = torch.compile(lambda *xs: op.torch_call(*xs, **options), dynamic=False, fullgraph=True)
     compiled(*inputs)
