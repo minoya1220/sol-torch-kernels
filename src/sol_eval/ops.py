@@ -10,14 +10,20 @@ from math import prod
 
 import torch
 
-from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
-                            heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
-                            reduction_dev_cases, reduction_heldout_cases)
+from sol_eval.cases import (DTYPES, MOVE_DTYPES, Case, ReductionCase, dev_cases, elementwise_dev_cases,
+                            elementwise_heldout_cases, heldout_cases, make_input, make_reduction_input, make_tensor,
+                            move_dev_cases, move_heldout_cases, norm_dev_cases, norm_heldout_cases, reduction_dev_cases,
+                            reduction_heldout_cases, softmax_dev_cases)
+from sol_kernels.copy import copy_builder
+from sol_kernels.copy_ops import COPY_OPS, CopyOp
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, REDUCTION_OPS, RMS_NORM, ReductionOp, softmax_bwd_builder,
                                        softmax_fwd_builder)
+from sol_kernels.scan import scan_builder
+from sol_kernels.scan_ops import MASKED_SELECT, SCAN_OPS, ScanOp
+from sol_kernels.scatter import embedding_backward_builder, scatter_reduce_builder
 
 
 @dataclass(frozen=True)
@@ -42,6 +48,9 @@ class Op:
     # Keyword arguments of the call that are not tensors, such as a reduction's dim and
     # keepdim. They go to build, torch_fn, torch_call, ref64, sum_size, make_out and nbytes.
     options: Callable = lambda case: {}
+    # torch's call to time, (*inputs, out=, **options) -> its result, where torch_call cannot be
+    # captured in a graph: masked_select waits on the device to size its output.
+    torch_timed: Callable | None = None
 
 
 # 2^27 bf16 elements is 256 MiB per tensor, far above L2, while the float64
@@ -341,6 +350,345 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+
+# Copies, indexing, scatters and scans. A case is a ReductionCase: the input's shape, dtype,
+# layout and values, and the dim the op works along. Index tensors come from the case's
+# generator. Along a dim of n elements an index has n // 2 + 1 entries, so that some places are
+# named twice and some never.
+def index_count(n: int) -> int:
+    return n // 2 + 1 if n else 0
+
+
+def with_dim(shape, dim, k) -> tuple:
+    """shape with its size along dim set to k."""
+    shape = list(shape)
+    shape[dim] = k
+    return tuple(shape)
+
+
+def random_index(gen, shape, low, high):
+    if high <= low:  # nothing to name: only an empty index is valid
+        return torch.zeros(shape, dtype=torch.int64, device=gen.device)
+    return torch.randint(low, high, shape, generator=gen, device=gen.device)
+
+
+def another(case, gen, shape=None):
+    """One more contiguous input like the case's, for the ops that take several."""
+    return make_reduction_input(replace(case, shape=shape or case.shape, layout="contiguous"), gen)
+
+
+def one_input(case, gen):
+    return (make_reduction_input(case, gen),)
+
+
+def cat_inputs(case, gen):
+    n = case.shape[case.dim]
+    return (make_reduction_input(case, gen), another(case, gen, with_dim(case.shape, case.dim, index_count(n))),
+            another(case, gen, with_dim(case.shape, case.dim, 1)))
+
+
+def stack_inputs(case, gen):
+    return make_reduction_input(case, gen), another(case, gen), another(case, gen)
+
+
+def expand_inputs(case, gen):
+    return (make_reduction_input(replace(case, shape=with_dim(case.shape, case.dim, 1)), gen),)
+
+
+def gather_inputs(case, gen, wrap=False):
+    """x and an index of x's shape but index_count(n) along dim; with wrap, entries lie in
+    [-2n, 2n), since take_along_dim takes every index modulo n."""
+    x = make_reduction_input(case, gen)
+    n = x.shape[case.dim]
+    return x, random_index(gen, with_dim(x.shape, case.dim, index_count(n)), -2 * n if wrap else 0, 2 * n if wrap else n)
+
+
+def index_select_inputs(case, gen):
+    x = make_reduction_input(case, gen)
+    n = x.shape[case.dim]
+    return x, random_index(gen, (index_count(n),), 0, n)
+
+
+def embedding_inputs(case, gen):
+    """indices of shape (3, V // 2 + 1) into a weight of the case's shape (V, D)."""
+    weight = make_reduction_input(case, gen)
+    n = weight.shape[0]
+    return random_index(gen, (3, index_count(n)), 0, n), weight
+
+
+def scatter_inputs(case, gen):
+    """x, an index that names no place twice, and src of the index's shape. Where two src
+    elements land on one place, which one wins is undefined in torch."""
+    x = make_reduction_input(case, gen)
+    dim, n = case.dim % x.dim(), x.shape[case.dim]
+    perm = torch.rand(x.shape, generator=gen, device=gen.device).argsort(dim)  # a permutation per line
+    index = perm.narrow(dim, 0, index_count(n) if n else 0).contiguous()
+    return x, index, another(case, gen, tuple(index.shape))
+
+
+def dim_option(case):
+    return {"dim": case.dim}
+
+
+def no_options(case):
+    return {}
+
+
+def repeat_options(case):
+    return {"repeats": (2,) + tuple(3 if d == case.dim % len(case.shape) else 1 for d in range(len(case.shape)))}
+
+
+def flip_options(case):
+    return {"dims": tuple(range(len(case.shape))) if case.dim is None else (case.dim,)}
+
+
+def roll_options(case):
+    if case.dim is None:
+        return {"shifts": (prod(case.shape) // 3 + 1,), "dims": None}
+    return {"shifts": (case.shape[case.dim] // 3 + 1,), "dims": (case.dim,)}
+
+
+# per copy op: how to make its inputs for a case, and its options
+COPY_INPUTS = {
+    "contiguous": (one_input, no_options),
+    "cat": (cat_inputs, dim_option),
+    "stack": (stack_inputs, dim_option),
+    "expand_copy": (expand_inputs, lambda case: {"size": case.shape}),
+    "repeat": (one_input, repeat_options),
+    "flip": (one_input, flip_options),
+    "roll": (one_input, roll_options),
+    "index_select": (index_select_inputs, dim_option),
+    "gather": (gather_inputs, dim_option),
+    "take_along_dim": (lambda case, gen: gather_inputs(case, gen, wrap=True), dim_option),
+    "embedding": (embedding_inputs, no_options),
+    "scatter": (scatter_inputs, dim_option),
+}
+
+
+def first_out(torch_call):
+    """An empty output laid out as torch lays out its result, which for some ops keeps the
+    input's strides."""
+    def make_out(*xs, **o):
+        t = as_tuple(torch_call(*(x.to("meta") for x in xs), **o))
+        outs = tuple(torch.empty_strided(u.shape, u.stride(), dtype=u.dtype, device=xs[0].device) for u in t)
+        return outs if len(outs) > 1 else outs[0]
+    return make_out
+
+
+def copy_result(torch_call):
+    """torch in the kernels' call form: its result copied into out."""
+    def torch_fn(*xs, out, **o):
+        for y, t in zip(as_tuple(out), as_tuple(torch_call(*xs, **o))):
+            y.copy_(t)
+    return torch_fn
+
+
+def in_float64(torch_call):
+    def ref64(*xs, **o):
+        return torch_call(*(x.double() if x.is_floating_point() else x for x in xs), **o)
+    return ref64
+
+
+def total_bytes(make_out):
+    """Every input read once and every output written once."""
+    def nbytes(*xs, **o):
+        return sum(x.nbytes for x in xs) + sum(t.nbytes for t in as_tuple(make_out(*xs, **o)))
+    return nbytes
+
+
+def move(name, make_inputs, options, torch_call, build, rule, dtypes, perf_cases, *, nbytes=None, sum_size=None,
+         make_out=None, torch_fn=None) -> Op:
+    """The harness op for a copy, an indexing op, a scatter or a scan, checked on the cases
+    torch takes: a flip of every dim but not a gather, and so on."""
+    make_out = make_out or first_out(torch_call)
+
+    def wanted(case):
+        small = replace(case, shape=tuple(min(n, 3) for n in case.shape), layout="contiguous")
+        try:
+            torch_call(*make_inputs(small, torch.Generator()), **options(small))
+        except (RuntimeError, IndexError, TypeError):
+            return False
+        return True
+
+    return Op(name, build, make_inputs, torch_fn or copy_result(torch_call), torch_call, in_float64(torch_call),
+              nbytes=nbytes or total_bytes(make_out), make_out=make_out, rule=rule,
+              dev_cases=lambda: [c for c in move_dev_cases(dtypes) if wanted(c)],
+              heldout_cases=lambda: [c for c in move_heldout_cases(dtypes) if wanted(c)],
+              perf_cases=perf_cases, sum_size=sum_size, options=options)
+
+
+# bf16 at 2^27 elements, along the last dim and the first, and a transposed input
+COPY_PERF_CASES = [ReductionCase((2**14, 2**13), -1, torch.bfloat16), ReductionCase((2**14, 2**13), 0, torch.bfloat16),
+                   ReductionCase((2**13, 2**14), -1, torch.bfloat16, layout="transposed")]
+GATHERS = ("index_select", "gather", "take_along_dim", "embedding")
+
+
+def copy_op(c: CopyOp) -> Op:
+    make_inputs, options = COPY_INPUTS[c.name]
+    make_out = first_out(c.torch_call)
+
+    def build(*xs, **o):
+        out = make_out(*(x.to("meta") for x in xs), **o)
+        return copy_builder(c.pieces(*xs, out, **o), *xs, out)
+
+    def gather_bytes(*xs, **o):
+        """The index and the output, and of the input at most every element and at most one per
+        output element."""
+        x, index = (xs[1], xs[0]) if c.name == "embedding" else xs[:2]
+        out = make_out(*xs, **o)
+        return index.nbytes + out.nbytes + min(x.nbytes, out.nbytes)
+
+    perf = COPY_PERF_CASES
+    if c.name == "repeat":  # its output is six times its input
+        perf = [ReductionCase((2**12, 2**12), -1, torch.bfloat16)]
+    elif c.name == "embedding":
+        perf = [ReductionCase((2**17, 2**10), None, torch.bfloat16)]
+    return move(c.name, make_inputs, options, c.torch_call, build, "exact", MOVE_DTYPES, perf,
+                nbytes=gather_bytes if c.name in GATHERS else None, make_out=make_out)
+
+
+
+# The size of the terms each float output of a scan depends on, as for the reductions. None of
+# them grows with the count of elements so far, since a correct float32 algorithm's error does not
+# (rule 7 of docs/precision.md): a cumsum carries a float32 sum's error of the terms so far, a
+# cumprod a float32 rounding of itself, as the kernel carries each product's rounding error, and a
+# logcumsumexp m + log(s), for the running max m and a sum s of positive terms, a float32 rounding
+# of the larger of 1 and |m|: log(s) is rounded at the size of |m - result|, so where the result
+# passes through 0 below a max of -8, a scale of 1 failed a correct float32 kernel.
+# A bound that grew with the count let a stretch's carry kept in 16 bits pass on long lines.
+SCAN_SUM_SIZES = {
+    "cumsum": lambda x, dim: x.abs().cumsum(dim),
+    "cumprod": lambda x, dim: x.cumprod(dim).abs(),
+    "logcumsumexp": lambda x, dim: x.cummax(dim).values.abs().clamp_min(1),
+}
+# bf16 at 2^27 elements: rows, a few very long rows (the split path), columns, and one line
+SCAN_PERF_CASES = [ReductionCase((2**15, 2**12), -1, torch.bfloat16), ReductionCase((2**4, 2**23), -1, torch.bfloat16),
+                   ReductionCase((2**12, 2**15), 0, torch.bfloat16), ReductionCase((2**27,), 0, torch.bfloat16)]
+
+
+def scan(op: ScanOp) -> Op:
+    make_out = first_out(op.torch_call)
+
+    def build(x, dim):
+        return scan_builder(op, x, dim=dim, outs_like=as_tuple(make_out(x.to("meta"), dim=dim)))
+
+    def sum_size(x, dim):
+        return SCAN_SUM_SIZES[op.name](x.double(), dim)
+
+    rule = "sum_scaled" if op.name in SCAN_SUM_SIZES else ("exact",) * len(as_tuple(make_out(torch.empty(2), dim=0)))
+    return move(op.name, one_input, dim_option, op.torch_call, build, rule, DTYPES, SCAN_PERF_CASES,
+                sum_size=sum_size if op.name in SCAN_SUM_SIZES else None, make_out=make_out)
+
+
+def masked_select_inputs(case, gen):
+    """x and a mask with exactly half its elements set, so that the output's size is the same
+    for every seed, as the graph replay needs."""
+    x = make_reduction_input(case, gen)
+    mask = torch.zeros(x.numel(), dtype=torch.bool, device=gen.device)
+    mask[torch.randperm(x.numel(), generator=gen, device=gen.device)[:x.numel() // 2]] = True
+    return x, mask.view(x.shape)
+
+
+def masked_select_out(x, mask):  # its size depends on the mask, so meta tensors cannot give it
+    return torch.empty(int(mask.broadcast_to(x.shape).sum()), dtype=x.dtype, device=x.device)
+
+
+def masked_select_timed(x, mask, *, out):
+    """torch's masked_select with the output's size known, as the kernel has it: the harness
+    counts the mask on the host before either is timed, so neither waits on the device."""
+    where = torch.nonzero_static(mask.broadcast_to(x.shape).reshape(-1), size=out.numel())[:, 0]
+    return torch.index_select(x.reshape(-1), 0, where)
+
+
+MASKED_SELECT_OP = replace(move(
+    "masked_select", masked_select_inputs, lambda case: {}, MASKED_SELECT.torch_call,
+    lambda x, mask: scan_builder(MASKED_SELECT, x, mask, dim=None, outs_like=(masked_select_out(x, mask),)),
+    "exact", MOVE_DTYPES, [ReductionCase((2**14, 2**13), None, torch.bfloat16)], make_out=masked_select_out),
+    torch_timed=masked_select_timed)
+
+
+# Scatter reductions. torch's CUDA scatter_add on bf16 and fp16 adds in that dtype, which rule 2
+# of docs/precision.md fails, so torch's result in the check is its float32 result rounded to
+# the input's dtype. The timed torch call is torch's own at the input's dtype.
+def in_float32(torch_call):
+    def torch_fn(*xs, out, **o):
+        out.copy_(torch_call(*(x.float() if x.is_floating_point() else x for x in xs), **o))
+    return torch_fn
+
+
+def scatter_sum_size(x, index, src, dim, reduce, include_self):
+    """A sum carries a float32 sum's error of its terms, and a mean that divided by the count;
+    a product of k factors up to (k - 1) / 2 float32 ulps of itself, as cumprod's."""
+    x, src = x.double(), src.double()
+    ones = torch.ones_like(src)
+    count = torch.zeros_like(x).scatter_add(dim, index, ones) + int(include_self)
+    if reduce == "prod":
+        r = torch.scatter_reduce(x, dim, index, src, "prod", include_self=include_self)
+        return (count - 1).clamp_min(0) / 2 * r.abs()
+    size = torch.zeros_like(x).scatter_add(dim, index, src.abs())
+    if include_self:  # not x.abs() * include_self, which is NaN where x is inf
+        size = size + x.abs()
+    return size / count.clamp_min(1) if reduce == "mean" else size
+
+
+def scatter_reduce_inputs(case, gen):
+    """x, an index that names some places several times and some never, and src."""
+    x, index = gather_inputs(case, gen)
+    return x, index, another(case, gen, tuple(index.shape))
+
+
+def scatter_reduce_op(name, reduce, include_self) -> Op:
+    def torch_call(x, index, src, dim):
+        if name == "scatter_add":
+            return torch.scatter_add(x, dim, index, src)
+        return torch.scatter_reduce(x, dim, index, src, reduce, include_self=include_self)
+
+    def build(x, index, src, dim):
+        return scatter_reduce_builder(x, index, src, dim=dim, reduce=reduce, include_self=include_self)
+
+    def sum_size(x, index, src, dim):
+        return scatter_sum_size(x, index, src, dim, reduce, include_self)
+
+    exact = reduce in ("amax", "amin")
+    return move(name, scatter_reduce_inputs, dim_option, torch_call, build, "exact" if exact else "sum_scaled", DTYPES,
+                COPY_PERF_CASES[:2], sum_size=None if exact else sum_size, torch_fn=None if exact else in_float32(torch_call))
+
+
+# scatter_add is scatter_reduce's sum with self included
+SCATTER_OPS = [scatter_reduce_op("scatter_add", "sum", True), scatter_reduce_op("scatter_reduce_sum_exclude_self", "sum", False)] + [
+    scatter_reduce_op(f"scatter_reduce_{reduce}" + ("" if include_self else "_exclude_self"), reduce, include_self)
+    for reduce in ("prod", "mean", "amax", "amin") for include_self in (True, False)]
+
+
+def num_weights(grad) -> int:
+    return index_count(prod(grad.shape[:-1]))
+
+
+def embedding_backward_inputs(case, gen):
+    """The output's gradient, of the case's shape (..., D), and an index per row of it into
+    V = rows // 2 + 1 weight rows."""
+    grad = make_reduction_input(case, gen)
+    return grad, random_index(gen, tuple(grad.shape[:-1]), 0, num_weights(grad))
+
+
+def embedding_backward(grad, indices):
+    if grad.shape[-1] == 0:  # torch's CUDA kernel faults with an illegal address on rows of no elements
+        return grad.new_zeros(num_weights(grad), 0)
+    return torch.ops.aten.embedding_dense_backward(grad, indices, num_weights(grad), -1, False)
+
+
+def embedding_backward_size(grad, indices):
+    D = grad.shape[-1]
+    return torch.zeros(num_weights(grad), D, dtype=torch.float64, device=grad.device).index_add(
+        0, indices.flatten(), grad.double().abs().reshape(indices.numel(), D))
+
+
+EMBEDDING_BACKWARD_OP = move(
+    "embedding_backward", embedding_backward_inputs, no_options, embedding_backward,
+    lambda grad, indices: embedding_backward_builder(grad, indices, num_weights(grad)), "sum_scaled", DTYPES,
+    [ReductionCase((2**17, 2**10), None, torch.bfloat16)], sum_size=embedding_backward_size,
+    torch_fn=in_float32(embedding_backward))
+
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
@@ -351,4 +699,6 @@ OPS = {
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
     "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
     "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
-} | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
+} | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS} | {
+    c.name: copy_op(c) for c in COPY_OPS} | {o.name: scan(o) for o in SCAN_OPS} | {o.name: o for o in SCATTER_OPS} | {
+    "masked_select": MASKED_SELECT_OP, "embedding_backward": EMBEDDING_BACKWARD_OP}

@@ -63,6 +63,13 @@ def remainder(a, b):
     return select((mod != 0.0) & ((b < 0.0) != (mod < 0.0)), mod + b, mod)
 
 
+def masked_fill(x, mask, *, out=None):
+    """x.masked_fill(mask, -inf), the fill attention masks use."""
+    if out is None:
+        return torch.masked_fill(x, mask, -float("inf"))
+    return aten.masked_fill.Scalar_out(x, mask, -float("inf"), out=out)
+
+
 ELEMENTWISE_OPS = [
     # arithmetic
     ElementwiseOp("neg", 1, lambda a: -a, torch.neg, exact=True),
@@ -95,6 +102,8 @@ ELEMENTWISE_OPS = [
     ElementwiseOp("gt", 2, lambda a, b: a > b, torch.gt, exact=True),
     ElementwiseOp("ge", 2, lambda a, b: a >= b, torch.ge, exact=True),
     ElementwiseOp("where", 3, lambda c, a, b: select(c != 0.0, a, b), torch.where, bool_inputs=(0,), exact=True),
+    ElementwiseOp("masked_fill", 2, lambda x, m: select(m != 0.0, -float("inf"), x), masked_fill, bool_inputs=(1,),
+                  exact=True),
     ElementwiseOp("clamp", 3, lambda x, lo, hi: minimum(maximum(x, lo), hi), torch.clamp, exact=True),
     # activations
     ElementwiseOp("relu", 1, lambda a: maximum(a, 0.0), aten.relu, exact=True),

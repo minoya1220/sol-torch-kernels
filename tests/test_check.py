@@ -284,3 +284,186 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
         assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
     assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
+
+
+def scan_case(name, values, dtype, n=4099, rows=63):
+    """Rows of a scan op's own inputs, torch's result, the reference and the sum sizes."""
+    op = OPS[name]
+    (x,) = op.make_inputs(ReductionCase((rows, n), -1, dtype, values=values), torch.Generator().manual_seed(0))
+    o = {"dim": -1}
+    t = op.make_out(x, **o)
+    op.torch_fn(x, out=t, **o)
+    return x, t, op.ref64(x, **o), op.sum_size(x, **o)
+
+
+def scan_in(x, step, dtype, chains=1):
+    """An inclusive scan along the last dim with the running state kept in dtype. With chains > 1,
+    the row is cut into `chains` stretches, each scanned from the identity, and each stretch's
+    result then combined with the total of the stretches before it, as a multi-block kernel does."""
+    x = x.float()
+    out = torch.empty_like(x)
+    cut = -(-x.shape[1] // chains)
+    carry = None
+    for start in range(0, x.shape[1], cut):
+        s = None
+        for k in range(start, min(start + cut, x.shape[1])):
+            s = x[:, k].to(dtype).float() if s is None else step(s, x[:, k]).to(dtype).float()
+            out[:, k] = s if carry is None else step(carry, s).to(dtype).float()
+        carry = out[:, min(start + cut, x.shape[1]) - 1]
+    return out
+
+
+def test_a_float32_cumsum_in_another_order_passes_and_a_16_bit_one_fails():
+    for dtype in (torch.bfloat16, torch.float32):
+        x, t, ref, sum_size = scan_case("cumsum", "normal", dtype)
+        y = scan_in(x, torch.add, torch.float32, chains=16).to(dtype)
+        assert compare(y, t, ref, "sum_scaled", sum_size) is None
+        assert over_bound(scan_in(x, torch.add, torch.bfloat16).to(dtype), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def scan_states(x, elem, combine, finish, dtype=torch.float32, chains=64, carry_dtype=None):
+    """An inclusive scan along the last dim of a state, as a multi-block kernel takes it: the row
+    is cut into `chains` stretches, each folded from its first element, and each result combined
+    with the state of the stretches before it, the carry. The state is kept in dtype, and the
+    carry in carry_dtype if given."""
+    x = x.float()
+    n = x.shape[1]
+    cut = -(-n // chains)
+
+    def kept(state, d):
+        return tuple(t.to(d).float() for t in state)
+
+    out = torch.empty_like(x)
+    carry = None
+    for start in range(0, n, cut):
+        s = None
+        for k in range(start, min(start + cut, n)):
+            s = elem(x[:, k]) if s is None else kept(combine(s, elem(x[:, k])), dtype)
+            out[:, k] = finish(s if carry is None else combine(carry, s))
+        carry = kept(s if carry is None else combine(carry, s), carry_dtype or dtype)
+    return out
+
+
+def prod_with_error(a, b):
+    """(p, c): a product and the rounding error of the products so far, which an fma gives."""
+    p = a[0] * b[0]
+    return p, (a[0].double() * b[0].double() - p.double()).float() + (a[0] * b[1] + a[1] * b[0])
+
+
+PROD = (lambda v: (v, torch.zeros_like(v)), prod_with_error, lambda s: s[0] + s[1])
+
+
+def lse_combine(a, b):
+    m = torch.maximum(a[0], b[0])
+    return m, a[1] * (a[0] - m).exp() + b[1] * (b[0] - m).exp()
+
+
+LSE = (lambda v: (v, torch.ones_like(v)), lse_combine, lambda s: s[0] + s[1].log())
+
+
+def test_a_float32_cumprod_in_another_order_passes_and_a_16_bit_one_fails():
+    # factors near 1, so that the products neither vanish nor overflow along 4099 elements
+    x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32)
+    assert compare(scan_states(x, *PROD), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_states(x, *PROD, dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def split_with_carry(x, scan64, combine64, carry_dtype, chains=256):
+    """A split line as a multi-block kernel takes it, with each stretch's own scan exact and the
+    carry, the state of the stretches before, kept in carry_dtype."""
+    x = x.double()
+    out = torch.empty_like(x)
+    cut = -(-x.shape[1] // chains)
+    carry = None
+    for start in range(0, x.shape[1], cut):
+        s = scan64(x[:, start:start + cut])
+        out[:, start:start + cut] = s if carry is None else combine64(carry[:, None], s)
+        total = s[:, -1] if carry is None else combine64(carry, s[:, -1])
+        carry = total.to(carry_dtype).double()
+    return out.float()
+
+
+# On split lines of 2^20 + 3, as in the dev cases. The review found that the old bounds, which
+# grew with the count of elements, let a carry kept in bf16 pass at 0.40 (cumprod) and 0.28
+# (logcumsumexp) of them. The right carry here is float64, standing in for the kernel's: a float32
+# product with its rounding error, or logcumsumexp's float32 (max, sum) state taken to the log once.
+def test_a_cumprod_with_a_16_bit_carry_fails():
+    x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32, n=2**20 + 3, rows=2)
+    split = lambda d: split_with_carry(x, lambda v: v.cumprod(-1), torch.mul, d)
+    assert compare(split(torch.float64), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(split(torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_a_cumprod_a_few_ulps_off_fails():
+    # The bound is 4 float32 ulps of the product, at any count of factors: a correct float32
+    # algorithm carries each product's rounding error.
+    x, t, ref, sum_size = scan_case("cumprod", "near_one", torch.float32, n=8)
+    y = t.clone()
+    y[:, -1] *= 1 + 16 * torch.finfo(torch.float32).eps
+    assert compare(y, t, ref, "sum_scaled", sum_size) is not None
+
+
+def test_a_float32_logcumsumexp_in_another_order_passes_and_a_16_bit_one_fails():
+    x, t, ref, sum_size = scan_case("logcumsumexp", "normal", torch.float32)
+    assert compare(scan_states(x, *LSE), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_states(x, *LSE, dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def test_a_logcumsumexp_with_a_16_bit_carry_fails():
+    x, t, ref, sum_size = scan_case("logcumsumexp", "normal", torch.float32, n=2**20 + 3, rows=2)
+    split = lambda d: split_with_carry(x, lambda v: v.logcumsumexp(-1), torch.logaddexp, d)
+    assert compare(split(torch.float64), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(split(torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+# Values near -8: the result passes through 0 near the 3000th element, far below its max. The
+# kernel rounds log(s), of size |m - result|, then adds m, so near 0 its error is a rounding of 8,
+# not of the result. The review found that a sum size of 1 failed a correct float32 kernel there at
+# 1.22 to 1.29 times the bound (1.75 here); the sum size is now the larger of 1 and |running max|,
+# which puts it at 0.22 and still fails a bf16 state by thousands of times.
+def test_a_float32_logcumsumexp_through_0_passes_and_a_16_bit_one_fails():
+    x, t, ref, sum_size = scan_case("logcumsumexp", "below_zero", torch.float32)
+    assert (ref[:, 0] < -7).all() and (ref[:, -1] > 0).all()
+    assert compare(scan_states(x, *LSE), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scan_states(x, *LSE, dtype=torch.bfloat16), t, ref, "sum_scaled", sum_size) >= 2
+
+
+# With no float32 output the kernel runs each op without its error terms (ScanOp.narrow). A float32
+# state there passes, and a bf16 state fails, on the bf16 rows of the dev cases.
+def test_a_16_bit_output_from_a_float32_state_passes_and_from_a_16_bit_one_fails():
+    plain_prod = (lambda v: (v,), lambda a, b: (a[0] * b[0],), lambda s: s[0])
+    for name, values, n, state in (("cumprod", "near_one", 4099, plain_prod), ("logcumsumexp", "normal", 65536, LSE)):
+        x, t, ref, sum_size = scan_case(name, values, torch.bfloat16, n=n)
+        assert compare(scan_states(x, *state).bfloat16(), t, ref, "sum_scaled", sum_size) is None
+        assert over_bound(scan_states(x, *state, dtype=torch.bfloat16).bfloat16(), t, ref, "sum_scaled", sum_size) >= 2
+
+
+def scatter_add_case():
+    """1024 src rows scattered into 4 rows: about 256 terms per place."""
+    op = OPS["scatter_add"]
+    gen = torch.Generator().manual_seed(0)
+    x = torch.randn(4, 64, generator=gen).bfloat16()
+    index = torch.randint(0, 4, (1024, 64), generator=gen)
+    src = torch.randn(1024, 64, generator=gen).bfloat16()
+    o = {"dim": 0}
+    t = op.make_out(x, index, src, **o)
+    op.torch_fn(x, index, src, out=t, **o)
+    return x, index, src, t, op.ref64(x, index, src, **o), op.sum_size(x, index, src, **o)
+
+
+def scatter_add_in(x, index, src, dtype, order):
+    """scatter_add along dim 0 with each place's running sum kept in dtype, adding the src rows
+    in the given order, as atomics might land."""
+    out = x.to(dtype).clone()
+    for i in order.tolist():
+        out.scatter_add_(0, index[i:i + 1], src[i:i + 1].to(dtype))
+    return out.to(x.dtype)
+
+
+def test_a_float32_scatter_add_in_any_order_passes_and_a_16_bit_one_fails():
+    # torch's own CUDA scatter_add on bf16 adds in bf16, so the check takes torch's float32
+    # result rounded to bf16 as torch's result, and a bf16 accumulation fails against it.
+    x, index, src, t, ref, sum_size = scatter_add_case()
+    order = torch.randperm(1024, generator=torch.Generator().manual_seed(1))
+    assert compare(scatter_add_in(x, index, src, torch.float32, order), t, ref, "sum_scaled", sum_size) is None
+    assert over_bound(scatter_add_in(x, index, src, torch.bfloat16, order), t, ref, "sum_scaled", sum_size) >= 2
