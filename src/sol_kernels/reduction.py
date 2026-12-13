@@ -38,7 +38,8 @@ writes its team's state to a workspace, and a second kernel merges the splits an
 
 A fused op (one with an `epilogue`) runs in the inner mode with one line per row and no split.
 After the team has merged its state, every thread of the team finishes it and writes the
-full-size output over the row. The first `cache` windows of each thread stay in registers
+full-size outputs over the row (one for most ops; add_rms_norm also writes the sum it
+normalised). The first `cache` windows of each thread stay in registers
 from the first pass; the rest are read again, which for long rows mostly hits L2. Only the
 inputs the reduction reads are cached; the epilogue's others are read in the second pass.
 
@@ -87,7 +88,7 @@ def dim_size(shape) -> Int32:
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
                     steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
-    inputs, then a fused op's output; row_dtypes those of the outputs with one element per
+    inputs, then a fused op's outputs; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
     is static (0 or 1; None for any other stride). Returns the compiled main kernel and, for a
     split, the compiled kernel that merges the splits."""
@@ -95,8 +96,8 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
     full_sizes = [torch.empty(0, dtype=d).element_size() for d in full_dtypes]
     row_types = [element_type(d) for d in row_dtypes]
     n_full, n_row, n_parts = len(full_types), len(row_types), len(op.state)
-    n_in = n_full - 1 if op.epilogue else n_full
     fused = op.epilogue is not None
+    n_in = n_full - op.full_outputs if fused else n_full
     threads = tx * ty
 
     def load(x, k):
@@ -256,23 +257,33 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
 
     @cute.jit
     def write(starts, regs, values, pos, row_len, step, params):
-        """A fused op's output over one window: y = epilogue(xs, values, params) per element."""
+        """A fused op's outputs over one window: epilogue(xs, values, params) per element, one
+        value per full-size output, or a single value for one output."""
         inside = (pos >= 0) & (pos + vec <= row_len)
-        y = cute.make_rmem_tensor(cute.make_layout(vec), full_types[n_full - 1])
+        ys = [cute.make_rmem_tensor(cute.make_layout(vec), full_types[k]) for k in range(n_in, n_full)]
         for i in cutlass.range_constexpr(vec):
             xs = tuple(load(regs[k][i], k) for k in range(n_in))
-            y[i] = op.epilogue(xs, values, params).to(full_types[n_full - 1])
-        dst = starts[n_full - 1] + pos * step[n_full - 1]
+            out = op.epilogue(xs, values, params)
+            out = out if isinstance(out, tuple) else (out,)
+            for j in cutlass.range_constexpr(n_full - n_in):
+                ys[j][i] = out[j].to(full_types[n_in + j])
+        for j in cutlass.range_constexpr(n_full - n_in):
+            store(ys[j], starts[n_in + j], step[n_in + j], vec * full_sizes[n_in + j], steps[n_in + j] == 1,
+                  inside, pos, row_len)
+
+    @cute.jit
+    def store(y, start, step_k, aligned: cutlass.Constexpr, unit: cutlass.Constexpr, inside, pos, row_len):
+        """Store the window y at pos of one full-size output."""
+        dst = start + pos * step_k
         if inside:
-            aligned = vec * full_sizes[n_full - 1]
-            if cutlass.const_expr(steps[n_full - 1] == 1 and vec > 1) and dst.toint() % aligned == 0:
+            if cutlass.const_expr(unit and vec > 1) and dst.toint() % aligned == 0:
                 cute.autovec_copy(y, cute.make_tensor(dst.align(aligned), cute.make_layout(vec)))
             else:
-                cute.autovec_copy(y, cute.make_tensor(dst, cute.make_layout(vec, stride=step[n_full - 1])))
+                cute.autovec_copy(y, cute.make_tensor(dst, cute.make_layout(vec, stride=step_k)))
         else:
             for i in cutlass.range_constexpr(vec):
                 if in_line(pos + i, row_len):
-                    cute.make_tensor(starts[n_full - 1] + (pos + i) * step[n_full - 1], cute.make_layout(1))[0] = y[i]
+                    cute.make_tensor(start + (pos + i) * step_k, cute.make_layout(1))[0] = y[i]
 
     @cute.jit
     def write_row(starts, values, lane, team, row_len, shift, step, cached, params):
@@ -392,14 +403,15 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     """The kernel that reduces inputs[0] (and the op's other reduction inputs) over dims, a
     tuple of its dims. Every input broadcasts to inputs[0]'s shape. outs_like (meta tensors are
     fine) gives each output's shape, strides and dtype in torch's order: a fused op's full-size
-    output first, then the outputs with one element per kept coordinate, with or without
+    outputs first, then the outputs with one element per kept coordinate, with or without
     keepdim. params are the op's scalar parameters. Returns fn(*inputs, out=), where out is the
     tuple of outputs."""
     x = inputs[0]
     shape = tuple(x.shape)
     fused = op.epilogue is not None
-    full_like = [t.broadcast_to(shape) for t in inputs] + list(outs_like[:1] if fused else [])
-    row_like = list(outs_like[1:] if fused else outs_like)
+    n_full_out = op.full_outputs if fused else 0
+    full_like = [t.broadcast_to(shape) for t in inputs] + list(outs_like[:n_full_out])
+    row_like = list(outs_like[n_full_out:])
     for t in full_like + row_like:
         assert t.dtype in CUTE_DTYPES or t.dtype == torch.int64, f"{t.dtype} is not supported"
     assert tuple(full_like[-1].shape) == shape
@@ -475,8 +487,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
     def kernel_wrapper(*xs: torch.Tensor, out: tuple) -> tuple:
         # The kernels get these layouts and do not check them against the tensors.
         outs = out if isinstance(out, tuple) else (out,)
-        views = [t.broadcast_to(shape) for t in xs] + list(outs[:1] if fused else [])
-        rows = outs[1:] if fused else outs
+        views = [t.broadcast_to(shape) for t in xs] + list(outs[:n_full_out])
+        rows = outs[n_full_out:]
         assert [t.stride() for t in views] == full_st and [t.dtype for t in views] == [t.dtype for t in full_like]
         assert [(o.shape, o.stride(), o.dtype) for o in rows] == [(o.shape, o.stride(), o.dtype) for o in row_like]
         if n_out == 0:

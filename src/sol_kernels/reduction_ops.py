@@ -37,7 +37,9 @@ class ReductionOp:
     params: Callable = lambda **options: ()  # the options the kernel takes, as floats
     options: tuple = ()  # the names of the options beyond dim and keepdim
     reduce_inputs: int = 1  # how many of the inputs the reduction reads
-    epilogue: Callable | None = None  # (xs, values, params) -> one element of the full-size output
+    epilogue: Callable | None = None  # (xs, values, params) -> one element of the full-size output,
+                                      # or a tuple with one element of each
+    full_outputs: int = 1  # how many full-size outputs the epilogue writes
     bool_input: bool = False  # also checked on bool inputs
 
 

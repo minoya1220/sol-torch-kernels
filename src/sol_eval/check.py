@@ -80,8 +80,12 @@ def references(op, inputs, options) -> tuple[tuple, tuple, tuple]:
 
 def compare_all(op, y, references) -> str | None:
     """compare on every output, each under its own rule."""
-    rules = op.rule if isinstance(op.rule, tuple) else (op.rule,)
-    for i, (y, t, ref, rule, sum_size) in enumerate(zip(as_tuple(y), *references[:2], rules, references[2])):
+    ys = as_tuple(y)
+    # one rule for every output, or one per output; zip would leave the outputs past the
+    # last rule unchecked
+    rules = op.rule if isinstance(op.rule, tuple) else (op.rule,) * len(ys)
+    assert len(rules) == len(ys) == len(references[0]) == len(references[1]) == len(references[2])
+    for i, (y, t, ref, rule, sum_size) in enumerate(zip(ys, *references[:2], rules, references[2])):
         failure = compare(y, t, ref, rule, sum_size)
         if failure:
             return f"output {i}: {failure}" if len(rules) > 1 else failure

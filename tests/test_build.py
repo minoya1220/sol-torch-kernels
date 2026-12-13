@@ -5,6 +5,7 @@ compiles every op for every case."""
 import torch
 
 from sol_eval.cases import Case, ReductionCase
+from sol_eval.fused import FUSED_OPS
 from sol_eval.ops import OPS
 
 
@@ -28,3 +29,14 @@ def test_reductions_build():
     for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
+
+
+def test_fused_ops_build():
+    # the first dev case of each fused op: every builder and kernel of sol_kernels.fused_ops,
+    # rope and adamw
+    for op in FUSED_OPS.values():
+        if op.name.startswith("geglu"):
+            continue  # swiglu's kernels with another activation
+        case = op.dev_cases()[0]
+        inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
+        assert callable(op.build(*inputs, **op.options(case))), op.name

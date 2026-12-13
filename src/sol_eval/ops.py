@@ -42,6 +42,9 @@ class Op:
     # Keyword arguments of the call that are not tensors, such as a reduction's dim and
     # keepdim. They go to build, torch_fn, torch_call, ref64, sum_size, make_out and nbytes.
     options: Callable = lambda case: {}
+    # For a backward: (*inputs, **options) -> the tensors torch's own forward saves for it, which
+    # torch_call takes in place of the inputs when it is timed. None when they are the inputs.
+    torch_inputs: Callable | None = None
 
 
 # 2^27 bf16 elements is 256 MiB per tensor, far above L2, while the float64
