@@ -155,12 +155,11 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
             r = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
             src = starts[k] + pos * step[k]
             if cutlass.const_expr(steps[k] == 0):
-                # every element of the window is the one at the line's start: one load, made
-                # only when the line has an element (a row may be empty)
-                if length > 0:
-                    v0 = cute.make_tensor(starts[k], cute.make_layout(1))[0]
-                    for i in cutlass.range_constexpr(vec):
-                        r[i] = v0
+                # every element of the window is the one at the line's start: one load (steps
+                # holds 0 only where the axis is not empty)
+                v0 = cute.make_tensor(starts[k], cute.make_layout(1))[0]
+                for i in cutlass.range_constexpr(vec):
+                    r[i] = v0
             elif inside:
                 aligned = vec * full_sizes[k]
                 if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
@@ -177,8 +176,8 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
     @cute.jit
     def fold_window(states, at, pos, row_len, step, index, n: cutlass.Constexpr):
         """Load the window at pos of the first n full-size tensors and fold element i of it, if
-        inside the row, into state i (with op.window, a window inside the row goes into state 0
-        in one call). Returns the window's registers."""
+        inside the row, into state i. With op.window, everything goes into state 0, a window
+        inside the row in one call. Returns the window's registers."""
         regs, inside = load_window(at, pos, row_len, step, 0, n)
         if inside:
             if cutlass.const_expr(window):
@@ -188,9 +187,10 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                 for i in cutlass.range_constexpr(vec):
                     fold(states, i, regs, i, index + (pos + i) * step[n_full])
         else:
+            # with op.window every window goes into state 0, so the other states stay unused
             for i in cutlass.range_constexpr(vec):
                 if in_line(pos + i, row_len):
-                    fold(states, i, regs, i, index + (pos + i) * step[n_full])
+                    fold(states, 0 if window else i, regs, i, index + (pos + i) * step[n_full])
         return regs
 
     @cute.jit
@@ -465,7 +465,9 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
         axis_len = kept_n[0]
     sizes = [t.element_size() for t in full_like]
     vec = VECTOR_BYTES // max(size for size, s in zip(sizes, axis) if s == 1) if axis[0] == 1 and axis_len > 1 else 1
-    steps = tuple(s if s in (0, 1) else None for s in axis)
+    # a stride of 0 is static only along a non-empty axis: the kernels then load the line's first
+    # element once per window, which an empty row does not have
+    steps = tuple(s if s == 1 or (s == 0 and axis_len > 0) else None for s in axis)
 
     # the team shape, and whether to split the reduced elements across blocks
     sms = torch.cuda.get_device_properties(x.device).multi_processor_count if x.is_cuda else CPU_SMS
