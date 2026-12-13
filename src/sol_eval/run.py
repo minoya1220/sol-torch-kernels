@@ -5,8 +5,8 @@
 
 --heldout runs the held-out cases instead of the dev cases, from seed 4 unless SOL_HELDOUT_SEED gives another.
 --jobs N checks the correctness cases of N ops at once, in worker processes; once those have
-exited, this process runs every speed case, with the card to itself. The default, 1, runs
-each op's correctness cases and then its speed cases, one op after another.
+exited, this process runs every speed case, with the card to itself. The default is 4.
+--jobs 1 runs each op's correctness cases and then its speed cases, one op after another.
 Exits with status 1 if any case fails.
 """
 
@@ -314,7 +314,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("op", choices=OPS, nargs="?")
     parser.add_argument("--all", action="store_true", help="every op, with one summary line each")
-    parser.add_argument("--jobs", type=int, default=1, help="ops to run at once (default 1)")
+    parser.add_argument("--jobs", type=int, default=4, help="ops to check at once (default 4)")
     parser.add_argument("--heldout", action="store_true")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
