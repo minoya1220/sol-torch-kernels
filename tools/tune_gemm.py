@@ -6,7 +6,8 @@ One bf16 shape per key: A row-major (L=1, M, K) and B row-major (K, N). Keys are
 the nearest power of 2 and whether both operands load 8 elements at a time; a "narrow" shape
 (M, N and K odd) stands for every layout whose loads are narrower. Every tile that fits is first
 checked against torch on a small shape, and one that is wrong is never timed. Every tile is timed
-once in a random order, and the fastest four again in turn (see tune). The table is
+once in a random order, then the fastest three and the untuned default again in turn; a tile
+must beat the default by 2% to replace it (see tune). The table is
 saved after each key, so a stopped run keeps what it tuned and --fresh is needed to start over.
 """
 
@@ -17,7 +18,7 @@ from statistics import median
 
 import torch
 
-from sol_kernels.gemm import TILE_TUNER, as_tile, gemm_builder
+from sol_kernels.gemm import TILE_TUNER, as_tile, default_tile, gemm_builder
 from sol_kernels.tuner import benchmark
 
 WIDE = [(m, n, k) for m in range(6, 16) for n in range(6, 16) for k in (6, 8, 10, 12, 14)
@@ -45,21 +46,29 @@ def settings(M, N, K):
     return {"bench_warmup_iters": 3, "bench_iters": iters, "bench_repeats": 3}
 
 
-def tune(a, b, out, candidates, rng, finalists=4, rounds=3):
-    """Time every candidate once, in a random order, then the fastest few again, in turn, for
-    `rounds` rounds, and keep the lowest median. The card's clock falls under a long load, so a
-    single pass in a fixed order favours whichever tile runs first."""
+def tune(a, b, out, candidates, rng, finalists=3, rounds=3, margin=0.98):
+    """Time every candidate once, in a random order, then the fastest few and the untuned default
+    again, in turn, for `rounds` rounds. A tile replaces the default only if its median time is
+    under `margin` times the default's. The card's clock falls under a long load, which favours
+    whatever runs first in a single pass; and on large shapes the card's power limit sets the
+    speed, so most tiles tie there and a tie keeps the default."""
     order = candidates[:]
     rng.shuffle(order)
     TILE_TUNER.gen_configs(a, b, out, candidates=order, autosave_config=False)
+    t = default_tile(a.shape[1], b.shape[2])
+    default = (t.m, t.n, t.k, t.stages, t.warps_m, t.warps_n)
     first = sorted(TILE_TUNER.timings, key=TILE_TUNER.timings.get)[:finalists]
+    first = [c for c in first if c != default] + [default]
     times = {c: [] for c in first}
     for _ in range(rounds):
         for c in first:
             config = dict(zip(TILE_TUNER.names, c, strict=True))
             times[c].append(benchmark(TILE_TUNER.fn, a, b, out, **config, **TILE_TUNER.benchmark_settings))
-    best = min(first, key=lambda c: median(times[c]))
-    return dict(zip(TILE_TUNER.names, best, strict=True)), {c: round(median(t), 4) for c, t in times.items()}
+    med = {c: median(v) for c, v in times.items()}
+    best = min(first, key=med.get)
+    if med[best] > margin * med[default]:
+        best = default
+    return dict(zip(TILE_TUNER.names, best, strict=True)), {c: round(v, 4) for c, v in med.items()}
 
 
 def main():
