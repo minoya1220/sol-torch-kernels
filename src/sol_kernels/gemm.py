@@ -18,7 +18,11 @@ Changes from the example:
 - the epilogue keeps the accumulator in float32 through shared memory and applies
   `epilogue(acc, *extras)` there, where each thread holds a vector of one output row. Each extra
   (addmm's C, a bias) is read through its own strides, 0 where it broadcasts;
-- the tile shape comes from TILES by the output's size, not a tuner;
+- the tile, its stages and its warps come from a table tuned on the card (gemm_tiles.csv, by
+  tools/tune_gemm.py with sol_kernels.tuner), keyed on M, N and K rounded to powers of 2 and on
+  whether both operands load 8 elements at a time. A shape whose keys are not in the table takes
+  the row nearest to them, and with no row for this GPU the two tiles below. Nothing is tuned
+  when the kernel is built;
 - each mma starts from 0, and its 16 products' sum is added into the accumulator with an
   ordinary float32 add. The tensor cores round each sum toward zero, so an mma that adds into
   the accumulator itself drifts on a long K whose partial sums grow much larger than the output
@@ -31,6 +35,8 @@ op is bound by reading the matrix. That case runs on the reduction builder as a 
 along K, and the epilogue, if any, as an elementwise pass over the float32 result.
 """
 
+import math
+import pathlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -47,6 +53,7 @@ from sol_kernels.elementwise import CUTE_DTYPES as ELEMENTWISE_DTYPES
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import ReductionOp, first
+from sol_kernels.tuner import Param, Tuner
 
 CUTE_DTYPES = {torch.bfloat16: cutlass.BFloat16, torch.float16: cutlass.Float16}
 
@@ -61,15 +68,34 @@ class Tile:
     warps_n: int
 
 
-# 128 x 128 x 32 with 8 warps, as the sm120 dense GEMM example has its warps: 64 accumulators per
-# thread, and 64 KiB of shared memory for 4 stages, which the float32 epilogue reuses.
+# Without a tuned row for this GPU: 128 x 128 x 32 with 8 warps, as the sm120 dense GEMM example
+# has its warps: 64 accumulators per thread, and 64 KiB of shared memory for 4 stages, which the
+# float32 epilogue reuses. When M or N is at most 64, a 128-wide tile would mostly compute
+# padding: 64 x 64 x 64 with 4 warps.
 LARGE = Tile(128, 128, 32, 4, 4, 2)
-# When M or N is at most 64, a 128-wide tile would mostly compute padding: 64 x 64 x 64 with 4 warps.
 SMALL = Tile(64, 64, 64, 3, 2, 2)
+SMEM_BYTES = 99 * 1024  # sm120's shared memory per CTA
 
 
-def pick_tile(m: int, n: int) -> Tile:
+def default_tile(m: int, n: int) -> Tile:
     return SMALL if min(m, n) <= 64 else LARGE
+
+
+def tile_fits(tile: Tile) -> bool:
+    """Whether the kernel can run this tile for every vector width: its warps tile it in 16 x 16
+    blocks, its copies cover it in whole rounds of threads, its stages and the float32 epilogue
+    fit in shared memory, and each thread holds at most 64 accumulators."""
+    m, n, k, threads = tile.m, tile.n, tile.k, 32 * tile.warps_m * tile.warps_n
+    if threads not in (128, 256) or m % (16 * tile.warps_m) or n % (16 * tile.warps_n) or m * n > 64 * threads:
+        return False
+    if max((m + n) * k * tile.stages * 2, 4 * m * (n + 8)) > SMEM_BYTES:
+        return False
+    for vec in (1, 8):
+        for rows in (m, n):
+            for along in (k // vec, rows // vec):
+                if along > threads or threads % along or rows * k // vec % threads:
+                    return False
+    return True
 
 
 def vector_width(t: torch.Tensor, contiguous_dim: int) -> int:
@@ -386,13 +412,24 @@ def gemv_builder(a: torch.Tensor, b: torch.Tensor, *extras: torch.Tensor, out_li
     return kernel_wrapper
 
 
+def operand_layout(a: torch.Tensor, b: torch.Tensor) -> tuple[bool, bool, int, int]:
+    """(a_k_major, b_k_major, vec_a, vec_b) for a (L, M, K) and b (L, K, N): whether each is
+    contiguous along K, and the vector width each loads with."""
+    K = a.shape[2]
+    a_k_major = a.stride(2) == 1 and K > 1 or a.stride(1) != 1
+    b_k_major = b.stride(1) == 1 and K > 1 or b.stride(2) != 1
+    assert a.stride(2 if a_k_major else 1) == 1 and b.stride(1 if b_k_major else 2) == 1, "one dim of stride 1"
+    return a_k_major, b_k_major, vector_width(a, 2 if a_k_major else 1), vector_width(b, 1 if b_k_major else 2)
+
+
 def gemm_builder(a: torch.Tensor, b: torch.Tensor, *extras: torch.Tensor, out_like: torch.Tensor,
-                 epilogue: Callable | None = None) -> Callable:
+                 epilogue: Callable | None = None, tile: Tile | None = None) -> Callable:
     """The kernel for out = epilogue(a @ b, *extras), batched over the first dim. a is (L, M, K)
     and b (L, K, N), each with stride 1 along one of its last two dims (any stride, 0 included,
     along L); every extra broadcasts to (L, M, N); out_like (a meta tensor is fine) gives the
     output's dtype and strides, with stride 1 along N. epilogue(acc, *extras) takes and returns
-    Float32 values, or is None for the plain product. Returns fn(a, b, *extras, out=)."""
+    Float32 values, or is None for the plain product. tile overrides the tuned table's tile.
+    Returns fn(a, b, *extras, out=)."""
     assert a.dtype in CUTE_DTYPES and a.dtype == b.dtype == out_like.dtype
     L, M, K = a.shape
     N = b.shape[2]
@@ -403,19 +440,16 @@ def gemm_builder(a: torch.Tensor, b: torch.Tensor, *extras: torch.Tensor, out_li
 
     for t in (a, b) + extras:  # the kernel indexes with 32-bit integers
         assert sum((n - 1) * abs(s) for n, s in zip(t.shape, t.stride())) < 2**31
-    a_k_major = a.stride(2) == 1 and K > 1 or a.stride(1) != 1
-    b_k_major = b.stride(1) == 1 and K > 1 or b.stride(2) != 1
-    assert a.stride(2 if a_k_major else 1) == 1 and b.stride(1 if b_k_major else 2) == 1, "one dim of stride 1"
+    a_k_major, b_k_major, vec_a, vec_b = operand_layout(a, b)
     assert out_like.stride(2) == 1 or N == 1
-    tile = pick_tile(M, N)
+    tile = tuned_tile(a, b) if tile is None else tile
+    assert tile_fits(tile), tile
     # the CuTe views: A (M, K, L), B (N, K, L), out (M, N, L)
     a_strides = (a.stride(1) if a_k_major else a.stride(2), a.stride(0))
     b_strides = (b.stride(2) if b_k_major else b.stride(1), b.stride(0))
     c_strides = (out_like.stride(1), out_like.stride(0))
     views = [x.broadcast_to(L, M, N) for x in extras]
     extra_strides = tuple((v.stride(1), v.stride(2), v.stride(0)) for v in views)
-    vec_a = vector_width(a, 2 if a_k_major else 1)
-    vec_b = vector_width(b, 1 if b_k_major else 2)
     vec_c = 8
     while vec_c > 1 and (N % vec_c or c_strides[0] % vec_c or c_strides[1] % vec_c):
         vec_c //= 2
@@ -443,3 +477,54 @@ def gemm_builder(a: torch.Tensor, b: torch.Tensor, *extras: torch.Tensor, out_li
         return out
 
     return kernel_wrapper
+
+
+# The tuned table. Its keys are M, N and K rounded to the nearest power of 2 (as log2) and whether
+# both operands load 8 elements at a time; tools/tune_gemm.py times every tile that fits on one
+# shape per key, on the card, and writes the fastest. The eval only reads it.
+TILE_PARAMS = {"tile_m": Param((64, 128, 256)), "tile_n": Param((64, 128, 256)), "tile_k": Param((32, 64)),
+               "stages": Param((3, 4, 5)), "warps_m": Param((2, 4)), "warps_n": Param((2, 4))}
+TILES_CSV = pathlib.Path(__file__).with_name("gemm_tiles.csv")
+
+
+def tile_keys(a: torch.Tensor, b: torch.Tensor) -> dict:
+    _, M, K = a.shape
+    _, _, vec_a, vec_b = operand_layout(a, b)
+    return {"log2_m": round(math.log2(M)), "log2_n": round(math.log2(b.shape[2])), "log2_k": round(math.log2(K)),
+            "wide": int(min(vec_a, vec_b) == 8)}
+
+
+def as_tile(config: dict) -> Tile:
+    return Tile(config["tile_m"], config["tile_n"], config["tile_k"], config["stages"], config["warps_m"],
+                config["warps_n"])
+
+
+def nearest_row(a: torch.Tensor, b: torch.Tensor) -> dict:
+    """For keys the table lacks: the row of this GPU nearest in log2 M, N and K, among rows with
+    the same `wide` if there are any; with no row for this GPU, the untuned default."""
+    arch, *keys = TILE_TUNER._prep_keys(a, b)
+    rows = [(k, c) for k, c in TILE_TUNER.configs.items() if k[0] == arch]
+    if not rows:
+        t = default_tile(a.shape[1], b.shape[2])
+        return {"tile_m": t.m, "tile_n": t.n, "tile_k": t.k, "stages": t.stages, "warps_m": t.warps_m,
+                "warps_n": t.warps_n}
+    names = TILE_TUNER.keys[1:]
+    want = dict(zip(names, keys, strict=True))
+    def distance(row):
+        got = dict(zip(names, row[0][1:], strict=True))
+        return (got["wide"] != want["wide"], sum(abs(got[n] - want[n]) for n in ("log2_m", "log2_n", "log2_k")), row[0])
+    return min(rows, key=distance)[1]
+
+
+def timed_gemm(a, b, out, *, tile_m, tile_n, tile_k, stages, warps_m, warps_n):
+    """out = a @ b with one tile, for the tuner to time."""
+    tile = Tile(tile_m, tile_n, tile_k, stages, warps_m, warps_n)
+    return gemm_builder(a, b, out_like=out, tile=tile)(a, b, out=out)
+
+
+TILE_TUNER = Tuner(timed_gemm, TILES_CSV, TILE_PARAMS, tile_keys, autotune=False,
+                   prune=lambda config: tile_fits(as_tile(config)), fallback=nearest_row)
+
+
+def tuned_tile(a: torch.Tensor, b: torch.Tensor) -> Tile:
+    return as_tile(TILE_TUNER.lookup(a, b))
