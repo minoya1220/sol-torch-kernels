@@ -76,7 +76,33 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
         limit = sms * this_card().flops_per_sm_clock[op.instruction] * sm_mhz * 1e6
         flop_s = op.flops(*inputs, **options) / us * 1e6
         result.update(tflops=flop_s / 1e12, sm_mhz=sm_mhz, compute_sol=flop_s / limit)
-    return result
+        # The roofline: the op takes no less than its FLOPs at the compute limit, nor its bytes
+        # at the bandwidth limit. A matrix times a vector does 2 FLOPs per element of the matrix
+        # it reads, so the bytes bound it; a square matmul, the FLOPs.
+        result.update(bound="compute" if result["compute_sol"] >= result["sol"] else "memory",
+                      roofline_sol=max(result["compute_sol"], result["sol"]))
+    return result | time_compiled(op, inputs, options)
+
+
+def time_compiled(op, inputs, options) -> dict:
+    """torch.compile of torch's usual call, timed like torch, for comparison only: it never
+    fails a case. Compiled for these shapes and strides (dynamic=False) and as one graph
+    (fullgraph=True), so a part dynamo cannot trace is an error rather than a silent fall
+    back to eager. The first call compiles; its time is reported apart and not timed."""
+    torch._dynamo.reset()  # each case compiles afresh, so no case runs into the recompile limit
+    compiled = torch.compile(lambda *xs: op.torch_call(*xs, **options), dynamic=False, fullgraph=True)
+    start = time.perf_counter()
+    compiled_s = None
+    try:
+        compiled(*inputs)
+        torch.cuda.synchronize()
+        compiled_s = time.perf_counter() - start
+        # an error here, in timing or capture, is reported like one in compiling
+        compiled_us = measure(lambda *xs, out: compiled(*xs), inputs, op.make_out(*inputs, **options))
+    except Exception as e:
+        return {"compiled_us": None, "compiled_s": compiled_s or time.perf_counter() - start,
+                "compiled_error": f"{type(e).__name__}: {e}"}
+    return {"compiled_us": compiled_us, "compiled_s": compiled_s, "compiled_error": None}
 
 
 def correctness_cases(op, heldout):
@@ -96,9 +122,10 @@ def run_op(op, heldout, published_gbps) -> dict:
     start = time.perf_counter()
     correctness = run_correctness(op, build, correctness_cases(op, heldout))
     performance = [run_performance(op, build, case, published_gbps, stream_bandwidth) for case in op.perf_cases]
-    run_s = time.perf_counter() - start - compile_s
+    torch_compile_s = sum(r.get("compiled_s", 0.0) for r in performance)
+    run_s = time.perf_counter() - start - compile_s - torch_compile_s
     return {"op": op.name, "correctness": correctness, "performance": performance,
-            "compile_s": compile_s, "run_s": run_s}
+            "compile_s": compile_s, "torch_compile_s": torch_compile_s, "run_s": run_s}
 
 
 def print_op(report):
@@ -110,34 +137,47 @@ def print_op(report):
             print(f"  FAIL {r['case']}: {r['failure']}")
     compute = any("compute_sol" in r for r in report["performance"])
     print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8} {'torch us':>9} {'speedup':>8}"
-          + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8}" if compute else ""))
+          f" {'compiled us':>12}" + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8} {'roof SoL':>9}" if compute else ""))
     for r in report["performance"]:
         if r["passed"]:
+            compiled = f"{r['compiled_us']:>12.1f}" if r["compiled_us"] is not None else f"{'error':>12}"
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
-                  f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
-                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
+                  f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f} {compiled}"
+                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f} {r['roofline_sol']:>9.2f}"
+                     f"  {r['bound']}-bound" if "compute_sol" in r else ""))
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
+    for r in report["performance"]:
+        if r.get("compiled_error"):
+            print(f"  torch.compile failed on {r['case']}: {r['compiled_error']}")
 
 
 def print_summary(reports):
     """One line per op, where the time went, then every failure."""
-    print(f"{'op':<14} {'correct':>9}  {'SoL':>11}  {'of reference':>12}  {'speedup':>11}  {'compute SoL':>11}  {'SM MHz':>9}")
+    print(f"{'op':<18} {'correct':>9}  {'SoL':>11}  {'of reference':>12}  {'speedup':>11}  {'vs compiled':>11}"
+          f"  {'compute SoL':>11}  {'roof SoL':>11}  {'SM MHz':>9}")
     for report in reports:
         correctness, perf = report["correctness"], report["performance"]
         timed = [r for r in perf if r["passed"]]
-        sol, of_reference, speedup, compute_sol = (
+        sol, of_reference, speedup, compute_sol, roofline_sol = (
             f"{min(r[k] for r in timed):.2f}-{max(r[k] for r in timed):.2f}" if timed and k in timed[0] else "-"
-            for k in ("sol", "of_reference", "speedup", "compute_sol"))
+            for k in ("sol", "of_reference", "speedup", "compute_sol", "roofline_sol"))
         sm_mhz = f"{min(r['sm_mhz'] for r in timed):.0f}-{max(r['sm_mhz'] for r in timed):.0f}" if timed and "sm_mhz" in timed[0] else "-"
+        # the speedup over torch.compile's call
+        vs = [r["compiled_us"] / r["us"] for r in timed if r["compiled_us"] is not None]
+        vs_compiled = f"{min(vs):.2f}-{max(vs):.2f}" if vs else "-"
         passed = sum(r["passed"] for r in correctness)
-        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>11}  {of_reference:>12}  {speedup:>11}  {compute_sol:>11}  {sm_mhz:>9}")
+        print(f"{report['op']:<18} {passed:>4}/{len(correctness):<4}  {sol:>11}  {of_reference:>12}  {speedup:>11}  "
+              f"{vs_compiled:>11}  {compute_sol:>11}  {roofline_sol:>11}  {sm_mhz:>9}")
     compile_s, run_s = sum(r["compile_s"] for r in reports), sum(r["run_s"] for r in reports)
-    print(f"{compile_s:.0f} s compiling, {run_s:.0f} s checking and timing")
+    torch_compile_s = sum(r["torch_compile_s"] for r in reports)
+    print(f"{compile_s:.0f} s compiling, {torch_compile_s:.0f} s in torch.compile, {run_s:.0f} s checking and timing")
     for report in reports:
         for r in report["correctness"] + report["performance"]:
             if not r["passed"]:
                 print(f"FAIL {report['op']} {r['case']}: {r['failure']}")
+            elif r.get("compiled_error"):
+                print(f"torch.compile failed on {report['op']} {r['case']}: {r['compiled_error']}")
 
 
 def main() -> int:

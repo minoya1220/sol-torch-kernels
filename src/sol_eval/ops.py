@@ -10,11 +10,13 @@ from math import prod
 
 import torch
 
-from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
-                            heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
-                            reduction_dev_cases, reduction_heldout_cases)
+from sol_eval.cases import (Case, MatmulCase, ReductionCase, dev_cases, elementwise_dev_cases,
+                            elementwise_heldout_cases, heldout_cases, make_input, make_matmul_operands,
+                            make_reduction_input, make_tensor, matmul_dev_cases, matmul_heldout_cases, norm_dev_cases,
+                            norm_heldout_cases, reduction_dev_cases, reduction_heldout_cases, softmax_dev_cases)
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
+from sol_kernels.matmul_ops import MATMUL_OPS, SLOPES, MatmulOp, matmul_builder
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, REDUCTION_OPS, RMS_NORM, ReductionOp, softmax_bwd_builder,
                                        softmax_fwd_builder)
@@ -341,6 +343,69 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+# torch's error on each element sets the bound there, so torch must accumulate its matmuls in
+# float32. With these on, as they are by default, cuBLAS may reduce in bf16 or fp16: on a long
+# K, torch's error grew from 0.5 ulp to 323 (bf16) and 55 (fp16), and a split-K with 16-bit
+# partials passed. Off, torch is checked and timed as a float32 accumulation.
+torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
+torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
+
+BF16, FP16 = torch.bfloat16, torch.float16
+# Square in both dtypes and with each operand transposed; tall-skinny and short-wide; K short
+# and K long; sizes off every tile; and the shapes that are bound by reading a matrix: a
+# matrix times a vector either way, and a decode step's 16 rows. The ops that add a term or an
+# activation take the square shape, the epilogue's cost.
+SQUARE = MatmulCase(0, 4096, 4096, 4096, BF16, seed=1)
+MATMUL_PERF_CASES = {
+    "mm": [SQUARE, replace(SQUARE, dtype=FP16), replace(SQUARE, a_layout="column"), replace(SQUARE, b_layout="column"),
+           replace(SQUARE, m=32768, n=128), replace(SQUARE, m=128, n=32768), replace(SQUARE, m=8192, n=8192, k=64),
+           replace(SQUARE, m=1024, n=1024, k=32768), replace(SQUARE, m=4095, n=4097, k=4099),
+           replace(SQUARE, m=1, n=8192, k=8192), replace(SQUARE, m=8192, n=1, k=8192), replace(SQUARE, m=16, n=8192, k=8192)],
+    "bmm": [MatmulCase(32, 1024, 1024, 1024, BF16, seed=1),
+            MatmulCase(32, 1024, 1024, 1024, BF16, batch_layout="padded", seed=1)],
+    "matmul": [MatmulCase(4, 2048, 4096, 4096, BF16, seed=1), replace(SQUARE, m=8192, n=1, k=8192)],
+    "addmm": [replace(SQUARE, c_layout="row"), replace(SQUARE, c_layout="matrix", alpha=0.5, beta=2.0)],
+    "baddbmm": [MatmulCase(32, 1024, 1024, 1024, BF16, c_layout="matrix", alpha=0.5, beta=2.0, seed=1)],
+    "linear": [MatmulCase(4, 2048, 4096, 4096, BF16, b_layout="column", seed=1),
+               MatmulCase(0, 1, 8192, 8192, BF16, b_layout="column", seed=1),
+               MatmulCase(0, 16, 8192, 8192, BF16, b_layout="column", seed=1)],
+} | {name: [MatmulCase(4, 2048, 4096, 4096, BF16, b_layout="column", c_layout="row", seed=1)]
+     for name in ("linear_bias", "linear_bias_relu", "linear_bias_gelu", "linear_bias_silu")}
+
+
+def matmul(m: MatmulOp) -> Op:
+    """The harness op for an entry of sol_kernels.matmul_ops. torch, run on meta tensors, gives
+    the output's shape and strides."""
+
+    def make_inputs(case: MatmulCase, gen: torch.Generator):
+        return m.inputs(*make_matmul_operands(case, m.batch == "shared", gen))
+
+    def out_meta(*xs, **options):
+        return m.torch_call(*(x.to("meta") for x in xs), **options)
+
+    def ref64(*xs, **options):
+        return m.torch_call(*(x.double() for x in xs), **options)
+
+    def sum_size(*xs, alpha=1.0, beta=1.0):
+        # Every output is a sum of K products and the added term, which a float32 accumulator
+        # may carry the rounding of; the activation scales that error by at most its slope.
+        options = {"alpha": abs(alpha), "beta": abs(beta)} if m.scaled else {}
+        return SLOPES.get(m.act, 1.0) * m.call(*(x.double().abs() for x in xs), **options)
+
+    def flops(*xs, **options):
+        a, b, _, _ = m.views(*xs, out=out_meta(*xs, **options))
+        return 2 * a.shape[0] * a.shape[1] * a.shape[2] * b.shape[2]
+
+    return Op(m.name, lambda *xs, **o: matmul_builder(m, *xs, **o), make_inputs,
+              lambda *xs, out, **o: out.copy_(m.torch_call(*xs, **o)), m.torch_call, ref64,
+              nbytes=lambda *xs, **o: sum(x.nbytes for x in xs) + out_meta(*xs, **o).nbytes,
+              make_out=lambda *xs, **o: torch.empty_like(out_meta(*xs, **o), device=xs[0].device),
+              rule="sum_scaled", dev_cases=lambda: matmul_dev_cases(m.batch, m.c_layouts, m.scaled),
+              heldout_cases=lambda: matmul_heldout_cases(m.batch, m.c_layouts, m.scaled), perf_cases=MATMUL_PERF_CASES[m.name],
+              sum_size=sum_size, flops=flops,
+              options=lambda case: {"alpha": case.alpha, "beta": case.beta} if m.scaled else {})
+
+
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
@@ -351,4 +416,5 @@ OPS = {
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
     "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
     "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
-} | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
+} | ({e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}
+       | {m.name: matmul(m) for m in MATMUL_OPS})
