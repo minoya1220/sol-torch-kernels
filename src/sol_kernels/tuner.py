@@ -182,7 +182,7 @@ class Tuner:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("w", newline="") as f:
-            w = csv.writer(f)
+            w = csv.writer(f, lineterminator="\n")
             w.writerow((*self.keys, *self.names))
             for key in sorted(self.configs):
                 w.writerow((*key, *(self.configs[key][name] for name in self.names)))
