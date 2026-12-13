@@ -90,10 +90,18 @@ def dim_size(shape) -> Int32:
     return n
 
 
+# Experiment (scratch branch only): dynamic shared memory added to the inner kernel's launch,
+# to cap the blocks resident per SM (and so the rows in flight), and the windows a fused op
+# caches per thread.
+import os as _os
+SMEM_PAD = int(_os.environ.get("SOL_EXP_SMEM_PAD", "0"))
+MAX_CACHE = int(_os.environ.get("SOL_EXP_MAX_CACHE", str(MAX_CACHE)))
+
+
 @lru_cache(maxsize=None)
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
                     steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int,
-                    window: bool = False):
+                    window: bool = False, smem_pad: int = 0):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's output; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
@@ -392,7 +400,8 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         n_out = dim_size(kept_shape)
         if cutlass.const_expr(mode == "inner"):
             blocks = (n_out + BLOCK // tx - 1) // (BLOCK // tx)
-            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream)
+            inner_kernel(*args).launch(grid=(blocks, splits, 1), block=(BLOCK, 1, 1), stream=stream,
+                                       **({"smem": smem_pad} if smem_pad else {}))
         else:
             n_win = (kept_shape[0] + vec - 1) // vec + (1 if vec > 1 else 0)
             blocks = (dim_size(kept_shape[1:]) * n_win + tx - 1) // tx
@@ -497,7 +506,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
                                tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params),
-                               mode == "inner" and op.window is not None and red_st[-1][0] == 1)
+                               mode == "inner" and op.window is not None and red_st[-1][0] == 1,
+                               SMEM_PAD if mode == "inner" else 0)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
 
