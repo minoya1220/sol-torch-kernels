@@ -1,10 +1,11 @@
-"""add compiles for sm120. Runs without a GPU: CI sets CUTE_DSL_ARCH=sm_120a, so a change
+"""add compiles for sm120, for every dtype the builder stores. Runs without a GPU: CI sets CUTE_DSL_ARCH=sm_120a, so a change
 that breaks compiling shows up in CI rather than on the card. `python -m sol_eval.run --all`
 compiles every op for every case."""
 
+import pytest
 import torch
 
-from sol_eval.cases import Case, ReductionCase
+from sol_eval.cases import EXTRA_DTYPES, Case, ReductionCase
 from sol_eval.ops import OPS
 
 
@@ -28,3 +29,25 @@ def test_reductions_build():
     for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
+@pytest.mark.parametrize("dtype", EXTRA_DTYPES)
+def test_add_builds_for_other_dtypes(dtype):
+    # float64, the integer types and bool load, compute and store in their own types
+    op = OPS["add"]
+    inputs = op.make_inputs(Case(63, 1021, dtype, layouts=("offset", "row")), torch.Generator().manual_seed(0))
+    assert callable(op.build(*inputs))
+
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64, torch.int32])
+def test_nan_to_num_builds(dtype):
+    # f takes the output dtype as a keyword, for the dtype's largest value
+    op = OPS["nan_to_num"]
+    inputs = op.make_inputs(Case(63, 1021, dtype), torch.Generator().manual_seed(0))
+    assert callable(op.build(*inputs))
+
+def test_kernel_accepts_any_stride_on_size_1_dims():
+    # torch gives a size-1 dim any stride (a slice, a .t() of a row); the kernel never reads it
+    from sol_kernels.elementwise import live_strides
+    a = torch.empty(1, 8)
+    b = torch.empty(8, 1).t()
+    assert a.stride() != b.stride() and live_strides(a) == live_strides(b) == (1,)

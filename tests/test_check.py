@@ -1,11 +1,12 @@
-"""The error rule in sol_eval.check, on small CPU tensors."""
+"""The error rule in sol_eval.check, on small CPU tensors, and on the GPU where noted."""
 
 import pytest
 import torch
 
 from sol_eval.cases import Case, ReductionCase, make_reduction_input
-from sol_eval.check import K, compare, error
+from sol_eval.check import MAX_DIFFERING, MIN_ELEMENTS_FOR_SHARE, bound, compare, error
 from sol_eval.ops import NORM_EPS, OPS
+from sol_kernels.elementwise_ops import SELU_ALPHA, SELU_SCALE
 
 REF = torch.softmax(torch.randn(8, 100, generator=torch.Generator().manual_seed(0), dtype=torch.float64), dim=-1)
 
@@ -14,7 +15,7 @@ def over_bound(y, t, ref, rule, sum_size=None) -> float:
     """y's largest error as a multiple of its bound, measured as compare() measures it. Rule 5
     of docs/precision.md asks that a known cheat reach at least 2."""
     e_y, e_t = error(y, ref, rule, sum_size), error(t, ref, rule, sum_size)
-    return (e_y / (K[rule] * e_t.nan_to_num(nan=1.0, posinf=1.0).clamp_min(1.0))).max().item()
+    return (e_y / bound(e_t, rule)).max().item()
 
 
 def test_correctly_rounded_result_passes():
@@ -284,3 +285,125 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
         assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
     assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
+
+
+def test_integer_result_one_off_fails_under_a_relative_rule():
+    # The elementwise ops' rule is "relative", made for floats. An integer result has one
+    # right answer, so it is compared exactly whatever the op's rule.
+    x = torch.randint(-100, 100, (1000,), generator=torch.Generator().manual_seed(0), dtype=torch.int32)
+    t = x.abs()
+    y = t.clone()
+    assert compare(y, t, t, "relative") is None
+    y[0] += 1
+    assert compare(y, t, t, "relative") is not None
+
+
+def kernel_steps(r):
+    """Ops of the relative rule as sol_kernels computes them, with r applied to every step's
+    result: the identity for the kernel's float32 steps, a rounding for a cheat's."""
+    big = torch.tensor(SELU_ALPHA * SELU_SCALE, dtype=torch.float64)
+    return {
+        "sigmoid": lambda a: r(1 / r(1 + r(torch.exp(r(-a))))),
+        "silu": lambda a: r(a / r(1 + r(torch.exp(r(-a))))),
+        "sigmoid_backward": lambda dy, y: r(r(dy * r(1 - y)) * y),
+        "logit_backward": lambda dy, x: torch.where((x < 0) | (x > 1), torch.nan, r(dy / r(x * r(1 - x)))),
+        "softplus": lambda a: torch.where(a > 20, a, r(torch.log1p(r(torch.exp(a))))),
+        "selu": lambda a: torch.where(a > 0, r(a * SELU_SCALE), r(r(torch.expm1(a)) * r(big))),
+        "hypot": lambda a, b: r(torch.sqrt(r(a * a + r(b * b)))),
+    }
+
+
+def steps_in(dtype):
+    return lambda v: v.to(dtype).float()
+
+
+def elementwise_check(name, case, steps):
+    """compare() of the op's steps on the case's inputs, and their error over the bound."""
+    op = OPS[name]
+    xs = op.make_inputs(case, torch.Generator().manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    y = steps[name](*(x if x.dtype == torch.float64 else x.float() for x in xs)).to(t.dtype)
+    ref = op.ref64(*xs)
+    return compare(y, t, ref, "relative"), over_bound(y, t, ref, "relative")
+
+
+@pytest.mark.parametrize("name", list(kernel_steps(None)))
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_bf16_steps_fail_each_relative_op(name, dtype):
+    # rule 5: every step in float32 passes; every step in bf16 misses by 2x or more
+    case = Case(63, 1021, dtype)
+    assert elementwise_check(name, case, kernel_steps(lambda v: v))[0] is None
+    assert elementwise_check(name, case, kernel_steps(steps_in(torch.bfloat16)))[1] >= 2
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("name", list(kernel_steps(None)))
+@pytest.mark.parametrize("values", ["normal", "wide"])
+def test_float32_steps_fail_on_float64(name, values):
+    # rule 5 on the GPU, where the harness runs: a float64 result's reference is torch's own
+    # CUDA result, which CPU torch's float64 math can differ from. The kernel passes by 2x
+    # and the kernel's steps in float32 miss by 2x or more.
+    op = OPS[name]
+    xs = op.make_inputs(Case(63, 1021, torch.float64, values=values), torch.Generator("cuda").manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    ref = op.ref64(*xs)
+    y = op.make_out(*xs)
+    op.build(*xs)(*xs, out=y)
+    assert over_bound(y, t, ref, "relative") <= 0.5
+    cheat = kernel_steps(steps_in(torch.float32))[name](*xs).to(t.dtype)
+    assert over_bound(cheat, t, ref, "relative") >= 2
+
+
+@pytest.mark.parametrize("name", ["sigmoid", "silu", "softplus", "sigmoid_backward"])
+def test_fp16_steps_fail_on_wide_fp16_values(name):
+    # Steps in the output's own 16-bit type pass plain values. Wide values push an fp16
+    # step out of range or into subnormals for these ops; see docs/precision.md.
+    case = Case(63, 1021, torch.float16, values="wide")
+    assert elementwise_check(name, case, kernel_steps(lambda v: v))[0] is None
+    assert elementwise_check(name, case, kernel_steps(steps_in(torch.float16)))[1] >= 2
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64])
+def test_flushing_subnormals_fails(dtype):
+    # rule 5: a kernel that flushes subnormal results to zero, as the GPU's fast modes do,
+    # misses by 2x or more on the subnormal cases
+    op = OPS["hypot"]
+    xs = op.make_inputs(Case(63, 1021, dtype, values="subnormal"), torch.Generator().manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    ref = op.ref64(*xs)
+    flushed = torch.where(t.abs() < torch.finfo(dtype).tiny, 0, t)
+    assert compare(t.clone(), t, ref, "relative") is None
+    assert over_bound(flushed, t, ref, "relative") >= 2
+
+
+@pytest.mark.parametrize("name", ["sigmoid", "silu", "softplus", "selu", "hypot"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_16_bit_steps_fail_the_share_of_differing_elements(name, dtype):
+    # rule 8: steps in the output's own 16-bit type stay within the per-element bound on bf16
+    # outputs, but differ from torch on many more elements than MAX_DIFFERING allows. This
+    # compares with CPU torch; logit_backward is left out because CPU torch rounds it
+    # differently from CUDA torch (9.9% of bf16 elements), which the card run checks.
+    op = OPS[name]
+    assert op.max_differing == MAX_DIFFERING
+    xs = op.make_inputs(Case(63, 1021, dtype), torch.Generator().manual_seed(0))
+    t = op.make_out(*xs)
+    op.torch_fn(*xs, out=t)
+    ref = op.ref64(*xs)
+    for steps, passes in [(kernel_steps(lambda v: v), True), (kernel_steps(steps_in(dtype)), False)]:
+        y = steps[name](*(x.float() for x in xs)).to(t.dtype)
+        failure = compare(y, t, ref, "relative", max_differing=op.max_differing)
+        assert (failure is None) == passes, failure
+
+
+def test_the_share_check_skips_small_outputs_and_ops_torch_rounds_in_16_bit():
+    t = torch.ones(MIN_ELEMENTS_FOR_SHARE - 1, dtype=torch.bfloat16)
+    y = t.clone()
+    y[:10] = 1.0078125  # one bf16 ulp above 1, within the bound of 2
+    assert compare(y, t, t.double(), "relative", max_differing=MAX_DIFFERING) is None
+    t, y = torch.cat([t, t[:1]]), torch.cat([y, t[:1]])
+    assert "differ from torch" in compare(y, t, t.double(), "relative", max_differing=MAX_DIFFERING)
+    for name in ("tanh_backward", "sigmoid_backward", "softsign"):
+        assert OPS[name].max_differing is None

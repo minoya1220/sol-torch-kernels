@@ -13,6 +13,7 @@ import torch
 from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
                             heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
                             reduction_dev_cases, reduction_heldout_cases)
+from sol_eval.check import MAX_DIFFERING
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.reduction import reduction_builder
@@ -35,6 +36,8 @@ class Op:
     heldout_cases: Callable
     perf_cases: list       # cases to time
     sum_size: Callable | None = None  # (*inputs) -> per element, the size of the terms of the sum it uses
+    # the share of a 16-bit output's elements that may differ from torch (rule 8 of docs/precision.md)
+    max_differing: float | None = None
     # A compute-bound op gives its FLOPs and the instruction it runs on, a key of the card's
     # flops_per_sm_clock in sol_eval/cards.py, and is then reported against that limit too.
     flops: Callable | None = None  # (*inputs, **options) -> FLOPs the op must do
@@ -94,6 +97,13 @@ def bwd_sum_size(Y, dY):
     return Y.abs() * (Y * dY).abs().sum(dim=-1, keepdim=True)
 
 
+def empty_on(meta: torch.Tensor, device) -> torch.Tensor:
+    """An empty tensor on the device with the meta tensor's strides, which the kernel is
+    built for. empty_like recomputes them: a cast of one padded row has a row stride past
+    its length on meta, and not after empty_like."""
+    return torch.empty_strided(meta.shape, meta.stride(), dtype=meta.dtype, device=device)
+
+
 def elementwise(e: ElementwiseOp) -> Op:
     """The harness op for an entry of sol_kernels.elementwise_ops. Input i of a case comes
     from cases.make_input; a bool input is that tensor > 0. torch, run on meta tensors,
@@ -108,32 +118,54 @@ def elementwise(e: ElementwiseOp) -> Op:
 
     def build(*xs):
         out = out_meta(*xs)
-        # torch rounds every input to the common dtype before computing. That is the
-        # output dtype, except for a comparison, whose output is bool.
-        common = torch.result_type(*xs) if out.dtype == torch.bool else out.dtype
+        # torch converts every input to the common dtype before computing. That is the
+        # output dtype, except for a comparison or a test, whose output is bool: there it is
+        # the dtype the inputs promote to, leaving out a condition like where's.
+        common = out.dtype
+        if out.dtype == torch.bool:
+            values = [x for i, x in enumerate(xs) if i not in e.bool_inputs]
+            common = values[0].dtype if len(values) == 1 else torch.result_type(*values)
         return elementwise_builder(e.f, *xs, out_like=out, common_dtype=common)
 
     def ref64(*xs):
-        return e.torch_fn(*(x.double() if x.is_floating_point() else x for x in xs))
+        # an integer or bool output is checked against torch exactly and needs no reference
+        out = out_meta(*xs)
+        if not out.is_floating_point():
+            return e.torch_fn(*xs)
+        # torch converts each input to the output's dtype before computing, so an int64 too
+        # large for fp16 is inf there, and the reference takes the same values
+        xs64 = [x if x.dtype == torch.bool else x.to(out.dtype).double() for x in xs]
+        ref = e.torch_fn(*xs64)
+        return e.fix_ref64(*xs64, ref) if e.fix_ref64 else ref
 
-    def torch_accepts(case):  # torch.lerp, for one, rejects mixed dtypes
+    def wanted(case):
+        """Whether the op is checked on this case: torch must accept the inputs' dtypes in the
+        out= form the check calls, which the meta tensors do not check, so it runs on small CPU
+        tensors. A torch call with no out= form raises a TypeError here rather than drop the op."""
+        xs = make_inputs(replace(case, rows=2, cols=3), torch.Generator())
+        if not e.int_inputs and not all(x.is_floating_point() for i, x in enumerate(xs) if i not in e.bool_inputs):
+            return False
         try:
-            out_meta(*make_inputs(replace(case, rows=2, cols=3), torch.Generator()))
-        except RuntimeError:
+            e.torch_fn(*xs, out=torch.empty_like(out_meta(*xs), device="cpu"))
+        except (RuntimeError, ValueError, NotImplementedError):  # how torch rejects a dtype
             return False
         return True
 
+    # bf16, or int32 for an op torch only runs on integers
     perf = Case(PERF_ELEMENTS // 4096, 4096, torch.bfloat16)
+    if not wanted(perf):
+        perf = replace(perf, dtype=torch.int32)
     perf_cases = [perf, replace(perf, layouts=("offset",) * e.arity)]
     if e.arity > 1:
         perf_cases.append(replace(perf, layouts=("contiguous", "row", "contiguous")[:e.arity]))
 
     return Op(e.name, build, make_inputs, e.torch_fn, e.torch_fn, ref64,
               nbytes=lambda *xs: sum(x.nbytes for x in xs) + out_meta(*xs).nbytes,
-              make_out=lambda *xs: torch.empty_like(out_meta(*xs), device=xs[0].device),
+              make_out=lambda *xs: empty_on(out_meta(*xs), xs[0].device),
               rule="exact" if e.exact else "relative",
-              dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if torch_accepts(c)],
-              heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if torch_accepts(c)],
+              max_differing=None if e.exact or e.torch_rounds_16_bit else MAX_DIFFERING,
+              dev_cases=lambda: [c for c in elementwise_dev_cases(e.arity) if wanted(c)],
+              heldout_cases=lambda: [c for c in elementwise_heldout_cases(e.arity) if wanted(c)],
               perf_cases=perf_cases)
 
 
