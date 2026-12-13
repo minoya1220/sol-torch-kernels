@@ -152,9 +152,48 @@ def ce_finish(s, n, params):
     return select(ignored, 0.0, loss), lse, select(ignored, 0.0, 1.0)
 
 
+def ce_window_ns(s, xs, i0):
+    """A whole window of one row folded into the state without the label-smoothing sum: the
+    window's max first, so the running sum is rescaled once per window and each element costs
+    one exp. The target, the same for every element of a row, is compared with the window's
+    first column once. i0 is that column."""
+    x, t = xs[0], xs[1][0]
+    wm = x[0]
+    for v in x[1:]:
+        wm = fmax(wm, v)
+    m = fmax(s[0], wm)
+    e = select(s[0] == m, s[1], s[1] * cute.math.exp(s[0] - m))  # also when both are -inf or inf
+    for v in x:
+        e = e + select(v == m, 1.0, cute.math.exp(v - m))
+    d = t - Float32(i0)  # the target's place in the window, if it is there
+    tl = s[2]
+    for j, v in enumerate(x):
+        tl = select(d == float(j), v, tl)
+    return m, e, tl, fmax(s[3], t)
+
+
+def ce_window(s, xs, i0):
+    """ce_window_ns, plus the window's sum added to the row's sum."""
+    m, e, tl, t = ce_window_ns((s[0], s[1], s[2], s[4]), xs, i0)
+    w = xs[0][0]
+    for v in xs[0][1:]:
+        w = w + v
+    return m, e, tl, s[3] + w, t
+
+
 CE_ROWS = ReductionOp("cross_entropy_rows", (Float32,) * 5,
                       lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
-                      ce_update, ce_combine, ce_finish, None, reduce_inputs=2)
+                      ce_update, ce_combine, ce_finish, None, reduce_inputs=2, window=ce_window)
+
+
+# Without label smoothing the row's sum is never used: this op drops it, one part of the state
+# fewer and one add fewer per element. ce_finish reads s[3] only when smoothing.
+CE_ROWS_NS = ReductionOp("cross_entropy_rows_ns", (Float32,) * 4,
+                         lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
+                         lambda s, xs, i: (*ce_update((*s[:3], Float32(0.0), s[3]), xs, i)[:3], fmax(s[3], xs[1])),
+                         lambda a, b: (*lse_combine(a[:2], b[:2]), a[2] + b[2], fmax(a[3], b[3])),
+                         lambda s, n, p: ce_finish((*s[:3], Float32(0.0), s[3]), n, p), None, reduce_inputs=2,
+                         window=ce_window_ns)
 # the rows' losses and counts: the mean or the sum, and the count, which is torch's total_weight
 CE_BATCH = ReductionOp("cross_entropy_batch", (Float32, Float32), lambda: (Float32(0.0), Float32(0.0)),
                        lambda s, xs, i: (s[0] + xs[0], s[1] + xs[1]), lambda a, b: (a[0] + b[0], a[1] + b[1]),
@@ -176,7 +215,8 @@ def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reductio
     rows not ignored, as nll_loss's total_weight."""
     check_targets(x, target, ignore_index)
     n = x.shape[0]
-    rows = reduction_builder(CE_ROWS, x, target[:, None], dims=(1,),
+    rows_op = CE_ROWS if label_smoothing else CE_ROWS_NS
+    rows = reduction_builder(rows_op, x, target[:, None], dims=(1,),
                              outs_like=(meta(n, torch.float32),) * 3, params=(ignore_index, label_smoothing))
     loss_rows, valid = (torch.empty(n, dtype=torch.float32, device=x.device) for _ in range(2))
     batch = reduction_builder(CE_BATCH, loss_rows, valid, dims=(0,),
