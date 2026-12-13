@@ -13,6 +13,7 @@ RoPE and the AdamW step have their own kernels (rope.py, adamw.py). sol_eval/fus
 these into ops the harness checks and times.
 """
 
+import os
 from functools import lru_cache
 
 import cutlass.cute as cute
@@ -21,7 +22,7 @@ from cutlass import Float32
 
 from sol_kernels import elementwise_ops
 from sol_kernels.elementwise import CUTE_DTYPES, elementwise_builder
-from sol_kernels.reduction import reduction_builder
+from sol_kernels.reduction import WINDOW_UPDATES, reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, RMS_NORM, ReductionOp, fmax, lse_combine, lse_update, select,
                                        welford_sum_combine, welford_sum_update)
 
@@ -152,6 +153,73 @@ def ce_finish(s, n, params):
     return select(ignored, 0.0, loss), lse, select(ignored, 0.0, 1.0)
 
 
+# Experiment: without label smoothing the row's sum is never used, so this op drops it (one
+# part of the state fewer, one add fewer per element). ce_finish reads s[3] only when smoothing.
+def ce_update_ns(s, xs, i):
+    x, target = xs
+    m, e = lse_update(s[:2], (x,), i)
+    return m, e, select(Float32(i) == target, x, s[2]), fmax(s[3], target)
+
+
+def ce_combine_ns(a, b):
+    return *lse_combine(a[:2], b[:2]), a[2] + b[2], fmax(a[3], b[3])
+
+
+def ce_finish_ns(s, n, params):
+    return ce_finish((s[0], s[1], s[2], Float32(0.0), s[3]), n, params)
+
+
+CE_ROWS_NS = ReductionOp("cross_entropy_rows_ns", (Float32,) * 4,
+                         lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
+                         ce_update_ns, ce_combine_ns, ce_finish_ns, None, reduce_inputs=2)
+NO_SMOOTHING_OP = os.environ.get("SOL_EXP_NO_SMOOTHING") == "1"  # experiment switch
+
+
+FAST = os.environ.get("SOL_EXP_FAST") == "1"  # experiment: exp as ex2.approx, max without NaN checks
+LOG2E = 1.4426950408889634
+
+
+def wexp(v):
+    """exp for the window update: libdevice's accurate expf, or with FAST one multiply and
+    ex2.approx (relative error about 2^-22), as Triton's tl.exp does."""
+    if FAST:
+        return cute.math.exp2(v * LOG2E, approx=True, ftz=True)
+    return cute.math.exp(v)
+
+
+def wmax(a, b):
+    """With FAST, a max that may drop a NaN: the window's NaN still reaches the sum through
+    exp(NaN - m), so the row's result is NaN either way."""
+    if FAST:
+        return cute.math.max(Float32(a), Float32(b), ftz=True)
+    return fmax(a, b)
+
+
+def ce_window_ns(s, xs, i0):
+    """CE_ROWS_NS's state with a whole window folded in: the window's max first, so the old sum
+    is rescaled once per window and each element costs one exp. i0 is the first column."""
+    x, t = xs[0], xs[1][0]  # every element of a window carries the row's target
+    wm = x[0]
+    for v in x[1:]:
+        wm = wmax(wm, v)
+    m = fmax(s[0], wm)
+    e = select(s[0] == m, s[1], s[1] * wexp(s[0] - m))  # also when both are -inf or inf
+    for v in x:
+        e = e + select(v == m, 1.0, wexp(v - m))
+    d = t - Float32(i0)  # the target's place in the window, if it is there
+    tl = s[2]
+    for j, v in enumerate(x):
+        tl = select(d == float(j), v, tl)
+    return m, e, tl, fmax(s[3], t)
+
+
+def ce_window_ns_fast(s, xs, i0):
+    return ce_window_ns(s, xs, i0)
+
+
+# reduction.py calls the picker when it builds, so FAST on and off are separate compiled kernels
+WINDOW_UPDATES["cross_entropy_rows_ns"] = lambda: ce_window_ns_fast if FAST else ce_window_ns
+
 CE_ROWS = ReductionOp("cross_entropy_rows", (Float32,) * 5,
                       lambda: (Float32(-float("inf")), Float32(0.0), Float32(0.0), Float32(0.0), Float32(-float("inf"))),
                       ce_update, ce_combine, ce_finish, None, reduce_inputs=2)
@@ -176,7 +244,8 @@ def cross_entropy_fwd_builder(x: torch.Tensor, target: torch.Tensor, *, reductio
     rows not ignored, as nll_loss's total_weight."""
     check_targets(x, target, ignore_index)
     n = x.shape[0]
-    rows = reduction_builder(CE_ROWS, x, target[:, None], dims=(1,),
+    rows_op = CE_ROWS_NS if NO_SMOOTHING_OP and label_smoothing == 0 else CE_ROWS
+    rows = reduction_builder(rows_op, x, target[:, None], dims=(1,),
                              outs_like=(meta(n, torch.float32),) * 3, params=(ignore_index, label_smoothing))
     loss_rows, valid = (torch.empty(n, dtype=torch.float32, device=x.device) for _ in range(2))
     batch = reduction_builder(CE_BATCH, loss_rows, valid, dims=(0,),

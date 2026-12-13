@@ -86,14 +86,24 @@ def dim_size(shape) -> Int32:
 
 # Experiment (scratch branch only): windows each thread loads before it folds any, in the inner
 # mode's main loop. 1 is the builder as it is: one 16-byte load in flight per thread.
-UNROLL = 1
+import os as _os
+UNROLL = int(_os.environ.get("SOL_EXP_UNROLL", "1"))
 # Experiment: the inner kernel's minimum blocks per SM, which caps its registers (0: no cap).
-MIN_BLOCKS = 0
+MIN_BLOCKS = int(_os.environ.get("SOL_EXP_MIN_BLOCKS", "0"))
+# Experiment: load an input broadcast along the row (static stride 0) once per window, and test
+# whether the window lies inside the row once, not per element.
+LEAN = _os.environ.get("SOL_EXP_LEAN") == "1"
+# Experiment: ops (by name) whose state can take a whole window at once. With WINDOW on, a
+# thread folds each window that lies inside the row into its first state with one call,
+# fn(state, xs, i0), where xs[k] is the window's registers of input k and i0 the first
+# element's index; windows at the row's ends still go element by element.
+WINDOW_UPDATES = {}
+WINDOW = _os.environ.get("SOL_EXP_WINDOW") == "1"
 
 
 @lru_cache(maxsize=None)
 def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: int, tx: int, ty: int,
-                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int, unroll: int = 1, min_blocks: int = 0):
+                    steps: tuple, n_kept: int, n_red: int, split: bool, cache: int, n_params: int, unroll: int = 1, min_blocks: int = 0, lean: bool = False, window=None):
     """The kernels for one variant. full_dtypes are the dtypes of the full-size tensors: the
     inputs, then a fused op's outputs; row_dtypes those of the outputs with one element per
     kept coordinate. steps holds each full-size tensor's stride along the vector axis where it
@@ -152,7 +162,12 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         for k in cutlass.range_constexpr(lo, n):
             r = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
             src = starts[k] + pos * step[k]
-            if inside:
+            if cutlass.const_expr(lean and steps[k] == 0):
+                # the same element across the window, at the line's start: one load
+                v0 = cute.make_tensor(starts[k], cute.make_layout(1))[0]
+                for i in cutlass.range_constexpr(vec):
+                    r[i] = v0
+            elif inside:
                 aligned = vec * full_sizes[k]
                 if cutlass.const_expr(steps[k] == 1 and vec > 1) and src.toint() % aligned == 0:
                     cute.autovec_copy(cute.make_tensor(src.align(aligned), cute.make_layout(vec)), r)
@@ -170,9 +185,26 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
         """Load the window at pos of the first n full-size tensors and fold element i of it, if
         inside the row, into state i. Returns the window's registers."""
         regs, inside = load_window(at, pos, row_len, step, 0, n)
-        for i in cutlass.range_constexpr(vec):
-            if inside | in_line(pos + i, row_len):
-                fold(states, i, regs, i, index + (pos + i) * step[n_full])
+        if cutlass.const_expr(window is not None):
+            if inside:
+                xs = [[load(regs[k][i], k) for i in range(vec)] for k in range(op.reduce_inputs)]
+                put(states, 0, window(get(states, 0), xs, index + pos * step[n_full]))
+            else:
+                for i in cutlass.range_constexpr(vec):
+                    if in_line(pos + i, row_len):
+                        fold(states, 0, regs, i, index + (pos + i) * step[n_full])
+        elif cutlass.const_expr(lean):
+            if inside:
+                for i in cutlass.range_constexpr(vec):
+                    fold(states, i, regs, i, index + (pos + i) * step[n_full])
+            else:
+                for i in cutlass.range_constexpr(vec):
+                    if in_line(pos + i, row_len):
+                        fold(states, i, regs, i, index + (pos + i) * step[n_full])
+        else:
+            for i in cutlass.range_constexpr(vec):
+                if inside | in_line(pos + i, row_len):
+                    fold(states, i, regs, i, index + (pos + i) * step[n_full])
         return regs
 
     @cute.jit
@@ -508,7 +540,8 @@ def reduction_builder(op, *inputs: torch.Tensor, dims: tuple, outs_like: tuple, 
 
     compiled = compile_kernels(op, tuple(t.dtype for t in full_like), tuple(o.dtype for o in row_like), mode, vec,
                                tx, ty, steps, len(kept_n), len(red_n), splits > 1, cache, len(params),
-                               UNROLL if mode == "inner" else 1, MIN_BLOCKS if mode == "inner" else 0)
+                               UNROLL if mode == "inner" else 1, MIN_BLOCKS if mode == "inner" else 0, LEAN,
+                               WINDOW_UPDATES[op.name]() if WINDOW and mode == "inner" and op.name in WINDOW_UPDATES else None)
     full_types = [element_type(t.dtype) for t in full_like]
     row_types = [element_type(o.dtype) for o in row_like]
 
