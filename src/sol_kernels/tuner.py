@@ -6,6 +6,7 @@ the kernels repo of this repo's owner. Changes from there:
   combination of the params' options and skipped the ones that raised;
 - `fallback(*args, **kwargs)` gives the config for keys the CSV lacks, where the original used
   each param's default;
+- gen_configs takes the candidates to time, in order, and keeps every time in `timings`;
 - `lookup(*args, **kwargs)` returns the config the wrapped function would get, without running it;
 - errors to skip default to none: Triton's OutOfResources and PTXASError do not apply here;
 - benchmark drops the NVML clock sampler, which the tuner does not use;
@@ -198,13 +199,16 @@ class Tuner:
             if self.prune(config):
                 yield config
 
-    def gen_configs(self, *args, autosave_config=True, **kwargs):
-        """Time every candidate on these arguments and keep the fastest for their keys."""
+    def gen_configs(self, *args, autosave_config=True, candidates=None, **kwargs):
+        """Time every candidate (or the given ones, in their order) on these arguments and keep the
+        fastest for their keys. self.timings holds each one's time in ms, by its values."""
         keys = self._prep_keys(*args, **kwargs)
         fastest = (None, float("inf"))
-        for config in self.candidates():
+        self.timings = {}
+        for config in self.candidates() if candidates is None else candidates:
             try:
                 measured_time = benchmark(self.fn, *args, **(kwargs | config), **self.benchmark_settings)
+                self.timings[tuple(config.values())] = measured_time
                 if measured_time < fastest[1]:
                     fastest = (config, measured_time)
             except self.errors_to_skip:
