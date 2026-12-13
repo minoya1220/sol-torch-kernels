@@ -6,8 +6,10 @@ split across a cluster of k blocks, each block caches its k-th: at k = 8 (131072
 k = 4 (65536) the whole row stays in registers, so it is read from DRAM once, while each SM
 keeps today's 2 blocks and so its memory parallelism. The blocks merge their states through
 distributed shared memory.
-Each variant is checked with the harness's own rule, then all are timed interleaved over 5
-rounds against torch.
+Each variant is checked with the harness's own rule on 64 rows of the same width (the check
+works in float64 and needs several GiB at full size), and against torch on the full input by
+the largest difference; then all are timed interleaved over 5 rounds against torch on
+2**27 elements, as in softmax_wide.py.
 Run from the repo root: python experiments/softmax_split.py"""
 
 import statistics
@@ -30,14 +32,22 @@ print(f"{torch.cuda.get_device_name()}, 1:1 reference {ref:.1f} GB/s")
 for cols, clusters in CLUSTERS.items():
     case = Case(2**27 // cols, cols, torch.bfloat16)
     inputs = op.make_inputs(case, torch.Generator("cuda").manual_seed(case.seed))
+    small = Case(64, cols, torch.bfloat16)
+    small_inputs = op.make_inputs(small, torch.Generator("cuda").manual_seed(small.seed))
+    expect = torch.softmax(inputs[0], -1)
+    print(f"\n{2**27 // cols} x {cols}")
     fns = {}
     for k in clusters:
         red.CLUSTER = k
         fns[f"cluster {k}"] = op.build(*inputs)
+        failure = check(op, op.build(*small_inputs), small_inputs, {})
+        out = torch.empty_like(inputs[0])
+        fns[f"cluster {k}"](*inputs, out=out)
+        diff = (out.float() - expect.float()).abs().max().item()
+        print(f"{f'cluster {k}':>12}: harness check on 64 rows {failure or 'pass'}, max |out - torch| {diff:.3g}")
+        del out
     red.CLUSTER = 1
-    print(f"\n{2**27 // cols} x {cols}")
-    for name, fn in fns.items():
-        print(f"{name:>12}: harness check {check(op, fn, inputs, {}) or 'pass'}")
+    del expect
     times = {name: [] for name in [*fns, "torch"]}
     for _ in range(ROUNDS):
         for name, fn in fns.items():
@@ -50,3 +60,5 @@ for cols, clusters in CLUSTERS.items():
         m = statistics.median(ts)
         print(f"{name:>12} {m:>10.1f} {nbytes / m / 1e3:>7.1f} {nbytes / m / 1e3 / ref:>7.3f} {t_torch / m:>9.3f} "
               f"{(m * ref * 1e3 - nbytes) / 2**20:>10.0f}")
+    del inputs, fns
+    torch.cuda.empty_cache()
