@@ -3,7 +3,8 @@ The harness always calls fn(*inputs, out=out), so the general argument handling 
 
 import threading
 from contextlib import contextmanager
-from statistics import median
+from math import exp, log, sqrt
+from statistics import mean, median, variance
 
 import torch
 
@@ -57,6 +58,11 @@ def capture(fn, inputs, out, *, warmup=20):
 
 def time_graph(g, *, repeats=5) -> float:
     """Median time of one call in the graph, in microseconds."""
+    return median(graph_times(g, repeats=repeats))
+
+
+def graph_times(g, *, repeats=5) -> list[float]:
+    """Time of one call in each of `repeats` replays of the graph, in microseconds."""
     start = torch.cuda.Event(enable_timing=True)
     end = torch.cuda.Event(enable_timing=True)
     times = []
@@ -66,13 +72,35 @@ def time_graph(g, *, repeats=5) -> float:
         end.record()
         torch.cuda.synchronize()
         times.append(start.elapsed_time(end) * 1000 / ITERS)
-    return median(times)
+    return times
 
 
 def measure(fn, inputs, out) -> float:
     """Median time of one call of fn(*inputs, out=out), in microseconds."""
+    return median(measure_times(fn, inputs, out))
+
+
+def measure_times(fn, inputs, out) -> list[float]:
+    """Time of one call of fn(*inputs, out=out) in each replay of its graph, in microseconds."""
     g, _ = capture(fn, inputs, out)
-    return time_graph(g)
+    return graph_times(g)
+
+
+# two-sided 95% quantiles of Student's t, by degrees of freedom
+T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+       12: 2.179, 14: 2.145, 16: 2.120, 18: 2.101, 20: 2.086, 30: 2.042}
+
+
+def ratio_interval(values: list[float], reference_values: list[float]) -> tuple[float, float]:
+    """A 95% interval for value / reference, from repeated measurements of each (GB/s of each
+    graph replay): the standard error of the difference of the mean logs, with Student's t at
+    the pooled degrees of freedom. It covers the jitter between replays in this run only, not a
+    change of machine or of clock between runs, which has been larger."""
+    a, b = [log(v) for v in values], [log(v) for v in reference_values]
+    se = sqrt(variance(a) / len(a) + variance(b) / len(b))
+    t = T95[max(k for k in T95 if k <= len(a) + len(b) - 2)]
+    centre = mean(a) - mean(b)
+    return exp(centre - t * se), exp(centre + t * se)
 
 
 @contextmanager

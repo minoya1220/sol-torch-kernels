@@ -11,6 +11,7 @@ It is a reference, not a ceiling: an op above 1.00 of it beat the reference, not
 """
 
 from functools import lru_cache
+from statistics import median
 
 import cuda.bindings.driver as cuda
 import cutlass
@@ -19,7 +20,7 @@ import torch
 from cutlass import Int32
 from cutlass.cute.runtime import make_ptr
 
-from sol_eval.measure import L2_BUFFER_SIZE, measure
+from sol_eval.measure import L2_BUFFER_SIZE, measure, measure_times
 
 THREADS = 256
 UNROLL = 8  # 16-byte vectors per thread per step, so that each thread has 8 loads in flight
@@ -98,8 +99,9 @@ def stream_shape(read_bytes: int, write_bytes: int) -> tuple[int, int, int]:
     return reads, total - reads, max(reads, total - reads)
 
 
-def _time_stream(reads: int, writes: int, steps: int, block_steps: int) -> float:
-    """GB/s of one timing of the stream, taken now."""
+@lru_cache(maxsize=None)
+def _stream_samples(reads: int, writes: int, steps: int, block_steps: int) -> tuple[float, ...]:
+    """GB/s of the stream in each replay of its graph."""
     # a read-only stream still needs a dst for its sink, and a write-only one a src
     src = torch.empty(max(reads, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
     dst = torch.empty(max(writes, 1) * STEP_BYTES // 4, dtype=torch.int32, device="cuda")
@@ -111,11 +113,12 @@ def _time_stream(reads: int, writes: int, steps: int, block_steps: int) -> float
                  reads, writes, steps, cuda.CUstream(torch.cuda.current_stream().cuda_stream))
         return out
 
-    us = measure(launch, (src,), dst)
-    return (reads + writes) * STEP_BYTES / us / 1e3
+    return tuple((reads + writes) * STEP_BYTES / us / 1e3 for us in measure_times(launch, (src,), dst))
 
 
-_stream_gbps = lru_cache(maxsize=None)(_time_stream)  # the first timing, kept
+def _stream_gbps(reads: int, writes: int, steps: int, block_steps: int) -> float:
+    """GB/s of the stream: the median of its replays, as a kernel is timed."""
+    return median(_stream_samples(reads, writes, steps, block_steps))
 
 
 def stream_bandwidth(read_bytes: int, write_bytes: int) -> float:
@@ -124,10 +127,10 @@ def stream_bandwidth(read_bytes: int, write_bytes: int) -> float:
     return max(_stream_gbps(*stream_shape(read_bytes, write_bytes), b) for b in BLOCK_STEPS)
 
 
-def stream_bandwidth_now(read_bytes: int, write_bytes: int) -> float:
-    """As stream_bandwidth, but timed again on every call, for a reference timed next to each
-    timing of the op: run to run, a GPU's bandwidth moves by more than the gaps compared."""
-    return max(_time_stream(*stream_shape(read_bytes, write_bytes), b) for b in BLOCK_STEPS)
+def stream_replays(read_bytes: int, write_bytes: int) -> tuple[float, ...]:
+    """GB/s in each replay of the block length that stream_bandwidth picks."""
+    shape = stream_shape(read_bytes, write_bytes)
+    return _stream_samples(*shape, max(BLOCK_STEPS, key=lambda b: _stream_gbps(*shape, b)))
 
 
 def main():

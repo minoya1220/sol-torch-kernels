@@ -16,7 +16,7 @@ import torch
 from sol_eval.cases import Case
 from sol_eval.measure import measure
 from sol_eval.ops import OPS
-from sol_eval.stream import BLOCK_STEPS, _time_stream, stream_shape
+from sol_eval.stream import BLOCK_STEPS, _stream_samples, stream_shape
 
 ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 12
 BOOT = 2000
@@ -29,7 +29,8 @@ def interval(xs):
 
 
 def stream_round(read, written):
-    return {b: _time_stream(*stream_shape(read, written), b) for b in BLOCK_STEPS}
+    # timed again every round: _stream_samples keeps its first timing, so call the function it wraps
+    return {b: statistics.median(_stream_samples.__wrapped__(*stream_shape(read, written), b)) for b in BLOCK_STEPS}
 
 
 n = 2**27
