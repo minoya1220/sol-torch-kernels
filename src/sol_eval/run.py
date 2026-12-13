@@ -43,20 +43,19 @@ def run_correctness(op, build, cases) -> list[dict]:
 
 def run_performance(op, build, case, published_gbps, reference) -> dict:
     """Time one case. SoL is the bandwidth over the card's published bandwidth; `reference`
-    gives the measured GB/s of a stream with the op's bytes read and written. An op with a
-    FLOP count also gets compute SoL: its FLOP/s over SMs × the card's FLOPs per SM per clock
-    × the SM clock sampled while it was timed."""
+    gives the measured GB/s of a stream with the op's bytes read and written. Every row keeps
+    the mean SM clock sampled while the op was timed, so that rows from different runs, or from
+    one run whose clocks moved, can be told apart. An op with a FLOP count also gets compute
+    SoL: its FLOP/s over SMs × the card's FLOPs per SM per clock × that clock."""
     inputs, options = make_inputs(op, case), op.options(case)
     fn = build(*inputs, **options)
     failure = check(op, fn, inputs, options)
     if failure:
         return {"case": str(case), "passed": False, "failure": failure}
     g, copies = capture(fn, inputs, op.make_out(*inputs, **options))
-    if op.flops:
-        with sampled_sm_clock() as samples:
-            us = time_graph(g)
-    else:
+    with sampled_sm_clock() as samples:
         us = time_graph(g)
+    sm_mhz = mean(samples)
     failure = check_graph(op, g, copies, make_inputs(op, replace(case, seed=case.seed + 1)), options)
     if failure:
         return {"case": str(case), "passed": False, "failure": failure}
@@ -69,13 +68,12 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
     gbps, reference_gbps = nbytes / us / 1e3, reference(nbytes - written, written)
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
-              "torch_us": torch_us, "speedup": torch_us / us}
+              "torch_us": torch_us, "speedup": torch_us / us, "sm_mhz": sm_mhz}
     if op.flops:
-        sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
         limit = sms * this_card().flops_per_sm_clock[op.instruction] * sm_mhz * 1e6
         flop_s = op.flops(*inputs, **options) / us * 1e6
-        result.update(tflops=flop_s / 1e12, sm_mhz=sm_mhz, compute_sol=flop_s / limit)
+        result.update(tflops=flop_s / 1e12, compute_sol=flop_s / limit)
     return result
 
 
@@ -109,13 +107,13 @@ def print_op(report):
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
     compute = any("compute_sol" in r for r in report["performance"])
-    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8} {'torch us':>9} {'speedup':>8}"
-          + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8}" if compute else ""))
+    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8} {'torch us':>9} {'speedup':>8} {'SM MHz':>7}"
+          + (f" {'TFLOP/s':>8} {'cmp SoL':>8}" if compute else ""))
     for r in report["performance"]:
         if r["passed"]:
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
-                  f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
-                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
+                  f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f} {r['sm_mhz']:>7.0f}"
+                  + (f" {r['tflops']:>8.1f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
 
