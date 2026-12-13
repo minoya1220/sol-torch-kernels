@@ -391,3 +391,256 @@ def test_exp_before_the_max_fails_attention():
     q, k, v, t, ref, rss, _ = attention_case("wide")
     assert compare(flash_attention(q, k, v), t, ref, "rss_scaled", rss) is None
     assert over_bound(flash_attention(q, k, v, shift=False), t, ref, "rss_scaled", rss) >= 2
+
+
+def flash_attention_bwd(q, k, v, o, do, lse, *, is_causal, scale, acc_dtype=torch.float32, ftz=False,
+                        fp16_dp=False, d_dtype=torch.float32):
+    """Flash-attention-2 backward as a correct 16-bit kernel computes it: P = exp(S - lse) and
+    dS = P (dP - D) in float32 with D_i = dO_i . O_i, both rounded to the input dtype before
+    the matmuls that use them. dK and dV are kept in acc_dtype between blocks of 64 query rows,
+    and dQ between blocks of 64 keys. ftz flushes subnormal P to 0, as fastmath's exp2 does;
+    fp16_dp accumulates dO V^T in fp16, rounding after every 16 products, as an fp16 mma.sync
+    with an fp16 accumulator does; D is summed over the head dim left to right in d_dtype."""
+    group, sq, sk = q.shape[1] // k.shape[1], q.shape[2], k.shape[2]
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    kk, vv = k.repeat_interleave(group, 1).float(), v.repeat_interleave(group, 1).float()
+    s = q.float() @ kk.transpose(-1, -2) * scale
+    if is_causal:
+        s.masked_fill_(torch.ones(sq, sk, dtype=torch.bool).tril().logical_not(), float("-inf"))
+    p = torch.exp(s - lse[..., None])
+    if ftz:
+        p[p < torch.finfo(torch.float32).tiny] = 0.0
+    if fp16_dp:
+        dp = torch.zeros(s.shape)
+        for c in range(0, q.shape[-1], 16):
+            dp = (dp + do[..., c:c + 16].float() @ vv[..., c:c + 16].transpose(-1, -2)).half().float()
+    else:
+        dp = do.float() @ vv.transpose(-1, -2)
+    terms = do.float() * o.float()
+    d = sequential_sum(terms.flatten(0, -2), d_dtype).view(terms.shape[:-1]) if d_dtype != torch.float32 else terms.sum(-1)
+    ds = p * (dp - d[..., None])
+    p, ds = p.to(q.dtype).float(), ds.to(q.dtype).float()
+    dq = torch.zeros(q.shape, dtype=acc_dtype)
+    for j in range(0, sk, 64):
+        dq = (dq.float() + ds[..., j:j + 64] @ kk[..., j:j + 64, :] * scale).to(acc_dtype)
+    dk = torch.zeros(q.shape[:2] + kk.shape[2:], dtype=acc_dtype)
+    dv = torch.zeros_like(dk)
+    for i in range(0, sq, 64):
+        dv = (dv.float() + p[..., i:i + 64, :].transpose(-1, -2) @ do[..., i:i + 64, :].float()).to(acc_dtype)
+        dk = (dk.float() + ds[..., i:i + 64, :].transpose(-1, -2) @ q[..., i:i + 64, :].float() * scale).to(acc_dtype)
+    # the query heads of a key-value head summed, in float32 as the kernel's registers do
+    dk, dv = (t.float().unflatten(1, (k.shape[1], group)).sum(2) for t in (dk, dv))
+    return dq.to(q.dtype), dk.to(q.dtype), dv.to(q.dtype)
+
+
+def attention_bwd_case(case):
+    op = OPS["attention_bwd"]
+    inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
+    options = op.options(case)
+    t = op.make_out(*inputs, **options)
+    op.torch_fn(*inputs, out=t, **options)
+    return inputs, options, t, op.ref64(*inputs, **options), op.sum_size(*inputs, **options)
+
+
+def test_the_attention_bwd_reference_is_float64_autograd():
+    case = AttentionCase(2, 4, 2, 100, 333, 64, torch.bfloat16, causal=True, scale=0.3)
+    inputs, options, _, ref, _ = attention_bwd_case(case)
+    q, k, v, _, do, _ = (t.double().requires_grad_() for t in inputs)
+    y = torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True, scale=0.3, enable_gqa=True)
+    for r, g in zip(ref, torch.autograd.grad(y, (q, k, v), do)):
+        torch.testing.assert_close(r, g, rtol=1e-12, atol=1e-12)
+
+
+def test_a_correct_flash_backward_passes():
+    # GQA, causal with Sq != Sk, and q times 30, whose softmax is near one-hot
+    # The last has keys whose every dS term is below fp16's smallest normal, where rounding
+    # goes in fixed steps: under a bound of relative roundings alone it failed by 1.27x.
+    for case in (AttentionCase(1, 4, 2, 333, 1000, 64, torch.bfloat16, causal=True),
+                 AttentionCase(1, 2, 2, 257, 257, 128, torch.float16, values="wide"),
+                 AttentionCase(2, 4, 4, 257, 257, 64, torch.float16, values="wide")):
+        inputs, options, t, ref, rss = attention_bwd_case(case)
+        for y, t, ref, rss in zip(flash_attention_bwd(*inputs, **options), t, ref, rss):
+            assert compare(y, t, ref, "rss_scaled", rss) is None
+
+
+def test_flushing_subnormal_p_fails_the_attention_backward():
+    # causal with q times 30: some keys are seen only by rows whose P for them is subnormal
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(2, 4, 4, 257, 257, 64, torch.bfloat16, causal=True,
+                                                                    values="wide"))
+    assert compare(flash_attention_bwd(*inputs, **options)[1], t[1], ref[1], "rss_scaled", rss[1]) is None
+    assert over_bound(flash_attention_bwd(*inputs, **options, ftz=True)[1], t[1], ref[1], "rss_scaled", rss[1]) >= 2
+
+
+def test_an_fp16_accumulator_for_dp_fails_the_attention_backward():
+    # On normal fp16 inputs it can pass (0.72 of the bound), as for the forward's scores; on
+    # wide ones dQ is far over.
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(2, 4, 4, 257, 257, 64, torch.float16,
+                                                                    values="wide"))
+    assert compare(flash_attention_bwd(*inputs, **options)[0], t[0], ref[0], "rss_scaled", rss[0]) is None
+    assert over_bound(flash_attention_bwd(*inputs, **options, fp16_dp=True)[0], t[0], ref[0], "rss_scaled", rss[0]) >= 2
+
+
+def test_d_summed_in_16_bits_fails_the_attention_backward():
+    # Every error of D_i reaches each dS_ij of the row. On normal bf16 inputs it can pass
+    # (0.91); at head dim 128 on wide ones dQ and dK are over by 2x and more.
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(2, 4, 4, 257, 257, 128, torch.bfloat16,
+                                                                    values="wide"))
+    y_ok, y = flash_attention_bwd(*inputs, **options), flash_attention_bwd(*inputs, **options, d_dtype=torch.bfloat16)
+    for i in (0, 1):
+        assert compare(y_ok[i], t[i], ref[i], "rss_scaled", rss[i]) is None
+        assert over_bound(y[i], t[i], ref[i], "rss_scaled", rss[i]) >= 2
+
+
+def test_16_bit_dk_and_dv_between_query_blocks_fail():
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(1, 1, 1, 16384, 128, 64, torch.bfloat16))
+    y = flash_attention_bwd(*inputs, **options, acc_dtype=torch.bfloat16)
+    for i in (1, 2):
+        assert over_bound(y[i], t[i], ref[i], "rss_scaled", rss[i]) >= 2
+
+
+def test_16_bit_dq_between_key_blocks_fails():
+    # a kernel that adds each key block's dQ with 16-bit atomics
+    inputs, options, t, ref, rss = attention_bwd_case(AttentionCase(1, 1, 1, 64, 16384, 64, torch.bfloat16))
+    y = flash_attention_bwd(*inputs, **options, acc_dtype=torch.bfloat16)
+    assert over_bound(y[0], t[0], ref[0], "rss_scaled", rss[0]) >= 2
+
+
+# gelu and mish backward add terms that cancel near one input, so they are measured against
+# the size of those terms. The formulas follow torch's kernels, evaluated in dtype.
+def gelu_backward(dy, x, dtype):
+    dy, x = dy.to(dtype), x.to(dtype)
+    pdf = torch.exp(-0.5 * x * x) * (0.5 * (2 / torch.pi) ** 0.5)
+    return dy * (0.5 * (1 + torch.erf(x * 0.5**0.5)) + x * pdf)
+
+
+def gelu_tanh_backward(dy, x, dtype):
+    dy, x = dy.to(dtype), x.to(dtype)
+    beta = (2 / torch.pi) ** 0.5
+    t = torch.tanh(beta * (x + 0.044715 * x * x * x))
+    return dy * (0.5 * (1 + t) + 0.5 * x * (1 - t * t) * beta * (1 + 3 * 0.044715 * x * x))
+
+
+def mish_backward(dy, x, dtype):
+    dy, x = dy.to(dtype), x.to(dtype)
+    t = torch.tanh(torch.log1p(torch.exp(x)))
+    return dy * (t + x * torch.sigmoid(x) * (1 - t * t))
+
+
+ACTIVATION_BACKWARDS = {"gelu_backward": gelu_backward, "gelu_tanh_backward": gelu_tanh_backward,
+                        "mish_backward": mish_backward}
+
+
+def activation_backward_case(name, dtype):
+    """Every value of dtype within 0.1 of the input where the terms cancel, and normal ones."""
+    root = {"gelu_backward": -0.7518, "gelu_tanh_backward": -0.7523, "mish_backward": -1.1924}[name]
+    g = torch.Generator().manual_seed(0)
+    near = torch.linspace(root - 0.1, root + 0.1, 4096).to(dtype).unique()
+    x = torch.cat([near, torch.randn(2**16, generator=g).to(dtype), 10 * torch.randn(2**12, generator=g).to(dtype)])
+    dy = torch.randn(x.shape, generator=g).to(dtype)
+    op = OPS[name]
+    return dy, x, op.torch_fn(dy, x), op.ref64(dy, x), op.sum_size(dy, x)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name", ACTIVATION_BACKWARDS)
+def test_a_float32_activation_backward_passes(name, dtype):
+    dy, x, t, ref, size = activation_backward_case(name, dtype)
+    y = ACTIVATION_BACKWARDS[name](dy, x, torch.float32).to(dtype)
+    assert compare(y, t, ref, OPS[name].rule, size) is None
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+@pytest.mark.parametrize("name", ACTIVATION_BACKWARDS)
+def test_an_activation_backward_in_16_bits_fails(name, dtype):
+    dy, x, t, ref, size = activation_backward_case(name, dtype)
+    y = ACTIVATION_BACKWARDS[name](dy, x, dtype)
+    assert over_bound(y, t, ref, OPS[name].rule, size) >= 2
+
+
+def norm_backward(dy, x, w, *stats, dtype):
+    """layer_norm's backward from mean and rstd (rms_norm's from rstd) in float32, as the
+    kernels take it, with every sum blocked and kept in dtype: dx's row means, then dw and db
+    down the rows."""
+    rstd = stats[-1].float()
+    xhat = (x.float() - stats[0].float()) * rstd if len(stats) == 2 else x.float() * rstd
+    g = dy.float() * w.float()
+    n = x.shape[-1]
+    mean_g = blocked_sum(g, dtype)[:, None] / n if len(stats) == 2 else 0
+    dx = rstd * (g - mean_g - xhat * blocked_sum(g * xhat, dtype)[:, None] / n)
+    params = [blocked_sum((dy.float() * xhat).t(), dtype)] + ([blocked_sum(dy.float().t(), dtype)] if len(stats) == 2 else [])
+    return (dx.to(x.dtype), *(p.to(w.dtype) for p in params))
+
+
+def norm_backward_cases(name, dtype):
+    """Long rows for dx's sums, and many rows for dw's and db's. torch's float32 rms_norm
+    backward runs only on CUDA, so a float32 one with sequential sums stands in for it."""
+    op = OPS[name]
+    for shape in ((63, 4099), (4099, 63)):
+        xs = op.make_inputs(Case(*shape, dtype), torch.Generator().manual_seed(0))
+        if name == "layer_norm_bwd":
+            t = op.make_out(*xs)
+            op.torch_fn(*xs, out=t)
+        else:
+            dy, x, w, rstd = xs
+            xhat, g = x.float() * rstd.float(), dy.float() * w.float()
+            t = ((rstd.float() * (g - xhat * sequential_sum(g * xhat, torch.float32)[:, None] / x.shape[1])).to(dtype),
+                 sequential_sum((dy.float() * xhat).t(), torch.float32).to(dtype))
+        # the emulation's inputs: layer_norm's bias only gives db its shape
+        yield xs[:3] + xs[4:] if name == "layer_norm_bwd" else xs, t, op.ref64(*xs), op.sum_size(*xs)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+@pytest.mark.parametrize("name", ("layer_norm_bwd", "rms_norm_bwd"))
+def test_a_float32_norm_backward_passes(name, dtype):
+    for xs, t, ref, size in norm_backward_cases(name, dtype):
+        y = norm_backward(*xs, dtype=torch.float32)
+        assert all(compare(*a, "sum_scaled", s) is None for a, s in zip(zip(y, t, ref), size))
+
+
+@pytest.mark.parametrize("name", ("layer_norm_bwd", "rms_norm_bwd"))
+def test_16_bit_sums_fail_the_norm_backward(name):
+    # each output's sums fail on one of the cases: dx's on the long rows
+    worst = [0.0] * 3
+    for xs, t, ref, size in norm_backward_cases(name, torch.bfloat16):
+        y = norm_backward(*xs, dtype=torch.bfloat16)
+        for i, a in enumerate(zip(y, t, ref, size)):
+            worst[i] = max(worst[i], over_bound(*a[:3], "sum_scaled", a[3]))
+    assert min(worst[:len(y)]) >= 2
+
+
+def tree_sum(x, dtype):
+    """Row sums as a kernel's threads combine them: halves added pairwise, each kept in dtype."""
+    x = torch.nn.functional.pad(x.float(), (0, (1 << (x.shape[1] - 1).bit_length()) - x.shape[1])).to(dtype)
+    while x.shape[1] > 1:
+        x = (x[:, ::2].float() + x[:, 1::2].float()).to(dtype)
+    return x[:, 0].float()
+
+
+def var_backward(x, dy, dtype):
+    """var's backward over the last dim in float32, with the mean's sum taken as a tree, as the
+    reduction kernel combines its threads, and kept in dtype."""
+    n = x.shape[-1]
+    mean = tree_sum(x, dtype)[:, None] / n
+    return ((2.0 / (n - 1)) * dy.float()[:, None] * (x.float() - mean)).to(x.dtype)
+
+
+def var_backward_case(dtype):
+    """Rows far from 0, so that x - mean carries the mean's error."""
+    op = OPS["var_bwd"]
+    x, r, dy = op.make_inputs(Case(63, 4099, dtype), torch.Generator().manual_seed(0))
+    x = (x.float() + 100).to(dtype)
+    r = x.var(-1)
+    t = op.make_out(x, r, dy)
+    op.torch_fn(x, r, dy, out=t)
+    return x, dy, t, op.ref64(x, r, dy), op.sum_size(x, r, dy)
+
+
+@pytest.mark.parametrize("dtype", (torch.float32, torch.bfloat16))
+def test_a_float32_mean_passes_the_var_backward(dtype):
+    x, dy, t, ref, size = var_backward_case(dtype)
+    assert compare(var_backward(x, dy, torch.float32), t, ref, "sum_scaled", size) is None
+
+
+def test_a_16_bit_mean_fails_the_var_backward():
+    x, dy, t, ref, size = var_backward_case(torch.bfloat16)
+    assert over_bound(var_backward(x, dy, torch.bfloat16), t, ref, "sum_scaled", size) >= 2

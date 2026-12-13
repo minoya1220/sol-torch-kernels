@@ -63,6 +63,54 @@ def remainder(a, b):
     return select((mod != 0.0) & ((b < 0.0) != (mod < 0.0)), mod + b, mod)
 
 
+# The values of C's M_SQRT2, M_2_SQRTPI and M_SQRT1_2, which torch's kernels use. Products of
+# them are taken in float64, as in C, and rounded to float32 where they are used.
+SQRT2 = 1.41421356237309504880
+TWO_OVER_SQRTPI = 1.12837916709551257390
+SQRT1_2 = 0.70710678118654752440
+
+
+def gelu_backward(dy, x):
+    beta = TWO_OVER_SQRTPI * SQRT1_2 * 0.5
+    cdf = 0.5 * (1.0 + cute.math.erf(x * SQRT1_2))
+    pdf = cute.math.exp(-0.5 * x * x) * beta
+    return dy * (cdf + x * pdf)
+
+
+def gelu_tanh_backward(dy, x):
+    beta = SQRT2 * TWO_OVER_SQRTPI * 0.5
+    kappa = 0.044715
+    x_sq = x * x
+    x_cube = x_sq * x
+    inner = beta * (x + kappa * x_cube)
+    tanh_inner = cute.math.tanh(inner)
+    left = 0.5 * x
+    right = 1.0 + tanh_inner
+    left_derivative = 0.5 * right
+    tanh_derivative = 1.0 - tanh_inner * tanh_inner
+    inner_derivative = beta * (1.0 + 3.0 * kappa * x_sq)
+    # Past |x| = 2^64, x_sq is inf and torch's 0 * inf gives NaN; the term is 0 there (rule 6)
+    right_derivative = select(tanh_derivative == 0.0, left * tanh_derivative,
+                              left * tanh_derivative * inner_derivative)
+    return dy * (left_derivative + right_derivative)
+
+
+def mish_backward(dy, x):
+    s = 1.0 / (1.0 + cute.math.exp(-x))
+    t = cute.math.tanh(cute.math.log1p(cute.math.exp(x)))
+    return dy * (t + x * s * (1.0 - t * t))
+
+
+def grad_input(fn):
+    """torch's backward ops name their out= argument grad_input=."""
+    return lambda *xs, out=None: fn(*xs) if out is None else fn(*xs, grad_input=out)
+
+
+def copy_out(fn):
+    """For a torch op with no out= form: the checks copy its result into out."""
+    return lambda *xs, out=None: fn(*xs) if out is None else out.copy_(fn(*xs))
+
+
 ELEMENTWISE_OPS = [
     # arithmetic
     ElementwiseOp("neg", 1, lambda a: -a, torch.neg, exact=True),
@@ -124,4 +172,11 @@ ELEMENTWISE_OPS = [
     ElementwiseOp("tanh", 1, lambda a: cute.math.tanh(a), torch.tanh),
     ElementwiseOp("erf", 1, lambda a: cute.math.erf(a), torch.erf),
     ElementwiseOp("erfc", 1, lambda a: cute.math.erfc(a), torch.erfc),
+    # backward ops, in the form torch's autograd calls them: the gradient, then the forward's
+    # input. Each is a sum of terms that cancel near one input; sol_eval.ops measures it
+    # against the size of those terms.
+    ElementwiseOp("gelu_backward", 2, gelu_backward, grad_input(aten.gelu_backward)),
+    ElementwiseOp("gelu_tanh_backward", 2, gelu_tanh_backward,
+                  grad_input(partial(aten.gelu_backward, approximate="tanh"))),
+    ElementwiseOp("mish_backward", 2, mish_backward, copy_out(aten.mish_backward)),
 ]

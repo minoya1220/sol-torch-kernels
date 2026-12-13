@@ -98,6 +98,7 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
     n_in = n_full - 1 if op.epilogue else n_full
     fused = op.epilogue is not None
     threads = tx * ty
+    cached_inputs = [k for k in range(op.reduce_inputs) if steps[k] != 0]  # a fused op's, kept in registers
 
     def load(x, k):
         """An element of input k as the Float32 that update takes; a bool is 0 or 1."""
@@ -204,10 +205,11 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
 
         # one state per element of a window, so that a sum's serial chains are vec times shorter
         states = new_states(vec)
-        # only the inputs the reduction reads; an epilogue's other inputs (a norm's weight and
-        # bias, the same for every row) are read again in the second pass, mostly from L1
+        # only the inputs the reduction reads, and of those not one with stride 0 along the row
+        # (a norm backward's saved mean), which is one value; an epilogue's other inputs (a norm's
+        # weight and bias, the same for every row) are read again in the second pass, mostly from L1
         cached = [cute.make_rmem_tensor(cute.make_layout((vec, max(cache, 1))), full_types[k])
-                  for k in range(op.reduce_inputs)]
+                  for k in range(op.reduce_inputs) if steps[k] != 0]
         if c < n_out:
             for line in range(n_lines):
                 at = [s + lines[k](line * row_len) for k, s in enumerate(starts)]
@@ -218,9 +220,9 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                     if lane + j * team < n_win:
                         regs_c = fold_window(states, at, (lane + j * team) * vec - shift, row_len, step, index,
                                              op.reduce_inputs)
-                        for k in cutlass.range_constexpr(op.reduce_inputs):
+                        for slot, k in enumerate(cached_inputs):
                             for i in cutlass.range_constexpr(vec):
-                                cached[k][i, j] = regs_c[k][i]
+                                cached[slot][i, j] = regs_c[k][i]
                 for w in range(lane + cache * team, n_win, team):
                     fold_window(states, at, w * vec - shift, row_len, step, index, op.reduce_inputs)
 
@@ -283,9 +285,12 @@ def compile_kernels(op, full_dtypes: tuple, row_dtypes: tuple, mode: str, vec: i
                 pos = (lane + j * team) * vec - shift
                 regs_c, _ = load_window(starts, pos, row_len, step, op.reduce_inputs, n_in)
                 for k in cutlass.range_constexpr(op.reduce_inputs):
-                    regs_c[k] = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
-                    for i in cutlass.range_constexpr(vec):
-                        regs_c[k][i] = cached[k][i, j]
+                    if cutlass.const_expr(k in cached_inputs):
+                        regs_c[k] = cute.make_rmem_tensor(cute.make_layout(vec), full_types[k])
+                        for i in cutlass.range_constexpr(vec):
+                            regs_c[k][i] = cached[cached_inputs.index(k)][i, j]
+                    else:
+                        regs_c[k] = load_window(starts, pos, row_len, step, k, k + 1)[0][k]
                 write(starts, regs_c, values, pos, row_len, step, params)
         for w in range(lane + cache * team, n_win, team):
             regs, _ = load_window(starts, w * vec - shift, row_len, step, 0, n_in)

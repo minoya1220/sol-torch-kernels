@@ -236,3 +236,42 @@ def softmax_fwd_builder(X: torch.Tensor):
 def softmax_bwd_builder(Y: torch.Tensor, dY: torch.Tensor):
     """The gradient of softmax over the last dim, from its output Y and the output's gradient dY."""
     return reduction_builder(SOFTMAX_BWD, Y, dY, dims=(Y.dim() - 1,), outs_like=(torch.empty_like(Y, device="meta"),))
+
+
+# The backward of reductions over the last dim, as torch's autograd formulas give them, for
+# the ones that reduce again: amax, amin and norm_inf count the elements that took the result,
+# var and std take the mean. Their inputs are x, the forward's result r and its gradient dy,
+# the last two broadcast along the row.
+def sgn(x):
+    return select(x > 0.0, 1.0, select(x < 0.0, -1.0, 0.0))
+
+
+def took(xs):  # 1.0 where x took amax or amin's result, as torch's result == self
+    return select(xs[0] == xs[1], 1.0, 0.0)
+
+
+def took_abs(xs):  # norm_inf's: where |x| took the result, or x is NaN
+    return select((cute.math.abs(xs[0]) == xs[1]) | (xs[0] != xs[0]), 1.0, 0.0)
+
+
+def count_op(name, mask, epilogue):
+    return ReductionOp(name, (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + mask(xs),),
+                       lambda a, b: (a[0] + b[0],), first, None, reduce_inputs=2, epilogue=epilogue)
+
+
+# (dy / count) * mask, and norm_inf's sgn(x) times that
+AMAX_BWD = count_op("amax_bwd", took, lambda xs, v, p: xs[2] / v[0] * took(xs))
+NORM_INF_BWD = count_op("norm_inf_bwd", took_abs, lambda xs, v, p: sgn(xs[0]) * (xs[2] / v[0] * took_abs(xs)))
+
+
+def var_bwd_finish(s, n, params):  # the mean and 2 / (n - correction)
+    return s[0] * (1.0 / n), 2.0 / (n - params[0])
+
+
+# (2 / (n - correction)) dy (x - mean); std's dy is dy / (2 r), 0 where r is 0. Inputs x, r, dy.
+VAR_BWD = ReductionOp("var_bwd", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0],),
+                      lambda a, b: (a[0] + b[0],), var_bwd_finish, None,
+                      epilogue=lambda xs, v, p: v[1] * xs[2] * (xs[0] - v[0]))
+STD_BWD = ReductionOp("std_bwd", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (s[0] + xs[0],),
+                      lambda a, b: (a[0] + b[0],), var_bwd_finish, None,
+                      epilogue=lambda xs, v, p: v[1] * select(xs[1] == 0.0, 0.0, xs[2] / (xs[1] * 2.0)) * (xs[0] - v[0]))
