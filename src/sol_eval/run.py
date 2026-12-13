@@ -70,10 +70,12 @@ def run_performance(op, build, case, published_gbps, reference) -> dict:
     result = {"case": str(case), "passed": True, "failure": None, "us": us, "gbps": gbps,
               "sol": gbps / published_gbps, "reference_gbps": reference_gbps, "of_reference": gbps / reference_gbps,
               "torch_us": torch_us, "speedup": torch_us / us}
+    if op.torch_backend:  # the speedup is against this kernel
+        result["torch_backend"] = op.torch_backend(*inputs, **options)
     if op.flops:
         sm_mhz = mean(samples)
         sms = torch.cuda.get_device_properties().multi_processor_count
-        limit = sms * this_card().flops_per_sm_clock[op.instruction] * sm_mhz * 1e6
+        limit = sms * this_card().flops_per_sm_clock[op.instruction(*inputs)] * sm_mhz * 1e6
         flop_s = op.flops(*inputs, **options) / us * 1e6
         result.update(tflops=flop_s / 1e12, sm_mhz=sm_mhz, compute_sol=flop_s / limit)
     return result
@@ -109,20 +111,21 @@ def print_op(report):
         if not r["passed"]:
             print(f"  FAIL {r['case']}: {r['failure']}")
     compute = any("compute_sol" in r for r in report["performance"])
-    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'SoL':>6} {'ref':>8} {'of ref':>8} {'torch us':>9} {'speedup':>8}"
+    print(f"{'case':<48} {'us':>9} {'GB/s':>7} {'bw SoL':>6} {'ref':>8} {'of ref':>8} {'torch us':>9} {'speedup':>8}"
           + (f" {'TFLOP/s':>8} {'SM MHz':>7} {'cmp SoL':>8}" if compute else ""))
     for r in report["performance"]:
         if r["passed"]:
             print(f"{r['case']:<48} {r['us']:>9.1f} {r['gbps']:>7.0f} {r['sol']:>6.2f} {r['reference_gbps']:>8.0f} "
                   f"{r['of_reference']:>8.2f} {r['torch_us']:>9.1f} {r['speedup']:>8.2f}"
-                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else ""))
+                  + (f" {r['tflops']:>8.1f} {r['sm_mhz']:>7.0f} {r['compute_sol']:>8.2f}" if "compute_sol" in r else "")
+                  + (f"  torch: {r['torch_backend']}" if "torch_backend" in r else ""))
         else:
             print(f"{r['case']:<48} FAIL {r['failure']}")
 
 
 def print_summary(reports):
     """One line per op, where the time went, then every failure."""
-    print(f"{'op':<14} {'correct':>9}  {'SoL':>11}  {'of reference':>12}  {'speedup':>11}  {'compute SoL':>11}  {'SM MHz':>9}")
+    print(f"{'op':<14} {'correct':>9}  {'bandwidth SoL':>13}  {'of reference':>12}  {'speedup':>11}  {'compute SoL':>11}  {'SM MHz':>9}")
     for report in reports:
         correctness, perf = report["correctness"], report["performance"]
         timed = [r for r in perf if r["passed"]]
@@ -130,8 +133,12 @@ def print_summary(reports):
             f"{min(r[k] for r in timed):.2f}-{max(r[k] for r in timed):.2f}" if timed and k in timed[0] else "-"
             for k in ("sol", "of_reference", "speedup", "compute_sol"))
         sm_mhz = f"{min(r['sm_mhz'] for r in timed):.0f}-{max(r['sm_mhz'] for r in timed):.0f}" if timed and "sm_mhz" in timed[0] else "-"
+        if compute_sol != "-":  # compute-bound: its SoL is compute SoL, and its bandwidth SoL is only a note
+            sol = f"({sol})"
         passed = sum(r["passed"] for r in correctness)
-        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>11}  {of_reference:>12}  {speedup:>11}  {compute_sol:>11}  {sm_mhz:>9}")
+        print(f"{report['op']:<14} {passed:>4}/{len(correctness):<4}  {sol:>13}  {of_reference:>12}  {speedup:>11}  {compute_sol:>11}  {sm_mhz:>9}")
+    if any("compute_sol" in r for report in reports for r in report["performance"]):
+        print("(bandwidth SoL) in brackets: a compute-bound op, measured by compute SoL")
     compile_s, run_s = sum(r["compile_s"] for r in reports), sum(r["run_s"] for r in reports)
     print(f"{compile_s:.0f} s compiling, {run_s:.0f} s checking and timing")
     for report in reports:
@@ -154,7 +161,7 @@ def main() -> int:
     published = this_card().dram_gbps
     reports = [run_op(OPS[name], args.heldout, published) for name in names]
 
-    print(f"{torch.cuda.get_device_name()}, published bandwidth {published:.0f} GB/s (SoL is against this); "
+    print(f"{torch.cuda.get_device_name()}, published bandwidth {published:.0f} GB/s (bandwidth SoL is against this); "
           f"copy reference {stream_bandwidth(1, 1):.0f} GB/s")
     if args.all:
         print_summary(reports)
