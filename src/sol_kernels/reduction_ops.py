@@ -137,18 +137,45 @@ def lse_update(s, xs, i):
     return m, select(x > s[0], s[1] * e + 1.0, s[1] + e)
 
 
-def lse_window(s, xs, i):
+# Fast exp and max, only in the window updates of logsumexp and cross-entropy forward. The owner
+# had the choice settled by test (PR 33): on every dev and held-out case the worst error stayed at
+# the same fraction of the bound as with the accurate exp, so these two keep it. Softmax forward
+# keeps the accurate exp: its float32 cases sit near the bound either way.
+LOG2E = 1.4426950408889634
+
+
+def fast_exp(v):
+    """exp as one multiply and ex2.approx.ftz, as Triton's tl.exp does: relative error about
+    2^-22, subnormal results flushed to zero. cute.math.exp is ex2.approx.ftz too, with an
+    exact reduction of the argument around it."""
+    return cute.math.exp2(v * LOG2E, approx=True, ftz=True)
+
+
+def fast_max(a, b):
+    """A max that may drop a NaN. In a window update a NaN still reaches the sum through
+    exp(NaN - m), so the row's result is NaN either way."""
+    return cute.math.max(Float32(a), Float32(b), ftz=True)
+
+
+def lse_fold(s, x, exp, window_max):
     """A whole window folded in at once: the window's max first, so the running sum is rescaled
     once per window and each element costs one exp (lse_update rescales per element)."""
-    x = xs[0]
     wm = x[0]
     for v in x[1:]:
-        wm = fmax(wm, v)
+        wm = window_max(wm, v)
     m = fmax(s[0], wm)
-    e = select(s[0] == m, s[1], s[1] * cute.math.exp(s[0] - m))  # also when both are -inf or inf
+    e = select(s[0] == m, s[1], s[1] * exp(s[0] - m))  # also when both are -inf or inf
     for v in x:
-        e = e + select(v == m, 1.0, cute.math.exp(v - m))
+        e = e + select(v == m, 1.0, exp(v - m))
     return m, e
+
+
+def lse_window(s, xs, i):
+    return lse_fold(s, xs[0], cute.math.exp, fmax)
+
+
+def lse_window_fast(s, xs, i):
+    return lse_fold(s, xs[0], fast_exp, fast_max)
 
 
 def lse_combine(a, b):
@@ -212,7 +239,7 @@ REDUCTION_OPS = [
                 lambda x, dim, keepdim: torch.linalg.vector_norm(x, INF, dim, keepdim)),
     ReductionOp("logsumexp", (Float32, Float32), lambda: (Float32(-INF), Float32(0.0)), lse_update, lse_combine,
                 lambda s, n, p: (s[0] + cute.math.log(s[1]),),
-                lambda x, dim, keepdim: torch.logsumexp(x, dims_or_all(dim), keepdim=keepdim), window=lse_window),
+                lambda x, dim, keepdim: torch.logsumexp(x, dims_or_all(dim), keepdim=keepdim), window=lse_window_fast),
     # all and any keep 1.0 for true and 0.0 for false, which the bool output stores as 1 and 0
     ReductionOp("all", (Float32,), lambda: (Float32(1.0),), lambda s, xs, i: (select(xs[0] != 0.0, s[0], 0.0),),
                 lambda a, b: (cute.math.min(a[0], b[0]),), first,
