@@ -10,6 +10,7 @@ computes one element of the full-size output from the inputs there and the finis
 its row. Their entries are at the end.
 """
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -137,17 +138,38 @@ def lse_update(s, xs, i):
     return m, select(x > s[0], s[1] * e + 1.0, s[1] + e)
 
 
+# Experiment switch (scratch branch fast-exp-test): exp in the window updates as one multiply
+# and ex2.approx.ftz, and the window's max without NaN checks, as Triton's tl.exp does. Read
+# when the module loads, so each setting needs its own process.
+FAST_EXP = os.environ.get("SOL_EXP_FAST") == "1"
+LOG2E = 1.4426950408889634
+
+
+def wexp(v):
+    if FAST_EXP:
+        return cute.math.exp2(v * LOG2E, approx=True, ftz=True)
+    return cute.math.exp(v)
+
+
+def wmax(a, b):
+    """With FAST_EXP a max that may drop a NaN: the window's NaN still reaches the sum through
+    exp(NaN - m), so the row's result is NaN either way."""
+    if FAST_EXP:
+        return cute.math.max(Float32(a), Float32(b), ftz=True)
+    return fmax(a, b)
+
+
 def lse_window(s, xs, i):
     """A whole window folded in at once: the window's max first, so the running sum is rescaled
     once per window and each element costs one exp (lse_update rescales per element)."""
     x = xs[0]
     wm = x[0]
     for v in x[1:]:
-        wm = fmax(wm, v)
+        wm = wmax(wm, v)
     m = fmax(s[0], wm)
-    e = select(s[0] == m, s[1], s[1] * cute.math.exp(s[0] - m))  # also when both are -inf or inf
+    e = select(s[0] == m, s[1], s[1] * wexp(s[0] - m))  # also when both are -inf or inf
     for v in x:
-        e = e + select(v == m, 1.0, cute.math.exp(v - m))
+        e = e + select(v == m, 1.0, wexp(v - m))
     return m, e
 
 

@@ -23,7 +23,7 @@ from sol_kernels import elementwise_ops
 from sol_kernels.elementwise import CUTE_DTYPES, elementwise_builder
 from sol_kernels.reduction import reduction_builder
 from sol_kernels.reduction_ops import (LAYER_NORM, RMS_NORM, ReductionOp, fmax, lse_combine, lse_update, select,
-                                       welford_sum_combine, welford_sum_update)
+                                       welford_sum_combine, welford_sum_update, wexp, wmax)
 
 GELU_BETA = 0.7978845608028654  # sqrt(2 / pi)
 GELU_KAPPA = 0.044715
@@ -160,11 +160,11 @@ def ce_window_ns(s, xs, i0):
     x, t = xs[0], xs[1][0]
     wm = x[0]
     for v in x[1:]:
-        wm = fmax(wm, v)
+        wm = wmax(wm, v)
     m = fmax(s[0], wm)
-    e = select(s[0] == m, s[1], s[1] * cute.math.exp(s[0] - m))  # also when both are -inf or inf
+    e = select(s[0] == m, s[1], s[1] * wexp(s[0] - m))  # also when both are -inf or inf
     for v in x:
-        e = e + select(v == m, 1.0, cute.math.exp(v - m))
+        e = e + select(v == m, 1.0, wexp(v - m))
     d = t - Float32(i0)  # the target's place in the window, if it is there
     tl = s[2]
     for j, v in enumerate(x):
