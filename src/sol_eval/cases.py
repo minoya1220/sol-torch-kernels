@@ -193,7 +193,7 @@ class ReductionCase:
     dtype: torch.dtype
     keepdim: bool = False
     layout: str = "contiguous"
-    values: str = "normal"  # make_tensor's, or "ties" (small integers) or "shifted" (1000 + randn)
+    values: str = "normal"  # make_tensor's, or "ties" (small integers), "shifted" (1000 + randn) or "near_one"
     seed: int = 0
     correction: int = 1
 
@@ -231,8 +231,10 @@ def reduction_dev_cases(bool_input: bool = False) -> list[ReductionCase]:
         ]
         for dim in (-1, 0):
             cases += [ReductionCase((63, 1021), dim, d, layout=layout) for layout in REDUCTION_LAYOUTS[1:]]
-            cases += [ReductionCase((63, 1021), dim, d, values=v) for v in ("wide", "special", "edge", "ties", "shifted")]
+            cases += [ReductionCase((63, 1021), dim, d, values=v)
+                      for v in ("wide", "special", "edge", "ties", "shifted", "near_one")]
         cases += [ReductionCase((63, 1021), -1, d, correction=c) for c in (0, 2)]
+        cases.append(ReductionCase((2, 2**20 + 3), -1, d, values="near_one"))  # a long product that stays in range
     if bool_input:
         cases += [ReductionCase((63, n), -1, torch.bool, values="edge") for n in (3, 17, 1021, 65536)]
         cases += [ReductionCase((1021, 63), 0, torch.bool, values="edge"), ReductionCase((63, 1021), None, torch.bool)]
@@ -265,7 +267,7 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
     """The case's input, in its layout. Callers seed gen with case.seed."""
     shape = list(case.shape)
     dtype = torch.float32 if case.dtype == torch.bool else case.dtype
-    values = "normal" if case.values in ("ties", "shifted") else case.values
+    values = "normal" if case.values in ("ties", "shifted", "near_one") else case.values
     alloc = list(shape)  # the shape that is allocated, before the view
     if case.layout == "padded":
         alloc[-1] += 3
@@ -285,4 +287,6 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
         x.copy_((x * 2).round())
     elif case.values == "shifted":  # a mean far from 0: a variance taken as E[x^2] - E[x]^2 loses its digits
         x.add_(1000)
+    elif case.values == "near_one":  # exp(randn * 2 / sqrt(numel)): a product of every element stays near 1
+        x.copy_((x.float() * (2 / max(x.numel(), 1) ** 0.5)).exp())
     return x != 0 if case.dtype == torch.bool else x

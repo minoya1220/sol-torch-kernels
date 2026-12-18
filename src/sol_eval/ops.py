@@ -179,6 +179,17 @@ def norm2_size(x, dim, keepdim):  # the norm is sqrt(s) for s = sum(x^2), of siz
     return torch.linalg.vector_norm(x, 2, reduced_dims(x, dim), keepdim) / 2
 
 
+def nansum_size(x, dim, keepdim):
+    return torch.where(x.isnan(), 0.0, x).abs().sum(reduced_dims(x, dim), keepdim=keepdim)
+
+
+def prod_size(x, dim, keepdim):
+    """Each of a product's n - 1 multiplies rounds once, in any order, so the result may carry
+    up to n - 1 float32 roundings of itself; this is twice that, as a sum's size is."""
+    p = torch.prod(x) if dim is None else torch.prod(x, dim, keepdim=keepdim)
+    return max(reduced_count(x, dim) - 1, 0) * p.abs()
+
+
 REDUCTION_SUM_SIZES = {
     "sum": lambda x, dim, keepdim: x.abs().sum(reduced_dims(x, dim), keepdim=keepdim),
     "mean": mean_size,
@@ -190,6 +201,9 @@ REDUCTION_SUM_SIZES = {
     "norm2": norm2_size,
     # log(s) for s = sum(exp(x - max)), so an error of s's size moves the result by 1
     "logsumexp": lambda x, dim, keepdim: torch.ones_like(torch.logsumexp(x, reduced_dims(x, dim), keepdim)),
+    "prod": prod_size,
+    "nansum": nansum_size,
+    "nanmean": lambda x, dim, keepdim: nansum_size(x, dim, keepdim) / (~x.isnan()).sum(reduced_dims(x, dim), keepdim=keepdim),
 }
 
 # torch's var_mean on CPU takes the mean from Welford's update along some dims, so it gives NaN

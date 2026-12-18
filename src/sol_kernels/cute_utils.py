@@ -1,6 +1,9 @@
 from collections.abc import Callable
 
 import cutlass.cute as cute
+from cutlass import Float32, Int32
+from cutlass._mlir.dialects import llvm
+from cutlass.cutlass_dsl import T, dsl_user_op
 
 
 def warp_reduction_partial(value: cute.typing.Numeric, op: Callable, width: int) -> cute.typing.Numeric:
@@ -20,3 +23,15 @@ def pointer_alignment(*tensors) -> int:
         while t.data_ptr() % align:
             align //= 2
     return align
+
+
+@dsl_user_op
+def bits_of(x, *, loc=None, ip=None):
+    """A Float32's bits as an Int32."""
+    return Int32(llvm.bitcast(T.i32(), Float32(x).ir_value(loc=loc, ip=ip), loc=loc, ip=ip))
+
+
+@dsl_user_op
+def float_of(x, *, loc=None, ip=None):
+    """The Float32 whose bits an Int32 holds."""
+    return Float32(llvm.bitcast(T.f32(), Int32(x).ir_value(loc=loc, ip=ip), loc=loc, ip=ip))
