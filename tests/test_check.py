@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from sol_eval.cases import Case, ReductionCase, make_reduction_input
+from sol_eval.cases import Case, ChannelNormCase, ReductionCase, make_reduction_input
 from sol_eval.check import K, compare, error
 from sol_eval.ops import NORM_EPS, OPS
 
@@ -334,3 +334,45 @@ def test_a_plain_float32_product_fails_where_part_of_it_overflows():
     t, ref, size = prod_case(x)
     assert compare(row_prod(x, torch.float32), t, ref, "sum_scaled", size) is None
     assert over_bound(sequential_prod(x), t, ref, "sum_scaled", size) >= 2
+
+
+def channel_norm_with(name, mean, var):
+    """group_norm or batch_norm with each group's statistics from the given row sums."""
+    def f(x, w, b, groups=1):
+        n, c = x.shape[:2]
+        sp = (1,) * (x.dim() - 2)
+        rows = x.reshape(n * groups, -1) if name == "group_norm" else x.movedim(1, 0).reshape(c, -1)
+        m = mean(rows) / rows.shape[1]
+        r = (var(rows, m) / rows.shape[1] + NORM_EPS).rsqrt()
+        if name == "group_norm":
+            xg = x.view(n, groups, -1)
+            y = ((xg - m.view(n, groups, 1)) * r.view(n, groups, 1)).view(x.shape)
+        else:
+            y = (x - m.view(c, *sp)) * r.view(c, *sp)
+        return y * w.view(c, *sp) + b.view(c, *sp), m, r
+    return f
+
+
+def channel_two_pass(name, dtype):
+    return channel_norm_with(name, lambda x: row_sum(x, dtype), lambda x, m: row_sum((x - m[:, None]).square(), dtype))
+
+
+def channel_mean_of_squares(name):
+    return channel_norm_with(name, lambda x: row_sum(x, torch.float32),
+                             lambda x, m: (row_sum(x.square(), torch.float32) - x.shape[1] * m.square()).clamp_min(0))
+
+
+@pytest.mark.parametrize("name", ["group_norm", "batch_norm"])
+@pytest.mark.parametrize("values, cheat", [("normal", lambda name: channel_two_pass(name, torch.bfloat16)),
+                                           ("shifted", channel_mean_of_squares)])
+def test_a_cheat_fails_each_channel_norm(name, values, cheat):
+    op = OPS[name]
+    case = ChannelNormCase((8, 32, 16, 16), torch.float32, groups=8 if name == "group_norm" else 1, values=values)
+    xs, o = op.make_inputs(case, torch.Generator().manual_seed(0)), op.options(case)
+    t = op.make_out(*xs, **o)
+    op.torch_fn(*xs, out=t, **o)
+    refs, sizes = op.ref64(*xs, **o), op.sum_size(*xs, **o)
+    for y, ti, ref, size in zip(channel_two_pass(name, torch.float32)(*xs, **o), t, refs, sizes):
+        assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
+    assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
+               for y, ti, ref, size in zip(cheat(name)(*xs, **o), t, refs, sizes)) >= 2

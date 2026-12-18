@@ -290,3 +290,64 @@ def make_reduction_input(case: ReductionCase, gen: torch.Generator) -> torch.Ten
     elif case.values == "near_one":  # exp(randn * 2 / sqrt(numel)): a product of every element stays near 1
         x.copy_((x.float() * (2 / max(x.numel(), 1) ** 0.5)).exp())
     return x != 0 if case.dtype == torch.bool else x
+
+
+@dataclass(frozen=True)
+class ChannelNormCase:
+    """An (N, C, *spatial) input of group_norm or batch_norm: its shape, dtype, the number of
+    groups (group_norm's), layout ("contiguous", "channels_last" or "offset") and values
+    (make_tensor's)."""
+    shape: tuple
+    dtype: torch.dtype
+    groups: int = 1
+    layout: str = "contiguous"
+    values: str = "normal"
+    seed: int = 0
+
+    def __str__(self):
+        name = "x".join(map(str, self.shape)) + (f"-groups{self.groups}" if self.groups > 1 else "")
+        return name + f"-{str(self.dtype).removeprefix('torch.')}-{self.layout}-{self.values}"
+
+
+def channel_norm_dev_cases(grouped: bool) -> list[ChannelNormCase]:
+    """Image-like inputs, short and long groups or channels, 2-D and 3-D inputs, the layouts
+    and the value kinds. With grouped, each shape also takes one group, one channel per group
+    and groups between."""
+    shapes = [((2, 64, 7, 9), (1, 8, 32, 64)), ((4, 32, 33, 31), (32,)), ((8, 6, 5), (3,)), ((64, 8), (2,)),
+              ((1, 128, 64, 64), (32,)),  # few long groups: the split path
+              ((256, 16, 4, 4), (4,)), ((3, 5, 1, 1), (5,))]
+    cases = []
+    for d in DTYPES:
+        for shape, groups in shapes:
+            cases += [ChannelNormCase(shape, d, g) for g in (groups if grouped else (1,))]
+        g = 8 if grouped else 1
+        cases += [ChannelNormCase((4, 32, 33, 31), d, g, layout=layout) for layout in ("channels_last", "offset")]
+        cases += [ChannelNormCase((4, 32, 33, 31), d, g, values=v) for v in ("wide", "special", "shifted")]
+    return cases
+
+
+def channel_norm_heldout_cases(grouped: bool, count: int = 100) -> list[ChannelNormCase]:
+    rng = random.Random(heldout_seed() + f"-channel-norm-{grouped}")
+    cases = []
+    for _ in range(count):
+        n_spatial = rng.randint(0, 2)
+        groups = rng.choice((1, 2, 4, 8, 16, 32)) if grouped else 1
+        c = groups * rng.choice((1, 2, 3, 4, 8, 16))
+        n = rng.randint(1 if grouped else 2, 32)  # batch_norm needs more than one value per channel
+        spatial = [max(1, round(2 ** rng.uniform(0, 14 / max(n_spatial, 1)))) for _ in range(n_spatial)]
+        layout = rng.choice(("contiguous", "contiguous", "offset") + (("channels_last",) if n_spatial == 2 else ()))
+        values = rng.choice(("normal", "normal", "wide", "special", "shifted"))
+        cases.append(ChannelNormCase((n, c, *spatial), rng.choice(DTYPES), groups, layout, values, seed=rng.getrandbits(63)))
+    return cases
+
+
+def make_channel_norm_inputs(case: ChannelNormCase, gen: torch.Generator) -> tuple:
+    """x in the case's layout, then a weight and a bias of normal values, one per channel."""
+    n, c, *spatial = case.shape
+    alloc = (n, *spatial, c) if case.layout == "channels_last" else case.shape
+    x = make_tensor(Case(prod(alloc[:-1]), alloc[-1], case.dtype, offset=int(case.layout == "offset"),
+                         values=case.values), gen).view(alloc)
+    if case.layout == "channels_last":
+        x = x.movedim(-1, 1)
+    w, b = (make_tensor(Case(1, c, case.dtype), gen)[0] for _ in range(2))
+    return x, w, b

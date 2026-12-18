@@ -4,7 +4,7 @@ compiles every op for every case."""
 
 import torch
 
-from sol_eval.cases import Case, ReductionCase
+from sol_eval.cases import Case, ChannelNormCase, ReductionCase
 from sol_eval.ops import OPS
 
 
@@ -29,3 +29,13 @@ def test_reductions_build():
     for name in ("softmax_fwd", "softmax_bwd", "layer_norm", "rms_norm"):
         op = OPS[name]
         assert callable(op.build(*op.make_inputs(Case(63, 4099, torch.bfloat16, offset=1), torch.Generator().manual_seed(0))))
+
+
+def test_channel_norms_build():
+    # group_norm's one-step and two-step (channels-last) statistics, and batch_norm
+    for name, case in [("group_norm", ChannelNormCase((4, 32, 33, 31), torch.bfloat16, groups=8)),
+                       ("group_norm", ChannelNormCase((4, 32, 33, 31), torch.float16, groups=16, layout="channels_last")),
+                       ("batch_norm", ChannelNormCase((4, 32, 33, 31), torch.float32, layout="channels_last"))]:
+        op = OPS[name]
+        inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
+        assert callable(op.build(*inputs, **op.options(case)))
