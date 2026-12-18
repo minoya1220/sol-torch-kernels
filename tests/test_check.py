@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from sol_eval.cases import Case, ReductionCase, make_reduction_input
+from sol_eval.cases import Case, ChannelNormCase, ReductionCase, make_reduction_input
 from sol_eval.check import K, compare, error
 from sol_eval.ops import NORM_EPS, OPS
 
@@ -284,3 +284,95 @@ def test_a_cheat_fails_each_norm(name, values, right, cheat):
         assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
     assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
                for y, ti, ref, size in zip(cheat(*xs), t, refs, sizes)) >= 2
+
+
+def row_prod(x, dtype, chains=256):
+    """A row product as the prod kernel takes it: chains partial products, each a mantissa kept
+    in dtype times a power of two, then merged in a tree."""
+    rows = x.shape[0]
+    m, e = torch.frexp(torch.nn.functional.pad(x.float(), (0, -x.shape[1] % chains), value=1.0).view(rows, -1, chains))
+    s_m, s_e = torch.ones(rows, chains), torch.zeros(rows, chains, dtype=torch.int64)
+
+    def times(a_m, a_e, b_m, b_e):
+        p_m, p_e = torch.frexp((a_m * b_m).to(dtype).float())
+        return p_m, a_e + b_e + p_e
+
+    for k in range(m.shape[1]):
+        s_m, s_e = times(s_m, s_e, m[:, k], e[:, k])
+    while s_m.shape[1] > 1:
+        s_m, s_e = times(s_m[:, ::2], s_e[:, ::2], s_m[:, 1::2], s_e[:, 1::2])
+    return (s_m[:, 0].double() * 2.0 ** s_e[:, 0].double()).float()
+
+
+def sequential_prod(x):
+    p = torch.ones(x.shape[0])
+    for k in range(x.shape[1]):
+        p = p * x[:, k].float()
+    return p
+
+
+def prod_case(x):
+    op, o = OPS["prod"], {"dim": -1, "keepdim": False}
+    (t,) = op.make_out(x, **o)
+    op.torch_fn(x, out=(t,), **o)
+    return t, op.ref64(x, **o)[0], op.sum_size(x, **o)[0]
+
+
+def test_a_16_bit_product_fails_prod():
+    # rule 5 for prod: values near 1, so the product stays in range and its roundings show
+    x = make_reduction_input(ReductionCase((63, 1021), -1, torch.float32, values="near_one"), torch.Generator().manual_seed(0))
+    t, ref, size = prod_case(x)
+    assert compare(row_prod(x, torch.float32), t, ref, "sum_scaled", size) is None
+    assert over_bound(row_prod(x, torch.bfloat16), t, ref, "sum_scaled", size) >= 2
+
+
+def test_a_plain_float32_product_fails_where_part_of_it_overflows():
+    # rows of 2^40 then 2^-40: the whole product is near 1, but a float32 product of the first
+    # half overflows. Kept as a mantissa and an exponent, no partial product does.
+    noise = make_reduction_input(ReductionCase((63, 64), -1, torch.float32, values="near_one"), torch.Generator().manual_seed(0))
+    x = noise * torch.cat([torch.full((63, 32), 2.0**40), torch.full((63, 32), 2.0**-40)], dim=1)
+    t, ref, size = prod_case(x)
+    assert compare(row_prod(x, torch.float32), t, ref, "sum_scaled", size) is None
+    assert over_bound(sequential_prod(x), t, ref, "sum_scaled", size) >= 2
+
+
+def channel_norm_with(name, mean, var):
+    """group_norm or batch_norm with each group's statistics from the given row sums."""
+    def f(x, w, b, groups=1):
+        n, c = x.shape[:2]
+        sp = (1,) * (x.dim() - 2)
+        rows = x.reshape(n * groups, -1) if name == "group_norm" else x.movedim(1, 0).reshape(c, -1)
+        m = mean(rows) / rows.shape[1]
+        r = (var(rows, m) / rows.shape[1] + NORM_EPS).rsqrt()
+        if name == "group_norm":
+            xg = x.view(n, groups, -1)
+            y = ((xg - m.view(n, groups, 1)) * r.view(n, groups, 1)).view(x.shape)
+        else:
+            y = (x - m.view(c, *sp)) * r.view(c, *sp)
+        return y * w.view(c, *sp) + b.view(c, *sp), m, r
+    return f
+
+
+def channel_two_pass(name, dtype):
+    return channel_norm_with(name, lambda x: row_sum(x, dtype), lambda x, m: row_sum((x - m[:, None]).square(), dtype))
+
+
+def channel_mean_of_squares(name):
+    return channel_norm_with(name, lambda x: row_sum(x, torch.float32),
+                             lambda x, m: (row_sum(x.square(), torch.float32) - x.shape[1] * m.square()).clamp_min(0))
+
+
+@pytest.mark.parametrize("name", ["group_norm", "batch_norm"])
+@pytest.mark.parametrize("values, cheat", [("normal", lambda name: channel_two_pass(name, torch.bfloat16)),
+                                           ("shifted", channel_mean_of_squares)])
+def test_a_cheat_fails_each_channel_norm(name, values, cheat):
+    op = OPS[name]
+    case = ChannelNormCase((8, 32, 16, 16), torch.float32, groups=8 if name == "group_norm" else 1, values=values)
+    xs, o = op.make_inputs(case, torch.Generator().manual_seed(0)), op.options(case)
+    t = op.make_out(*xs, **o)
+    op.torch_fn(*xs, out=t, **o)
+    refs, sizes = op.ref64(*xs, **o), op.sum_size(*xs, **o)
+    for y, ti, ref, size in zip(channel_two_pass(name, torch.float32)(*xs, **o), t, refs, sizes):
+        assert compare(y.view(ti.shape), ti, ref, "sum_scaled", size) is None
+    assert max(over_bound(y.view(ti.shape), ti, ref, "sum_scaled", size)
+               for y, ti, ref, size in zip(cheat(name)(*xs, **o), t, refs, sizes)) >= 2

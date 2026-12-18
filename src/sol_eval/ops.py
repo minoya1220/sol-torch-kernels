@@ -10,9 +10,11 @@ from math import prod
 
 import torch
 
-from sol_eval.cases import (Case, ReductionCase, dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
+from sol_eval.cases import (Case, ChannelNormCase, ReductionCase, channel_norm_dev_cases, channel_norm_heldout_cases,
+                            dev_cases, softmax_dev_cases, elementwise_dev_cases, elementwise_heldout_cases,
                             heldout_cases, make_input, make_reduction_input, make_tensor, norm_dev_cases, norm_heldout_cases,
-                            reduction_dev_cases, reduction_heldout_cases)
+                            make_channel_norm_inputs, reduction_dev_cases, reduction_heldout_cases)
+from sol_kernels.channel_norms import batch_norm_fwd_builder, group_norm_fwd_builder
 from sol_kernels.elementwise import elementwise_builder
 from sol_kernels.elementwise_ops import ELEMENTWISE_OPS, ElementwiseOp
 from sol_kernels.reduction import reduction_builder
@@ -179,6 +181,17 @@ def norm2_size(x, dim, keepdim):  # the norm is sqrt(s) for s = sum(x^2), of siz
     return torch.linalg.vector_norm(x, 2, reduced_dims(x, dim), keepdim) / 2
 
 
+def nansum_size(x, dim, keepdim):
+    return torch.where(x.isnan(), 0.0, x).abs().sum(reduced_dims(x, dim), keepdim=keepdim)
+
+
+def prod_size(x, dim, keepdim):
+    """Each of a product's n - 1 multiplies rounds once, in any order, so the result may carry
+    up to n - 1 float32 roundings of itself; this is twice that, as a sum's size is."""
+    p = torch.prod(x) if dim is None else torch.prod(x, dim, keepdim=keepdim)
+    return max(reduced_count(x, dim) - 1, 0) * p.abs()
+
+
 REDUCTION_SUM_SIZES = {
     "sum": lambda x, dim, keepdim: x.abs().sum(reduced_dims(x, dim), keepdim=keepdim),
     "mean": mean_size,
@@ -190,6 +203,9 @@ REDUCTION_SUM_SIZES = {
     "norm2": norm2_size,
     # log(s) for s = sum(exp(x - max)), so an error of s's size moves the result by 1
     "logsumexp": lambda x, dim, keepdim: torch.ones_like(torch.logsumexp(x, reduced_dims(x, dim), keepdim)),
+    "prod": prod_size,
+    "nansum": nansum_size,
+    "nanmean": lambda x, dim, keepdim: nansum_size(x, dim, keepdim) / (~x.isnan()).sum(reduced_dims(x, dim), keepdim=keepdim),
 }
 
 # torch's var_mean on CPU takes the mean from Welford's update along some dims, so it gives NaN
@@ -341,6 +357,83 @@ def norm(name, fused, torch_call, ref64, n_params, sum_size) -> Op:
               dev_cases=norm_dev_cases, heldout_cases=norm_heldout_cases, perf_cases=NORM_PERF_CASES, sum_size=sizes)
 
 
+# group_norm and batch_norm normalize x over dims: with x viewed as (N, groups, C / groups,
+# *spatial), over the last dims for group_norm, and over all but the channel for batch_norm.
+def centered_norm_ref64(x, w, b, dims):
+    """y = (x - mean) rstd w + b with mean and rstd over dims, kept, in float64: the closed form,
+    as layer_norm_ref64 says why."""
+    m = x.mean(dims, keepdim=True)
+    r = ((x - m).square().mean(dims, keepdim=True) + NORM_EPS).rsqrt()
+    return (x - m) * r * w + b, m, r
+
+
+def centered_norm_sum_size(x, w, b, dims):
+    """layer_norm_sum_size's formulas over dims."""
+    n = prod(x.shape[d] for d in dims)
+    m = x.mean(dims, keepdim=True)
+    mean_size = x.abs().mean(dims, keepdim=True)
+    var = (x - m).square().mean(dims, keepdim=True)
+    var_size = ((x - m).square().sum(dims, keepdim=True) + 2 * mean_size * (x - m).abs().sum(dims, keepdim=True)) / n
+    r = (var + NORM_EPS).rsqrt()
+    out = (x - m) * r * w + b
+    grow = var_size / (2 * (var + NORM_EPS))
+    return w.abs() * r * mean_size + (out - b).abs() * grow, mean_size, r * grow
+
+
+def group_norm_torch(x, w, b, *, groups):
+    return torch.native_group_norm(x, w, b, x.shape[0], x.shape[1], x[0, 0].numel(), groups, NORM_EPS)
+
+
+def grouped_norm(f, x, w, b, groups):
+    """f(x, w, b, dims) on x viewed as (N, groups, C / groups, *spatial), with each output back
+    in group_norm's shapes."""
+    n, c = x.shape[:2]
+    spatial = (1,) * (x.dim() - 2)
+    y, m, r = f(x.double().unflatten(1, (groups, c // groups)), w.double().view(groups, c // groups, *spatial),
+                b.double().view(groups, c // groups, *spatial), tuple(range(2, x.dim() + 1)))
+    return y.flatten(1, 2), m.view(n, groups), r.view(n, groups)
+
+
+def batch_norm_torch(x, w, b):
+    return torch.native_batch_norm(x, w, b, None, None, True, 0.1, NORM_EPS)
+
+
+def per_channel_norm(f, x, w, b):
+    """f(x, w, b, dims) over every dim but the channel, with the statistics of shape (C,)."""
+    spatial = (1,) * (x.dim() - 2)
+    y, m, r = f(x.double(), w.double().view(-1, *spatial), b.double().view(-1, *spatial), (0, *range(2, x.dim())))
+    return y, m.flatten(), r.flatten()
+
+
+def channel_norm(name, build, torch_call, ref64, sum_size, grouped, perf_cases) -> Op:
+    def out_meta(x, w, b, **o):
+        return torch_call(x.to("meta"), w.to("meta"), b.to("meta"), **o)
+
+    def torch_fn(x, w, b, *, out, **o):
+        for y, t in zip(out, torch_call(x, w, b, **o)):
+            y.copy_(t)
+
+    def make_out(x, w, b, **o):
+        return tuple(torch.empty_strided(t.shape, t.stride(), dtype=t.dtype, device=x.device) for t in out_meta(x, w, b, **o))
+
+    def sizes(*xs, **o):  # 0 where the statistics overflow, as for layer_norm
+        return tuple(t.nan_to_num(0.0, 0.0, 0.0) for t in sum_size(*xs, **o))
+
+    return Op(name, build, make_channel_norm_inputs, torch_fn, torch_call, ref64,
+              nbytes=lambda *xs, **o: sum(x.nbytes for x in xs) + sum(t.nbytes for t in out_meta(*xs, **o)),
+              make_out=make_out, rule=("sum_scaled",) * 3, dev_cases=lambda: channel_norm_dev_cases(grouped),
+              heldout_cases=lambda: channel_norm_heldout_cases(grouped), perf_cases=perf_cases, sum_size=sizes,
+              options=lambda case: {"groups": case.groups} if grouped else {})
+
+
+# 2^27 bf16 elements: an image model's group_norm, and batch_norm on images and on rows (BatchNorm1d)
+GROUP_NORM_PERF_CASES = [ChannelNormCase((16, 512, 128, 128), torch.bfloat16, 32),
+                         ChannelNormCase((16, 512, 128, 128), torch.bfloat16, 32, layout="channels_last"),
+                         ChannelNormCase((128, 256, 64, 64), torch.bfloat16, 32)]
+BATCH_NORM_PERF_CASES = [ChannelNormCase((32, 256, 128, 128), torch.bfloat16),
+                         ChannelNormCase((32, 256, 128, 128), torch.bfloat16, layout="channels_last"),
+                         ChannelNormCase((2**17, 1024), torch.bfloat16)]
+
 OPS = {
     "softmax_fwd": Op("softmax_fwd", softmax_fwd_builder, fwd_inputs, fwd_torch, fwd_torch_call, fwd_ref64,
                       nbytes=lambda X: 2 * X.nbytes, make_out=torch.empty_like, rule="max_scaled",
@@ -351,4 +444,12 @@ OPS = {
                       perf_cases=SOFTMAX_PERF_CASES, sum_size=bwd_sum_size),
     "layer_norm": norm("layer_norm", LAYER_NORM, layer_norm_torch, layer_norm_ref64, 2, layer_norm_sum_size),
     "rms_norm": norm("rms_norm", RMS_NORM, rms_norm_torch, rms_norm_ref64, 1, rms_norm_sum_size),
+    "group_norm": channel_norm(
+        "group_norm", lambda x, w, b, groups: group_norm_fwd_builder(x, w, b, groups=groups, eps=NORM_EPS),
+        group_norm_torch, lambda x, w, b, groups: grouped_norm(centered_norm_ref64, x, w, b, groups),
+        lambda x, w, b, groups: grouped_norm(centered_norm_sum_size, x, w, b, groups), True, GROUP_NORM_PERF_CASES),
+    "batch_norm": channel_norm(
+        "batch_norm", lambda x, w, b: batch_norm_fwd_builder(x, w, b, eps=NORM_EPS), batch_norm_torch,
+        lambda x, w, b: per_channel_norm(centered_norm_ref64, x, w, b),
+        lambda x, w, b: per_channel_norm(centered_norm_sum_size, x, w, b), False, BATCH_NORM_PERF_CASES),
 } | {e.name: elementwise(e) for e in ELEMENTWISE_OPS} | {r.name: reduction(r) for r in REDUCTION_OPS}

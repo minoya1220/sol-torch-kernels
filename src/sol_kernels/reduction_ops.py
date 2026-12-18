@@ -18,6 +18,7 @@ import cutlass.cute as cute
 import torch
 from cutlass import Float32, Int32
 
+from sol_kernels.cute_utils import bits_of, float_of
 from sol_kernels.reduction import reduction_builder
 
 aten = torch.ops.aten
@@ -139,6 +140,58 @@ def lse_combine(a, b):
     return m, sa + sb
 
 
+def pick_int(cond, a, b):
+    return Int32(cutlass.select_(cond, Int32(a), Int32(b)))
+
+
+# prod keeps its product as m * 2^e, with m in [0.5, 1) (or 1, 0, inf or NaN) and e an Int32,
+# so no partial product underflows or overflows: a float32 product of part of a row can round
+# to 0 or inf where the whole row's is finite, and 0 then meets an inf as NaN. Moving the
+# exponent out is exact, so each merge rounds once, as a plain float32 multiply does. 0, inf
+# and NaN keep their own value as m, so 0 and inf in one row give NaN in any order.
+EXPONENT_LIMIT = 2**29  # far beyond any finite float32 product; two of them still fit an Int32
+
+
+def normalized(m, e):
+    sub = (bits_of(m) & 0x7F800000) == 0  # 0 or subnormal: scale a subnormal into the normal range
+    m2 = select(sub, m * 16777216.0, m)
+    b = bits_of(m2)
+    ex = (b >> 23) & 0xFF
+    keep = (m == 0.0) | (ex == 0xFF)
+    mantissa = float_of((b & -2139095041) | 0x3F000000)  # the sign and fraction bits of m, exponent -1
+    e = pick_int(keep, e, e - pick_int(sub, 24, 0) + ex - 126)
+    return select(keep, m, mantissa), cutlass.max(cutlass.min(e, Int32(EXPONENT_LIMIT)), Int32(-EXPONENT_LIMIT))
+
+
+def prod_combine(a, b):  # the product of two mantissas is in [0.25, 1), a normal float32
+    return normalized(a[0] * b[0], a[1] + b[1])
+
+
+def pow2(k):  # 2^k for -126 <= k <= 127, exactly
+    return float_of((k + 127) << 23)
+
+
+def prod_finish(s, n, params):
+    """m * 2^e in three steps of the same sign, so that only the last can round."""
+    e = cutlass.max(cutlass.min(s[1], Int32(300)), Int32(-300))
+    a = e // 3
+    b = (e - a) // 2
+    return (s[0] * pow2(a) * pow2(b) * pow2(e - a - b),)
+
+
+def is_nan(x):
+    return x != x
+
+
+def no_keepdim(f):
+    """count_nonzero has no keepdim, so a keepdim case is not one of its cases."""
+    def call(x, dim, keepdim):
+        if keepdim:
+            raise TypeError("count_nonzero takes no keepdim")
+        return f(x, dim)
+    return call
+
+
 def dims_or_all(dim):
     return () if dim is None else dim
 
@@ -201,6 +254,25 @@ REDUCTION_OPS = [
     ReductionOp("any", (Float32,), lambda: (Float32(0.0),), lambda s, xs, i: (select(xs[0] != 0.0, 1.0, s[0]),),
                 lambda a, b: (cute.math.max(a[0], b[0]),), first,
                 lambda x, dim, keepdim: torch.any(x, dim, keepdim=keepdim), bool_input=True),
+    ReductionOp("prod", (Float32, Int32), lambda: (Float32(1.0), Int32(0)),
+                lambda s, xs, i: prod_combine(s, normalized(xs[0], Int32(0))), prod_combine, prod_finish,
+                lambda x, dim, keepdim: torch.prod(x) if dim is None else torch.prod(x, dim, keepdim=keepdim)),
+    # nansum and nanmean skip NaN elements; a NaN from inf + -inf stays. nanmean counts the
+    # elements it adds in an Int32: a float32 count stops being exact past 2^24
+    ReductionOp("nansum", (Float32,), lambda: (Float32(0.0),),
+                lambda s, xs, i: (select(is_nan(xs[0]), s[0], s[0] + xs[0]),), lambda a, b: (a[0] + b[0],), first,
+                lambda x, dim, keepdim: torch.nansum(x, dim, keepdim=keepdim)),
+    ReductionOp("nanmean", (Float32, Int32), lambda: (Float32(0.0), Int32(0)),
+                lambda s, xs, i: (select(is_nan(xs[0]), s[0], s[0] + xs[0]), s[1] + pick_int(is_nan(xs[0]), 0, 1)),
+                lambda a, b: (a[0] + b[0], a[1] + b[1]), lambda s, n, p: (s[0] / s[1].to(Float32),),
+                lambda x, dim, keepdim: torch.nanmean(x, dim, keepdim=keepdim)),
+    ReductionOp("count_nonzero", (Int32,), lambda: (Int32(0),),
+                lambda s, xs, i: (s[0] + pick_int(xs[0] != 0.0, 1, 0),), lambda a, b: (a[0] + b[0],), first,
+                no_keepdim(lambda x, dim: torch.count_nonzero(x, dim)), bool_input=True),
+    ReductionOp("aminmax", (Float32, Float32), lambda: (Float32(INF), Float32(-INF)),
+                lambda s, xs, i: (fmin(s[0], xs[0]), fmax(s[1], xs[0])),
+                lambda a, b: (fmin(a[0], b[0]), fmax(a[1], b[1])), lambda s, n, p: s,
+                lambda x, dim, keepdim: tuple(torch.aminmax(x, dim=dim, keepdim=keepdim))),
 ]
 
 
