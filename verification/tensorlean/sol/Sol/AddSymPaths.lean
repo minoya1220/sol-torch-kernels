@@ -28,8 +28,8 @@ def vecTbl : List (SymTerm × Bool) := [(n6, false), (n47, false), (n57, false),
 def tailTbl (m : Nat) : List (SymTerm × Bool) :=
   [(n6, false), (n47, true)] ++ (List.range 8).map fun j => (tailGs.getD j n6, decide (m ≤ j))
 
-def runWith (tbl : List (SymTerm × Bool)) : Option PureExecResult :=
-  pathExec block ps (nzRewrite 28) (mkDec tbl) initPureRegs0 Sol.AddBf16.body
+def runWith (bd : Stmt) (tbl : List (SymTerm × Bool)) : Option PureExecResult :=
+  pathExec block ps (nzRewrite 28) (mkDec tbl) initPureRegs0 bd
 
 def rEq (x y : SymGlobalRead) : Bool := teq x.guard y.guard && teq x.addr y.addr && decide (x.width = y.width)
 def bEq (x y : SymStvBase) : Bool := teq x.addr y.addr && decide (x.width = y.width) && decide (x.len = y.len)
@@ -74,26 +74,21 @@ theorem of_checkRun {r : Option PureExecResult} {W R B G}
       eq_of_lEq eq_of_teq h.2⟩
   · cases h
 
-set_option maxRecDepth 100000 in
-theorem chk_exit : checkRun (runWith exitTbl) exitW exitR exitB exitG = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_vec : checkRun (runWith vecTbl) vecW vecR vecB vecG = true := by decide
-
-set_option maxRecDepth 100000 in
-theorem chk_tail0 : checkRun (runWith (tailTbl 0)) tail0W tail0R tail0B tail0G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail1 : checkRun (runWith (tailTbl 1)) tail1W tail1R tail1B tail1G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail2 : checkRun (runWith (tailTbl 2)) tail2W tail2R tail2B tail2G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail3 : checkRun (runWith (tailTbl 3)) tail3W tail3R tail3B tail3G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail4 : checkRun (runWith (tailTbl 4)) tail4W tail4R tail4B tail4G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail5 : checkRun (runWith (tailTbl 5)) tail5W tail5R tail5B tail5G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail6 : checkRun (runWith (tailTbl 6)) tail6W tail6R tail6B tail6G = true := by decide
-set_option maxRecDepth 100000 in
-theorem chk_tail7 : checkRun (runWith (tailTbl 7)) tail7W tail7R tail7B tail7G = true := by decide
+/-- What the generic proof needs from one kernel `bd` whose binary operation is `f`: its 10 paths
+(exit, full vector window, tails of 0 to 7 elements) give the recorded writes, reads, store bases
+and no leftover guards, and it has no cluster-collective or async instructions. Each field is
+checked by `decide` for a concrete kernel. -/
+structure PathsOk (bd : Stmt) (f : Fn2) : Prop where
+  exit : checkRun (runWith bd exitTbl) exitW exitR exitB exitG = true
+  vec : checkRun (runWith bd vecTbl) (vecW f) vecR vecB vecG = true
+  tail0 : checkRun (runWith bd (tailTbl 0)) tail0W tail0R tail0B tail0G = true
+  tail1 : checkRun (runWith bd (tailTbl 1)) (tail1W f) tail1R tail1B tail1G = true
+  tail2 : checkRun (runWith bd (tailTbl 2)) (tail2W f) tail2R tail2B tail2G = true
+  tail3 : checkRun (runWith bd (tailTbl 3)) (tail3W f) tail3R tail3B tail3G = true
+  tail4 : checkRun (runWith bd (tailTbl 4)) (tail4W f) tail4R tail4B tail4G = true
+  tail5 : checkRun (runWith bd (tailTbl 5)) (tail5W f) tail5R tail5B tail5G = true
+  tail6 : checkRun (runWith bd (tailTbl 6)) (tail6W f) tail6R tail6B tail6G = true
+  tail7 : checkRun (runWith bd (tailTbl 7)) (tail7W f) tail7R tail7B tail7G = true
+  nc : PtxSem.Symbolic.Reconstruct.StepVal.stmtIsNoCollAsync bd = true
 
 end Sol.AddSym

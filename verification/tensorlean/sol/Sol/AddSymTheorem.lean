@@ -18,6 +18,15 @@ open N Sol.AddConc IntEval
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
+/- The kernel's structured body and its binary operation (`add.bf16` for add). -/
+variable {bd : Stmt} {f : Fn2}
+
+/-- `f` reads no launch variable: its value depends only on its operands. -/
+def EnvFree (𝕜 : Type) [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
+    [Spec.Transcendental 𝕜] (f : Fn2) : Prop :=
+  ∀ (env env' : Var → Option (Val 𝕜)) (M : Mem 𝕜) (u v : Val 𝕜),
+    Fn2.evalVal env M f u v = Fn2.evalVal env' M f u v
+
 section
 variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so : ℤ}
 
@@ -56,25 +65,25 @@ theorem launchFits (hL : AddLaunch L G a b o n W T p36 sa sb so) : E.LaunchFits 
   · exact paramOk hL.pso (by omega) (by simp only [Width.bits]; omega)
 
 
-theorem thW_width {s : Sh} {sw : SymGlobalWrite} (h : sw ∈ thW s) : sw.width.bytes ≤ 4 := by
+theorem thW_width {s : Sh} {sw : SymGlobalWrite} (h : sw ∈ thW f s) : sw.width.bytes ≤ 4 := by
   unfold thW at h
   split_ifs at h
   · cases h
   · simp only [vecW, List.mem_cons, List.not_mem_nil, or_false] at h
-    rcases h with rfl | rfl | rfl | rfl <;> decide
+    rcases h with rfl | rfl | rfl | rfl <;> simp [Width.bytes]
   · have h' := List.mem_of_mem_take h
     simp only [tail7W, List.mem_cons, List.not_mem_nil, or_false] at h'
-    rcases h' with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+    rcases h' with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp [Width.bytes]
 
 local notation "SH" c:max i:max => (shape a b o n W T sa sb so c i)
 
-theorem hstvAll (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
+theorem hstvAll (hP : PathsOk bd f) (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (c : Fin L.nctaid.size) (i : Fin E.ntid) :
-    ∀ bb ∈ (thRes (SH c i)).stvBases, ∀ p : Nat,
+    ∀ bb ∈ (thRes bd (SH c i)).stvBases, ∀ p : Nat,
       bb.addr.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int p) →
       p < 2 ^ 64 → ∀ j < bb.len, p + j * bb.width.bytes < 2 ^ 64 := by
   intro bb hb p hp _ j hj
-  rw [(thRes_spec (preT hL c i)).2.2.2.1] at hb
+  rw [(thRes_spec hP (preT hL c i)).2.2.2.1] at hb
   unfold thB at hb
   split_ifs at hb with h1 h2
   · cases hb
@@ -99,17 +108,17 @@ theorem rowBounds (hL : AddLaunch L G a b o n W T p36 sa sb so) (c : Fin L.nctai
     Int.mul_le_mul_of_nonneg_right hqle hL.sb0, Int.mul_nonneg hq.1 hL.so0, Int.mul_nonneg hq.1 hL.sa0,
     Int.mul_nonneg hq.1 hL.sb0⟩
 
-theorem hrsiAll (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (hle8 : M₀.CellsLe8) :
-    GridReadsSeeInitial M₀ (gridEnvV L E.ntid) (fun c i => (thRes (SH c i)).writes)
-      (fun c i => readsFootprint (gridEnvV L E.ntid c i) M₀ (thRes (SH c i)).reads) := by
+theorem hrsiAll (hP : PathsOk bd f) (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (hle8 : M₀.CellsLe8) :
+    GridReadsSeeInitial M₀ (gridEnvV L E.ntid) (fun c i => (thRes bd (SH c i)).writes)
+      (fun c i => readsFootprint (gridEnvV L E.ntid c i) M₀ (thRes bd (SH c i)).reads) := by
   intro c₁ i₁ sw a_w hsw hrun c₂ i₂ a_r w_r hR
   dsimp only at hsw hR
-  rw [(thRes_spec (preT hL c₁ i₁)).2.1] at hsw
+  rw [(thRes_spec hP (preT hL c₁ i₁)).2.1] at hsw
   obtain ⟨ht₁, l₁, u₁, _, wb⟩ := write_range hL M₀ c₁ i₁ hsw hrun
   have rb₁ := rowBounds hL c₁ i₁ ht₁
   have hr₁ := rFacts (preW hL c₁ i₁ ht₁)
   obtain ⟨sr, hsr, _, hra, hrw, _⟩ := hR
-  rw [(thRes_spec (preT hL c₂ i₂)).2.2.1] at hsr
+  rw [(thRes_spec hP (preT hL c₂ i₂)).2.2.1] at hsr
   -- the read lies in a row of `a` or `b`
   have hin : ∃ x, sr.addr.eval (envI (SH c₂ i₂)) = some x ∧ InRows (SH c₂ i₂) x sr.width ∧
       (SH c₂ i₂).t < T := by
@@ -142,128 +151,122 @@ theorem hrsiAll (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) 
   omega
 
 
-theorem honeAll (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) :
-    GridOneWriter M₀ (gridEnvV L E.ntid) (fun c i => (thRes (SH c i)).writes) := by
+theorem honeAll (hP : PathsOk bd f) (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) :
+    GridOneWriter M₀ (gridEnvV L E.ntid) (fun c i => (thRes bd (SH c i)).writes) := by
   intro c₁ i₁ sw₁ a₁ h₁ hr₁ c₂ i₂ sw₂ a₂ h₂ hr₂ hov
   dsimp only at h₁ h₂
-  rw [(thRes_spec (preT hL c₁ i₁)).2.1] at h₁
-  rw [(thRes_spec (preT hL c₂ i₂)).2.1] at h₂
+  rw [(thRes_spec hP (preT hL c₁ i₁)).2.1] at h₁
+  rw [(thRes_spec hP (preT hL c₂ i₂)).2.1] at h₂
   obtain ⟨_, _, h, hw, _⟩ := write_overlap hL M₀ c₁ i₁ h₁ hr₁ c₂ i₂ h₂ hr₂ hov
   exact ⟨h, hw⟩
 
-/-- `add.rn.bf16` on two bf16 values. -/
-def fadd : Fn2 := .fbin .add { rnd := none, ftz := false, sat := false, approx := false, full := false } .bf16
 
 /-- A packed pair of sums: the two bf16 elements of the 32-bit cells at `x` and `y`, added
 element by element. -/
-def vecTerm (x y : SymTerm) : SymTerm :=
+def vecTerm (f : Fn2) (x y : SymTerm) : SymTerm :=
   .app2 (.pack .b32)
-    (.app2 fadd (.app1 (.lo .b32) (.app1 (.initCell .w32) x)) (.app1 (.lo .b32) (.app1 (.initCell .w32) y)))
-    (.app2 fadd (.app1 (.hi .b32) (.app1 (.initCell .w32) x)) (.app1 (.hi .b32) (.app1 (.initCell .w32) y)))
+    (.app2 f (.app1 (.lo .b32) (.app1 (.initCell .w32) x)) (.app1 (.lo .b32) (.app1 (.initCell .w32) y)))
+    (.app2 f (.app1 (.hi .b32) (.app1 (.initCell .w32) x)) (.app1 (.hi .b32) (.app1 (.initCell .w32) y)))
 
 /-- One sum: the bf16 elements at `x` and `y`, added. -/
-def tailTerm (x y : SymTerm) : SymTerm :=
-  .app2 fadd (.app1 (.initCell .w16) x) (.app1 (.initCell .w16) y)
+def tailTerm (f : Fn2) (x y : SymTerm) : SymTerm :=
+  .app2 f (.app1 (.initCell .w16) x) (.app1 (.initCell .w16) y)
 
 /-- The spec for a 32-bit output cell: inputs at byte addresses `A` (of `a`) and `B` (of `b`). -/
-def vecSpec (A B : ℤ) : SymTerm := vecTerm (.const A) (.const B)
+def vecSpec (f : Fn2) (A B : ℤ) : SymTerm := vecTerm f (.const A) (.const B)
 /-- The spec for a 16-bit output element. -/
-def tailSpec (A B : ℤ) : SymTerm := tailTerm (.const A) (.const B)
+def tailSpec (f : Fn2) (A B : ℤ) : SymTerm := tailTerm f (.const A) (.const B)
 
 /-- The empty valuation: the spec terms read only initial memory. -/
 def env0 : Var → Option (Val 𝕜) := fun _ => none
-
-theorem fadd_env (env env' : Var → Option (Val 𝕜)) (M : Mem 𝕜) (u v : Val 𝕜) :
-    Fn2.evalVal env M fadd u v = Fn2.evalVal env' M fadd u v := by
-  cases u <;> cases v <;> rfl
 
 theorem pack_env (env env' : Var → Option (Val 𝕜)) (M : Mem 𝕜) (u v : Val 𝕜) :
     Fn2.evalVal env M (.pack .b32) u v = Fn2.evalVal env' M (.pack .b32) u v := by
   cases u <;> cases v <;> rfl
 
-theorem vecTerm_congr {env env' : Var → Option (Val 𝕜)} {M : Mem 𝕜} {x y x' y' : SymTerm}
+theorem vecTerm_congr (hf : EnvFree 𝕜 f) {env env' : Var → Option (Val 𝕜)} {M : Mem 𝕜} {x y x' y' : SymTerm}
     (hx : x.evalVal env M = x'.evalVal env' M) (hy : y.evalVal env M = y'.evalVal env' M) :
-    (vecTerm x y).evalVal env M = (vecTerm x' y').evalVal env' M := by
-  simp only [vecTerm, SymTerm.evalVal, hx, hy, fadd_env env env', pack_env env env']
+    (vecTerm f x y).evalVal env M = (vecTerm f x' y').evalVal env' M := by
+  simp only [vecTerm, SymTerm.evalVal, hx, hy, hf env env', pack_env env env']
 
-theorem tailTerm_congr {env env' : Var → Option (Val 𝕜)} {M : Mem 𝕜} {x y x' y' : SymTerm}
+theorem tailTerm_congr (hf : EnvFree 𝕜 f) {env env' : Var → Option (Val 𝕜)} {M : Mem 𝕜} {x y x' y' : SymTerm}
     (hx : x.evalVal env M = x'.evalVal env' M) (hy : y.evalVal env M = y'.evalVal env' M) :
-    (tailTerm x y).evalVal env M = (tailTerm x' y').evalVal env' M := by
-  simp only [tailTerm, SymTerm.evalVal, hx, hy, fadd_env env env']
+    (tailTerm f x y).evalVal env M = (tailTerm f x' y').evalVal env' M := by
+  simp only [tailTerm, SymTerm.evalVal, hx, hy, hf env env']
 
 theorem const_ev (env : Var → Option (Val 𝕜)) (M : Mem 𝕜) (z : ℤ) :
     (SymTerm.const z).evalVal env M = some (.int z) := rfl
 
 
-theorem vecVal_spec (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
+theorem vecVal_spec (hf : EnvFree 𝕜 f) (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (c : Fin L.nctaid.size) (i : Fin E.ntid) (hW : PreW (SH c i)) {j : ℕ} (hj : j < 4) :
-    (vecVals.getD j n10).evalVal (gridEnvV L E.ntid c i) M₀ =
-      (vecSpec ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ)) ((SH c i).B + 16 * (SH c i).r + 4 * (j : ℤ))).evalVal env0 M₀ := by
+    ((vecVals f).getD j n10).evalVal (gridEnvV L E.ntid c i) M₀ =
+      (vecSpec f ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ)) ((SH c i).B + 16 * (SH c i).r + 4 * (j : ℤ))).evalVal env0 M₀ := by
   interval_cases j
-  · show (vecTerm _ _).evalVal _ _ = _
-    apply vecTerm_congr
+  · show (vecTerm _ _ _).evalVal _ _ = _
+    apply vecTerm_congr hf
     · rw [evalV hL M₀ c i (e54 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e63 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (vecTerm _ _).evalVal _ _ = _
-    apply vecTerm_congr
+  · show (vecTerm _ _ _).evalVal _ _ = _
+    apply vecTerm_congr hf
     · rw [evalV hL M₀ c i (e75 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e78 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (vecTerm _ _).evalVal _ _ = _
-    apply vecTerm_congr
+  · show (vecTerm _ _ _).evalVal _ _ = _
+    apply vecTerm_congr hf
     · rw [evalV hL M₀ c i (e76 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e79 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (vecTerm _ _).evalVal _ _ = _
-    apply vecTerm_congr
+  · show (vecTerm _ _ _).evalVal _ _ = _
+    apply vecTerm_congr hf
     · rw [evalV hL M₀ c i (e77 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e80 hW), const_ev]; congr 2; try (push_cast; ring)
 
-theorem tailVal_spec (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
+theorem tailVal_spec (hf : EnvFree 𝕜 f) (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (c : Fin L.nctaid.size) (i : Fin E.ntid) (hW : PreW (SH c i)) {j : ℕ} (hj : j < 7) :
-    (tailVals.getD j n10).evalVal (gridEnvV L E.ntid c i) M₀ =
-      (tailSpec ((SH c i).A + 16 * (SH c i).r + 2 * (j : ℤ)) ((SH c i).B + 16 * (SH c i).r + 2 * (j : ℤ))).evalVal env0 M₀ := by
+    ((tailVals f).getD j n10).evalVal (gridEnvV L E.ntid c i) M₀ =
+      (tailSpec f ((SH c i).A + 16 * (SH c i).r + 2 * (j : ℤ)) ((SH c i).B + 16 * (SH c i).r + 2 * (j : ℤ))).evalVal env0 M₀ := by
   interval_cases j
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e54 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e63 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e122 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e123 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e75 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e78 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e126 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e127 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e76 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e79 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e131 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e132 hW), const_ev]; congr 2; try (push_cast; ring)
-  · show (tailTerm _ _).evalVal _ _ = _
-    apply tailTerm_congr
+  · show (tailTerm _ _ _).evalVal _ _ = _
+    apply tailTerm_congr hf
     · rw [evalV hL M₀ c i (e77 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e80 hW), const_ev]; congr 2; try (push_cast; ring)
 
 
-theorem vecW_get {s : Sh} (h : PreW s) {j : ℕ} (hj : j < 4) : ∃ sw ∈ vecW, sw.guard = .const 1 ∧
-    sw.width = .w32 ∧ sw.addr.eval (envI s) = some (s.P + 16 * s.r + 4 * (j : ℤ)) ∧ sw.val = vecVals.getD j n10 := by
+theorem vecW_get {s : Sh} (h : PreW s) {j : ℕ} (hj : j < 4) : ∃ sw ∈ vecW f, sw.guard = .const 1 ∧
+    sw.width = .w32 ∧ sw.addr.eval (envI s) = some (s.P + 16 * s.r + 4 * (j : ℤ)) ∧ sw.val = (vecVals f).getD j n10 := by
   interval_cases j
-  · exact ⟨⟨n10, n69, Width.w32, n142⟩, by simp [vecW], rfl, rfl, by show n69.eval _ = _; rw [e69 h]; ring_nf, rfl⟩
-  · exact ⟨⟨n10, n71, Width.w32, n151⟩, by simp [vecW], rfl, rfl, by show n71.eval _ = _; rw [e71 h]; ring_nf, rfl⟩
-  · exact ⟨⟨n10, n72, Width.w32, n160⟩, by simp [vecW], rfl, rfl, by show n72.eval _ = _; rw [e72 h]; ring_nf, rfl⟩
-  · exact ⟨⟨n10, n74, Width.w32, n169⟩, by simp [vecW], rfl, rfl, by show n74.eval _ = _; rw [e74 h]; ring_nf, rfl⟩
+  · exact ⟨⟨n10, n69, Width.w32, n142 f⟩, by simp [vecW], rfl, rfl, by show n69.eval _ = _; rw [e69 h]; ring_nf, rfl⟩
+  · exact ⟨⟨n10, n71, Width.w32, n151 f⟩, by simp [vecW], rfl, rfl, by show n71.eval _ = _; rw [e71 h]; ring_nf, rfl⟩
+  · exact ⟨⟨n10, n72, Width.w32, n160 f⟩, by simp [vecW], rfl, rfl, by show n72.eval _ = _; rw [e72 h]; ring_nf, rfl⟩
+  · exact ⟨⟨n10, n74, Width.w32, n169 f⟩, by simp [vecW], rfl, rfl, by show n74.eval _ = _; rw [e74 h]; ring_nf, rfl⟩
 
-theorem tailW_get {s : Sh} (h : PreW s) {m j : ℕ} (hj : j < m) (hj7 : j < 7) : ∃ sw ∈ tail7W.take m,
+theorem tailW_get {s : Sh} (h : PreW s) {m j : ℕ} (hj : j < m) (hj7 : j < 7) : ∃ sw ∈ (tail7W f).take m,
     sw.guard = .const 1 ∧ sw.width = .w16 ∧ sw.addr.eval (envI s) = some (s.P + 16 * s.r + 2 * (j : ℤ)) ∧
-      sw.val = tailVals.getD j n10 := by
-  have hmem : tail7W[j]'(by simp [tail7W]; omega) ∈ tail7W.take m :=
+      sw.val = (tailVals f).getD j n10 := by
+  have hmem : (tail7W f)[j]'(by simp [tail7W]; omega) ∈ (tail7W f).take m :=
     List.mem_take_iff_getElem.mpr ⟨j, by simp [tail7W]; omega, rfl⟩
   refine ⟨_, hmem, ?_⟩
   interval_cases j
@@ -290,50 +293,50 @@ theorem width_pos (w : Width) : 0 < w.bytes := by cases w <;> simp [Width.bytes]
 
 Assumptions: `AddLaunch` (launch shape, parameter values, alignment, no overflow, output apart
 from the inputs); the initial memory's cells are disjoint, at most 8 bytes, and fit their width. -/
-theorem add_bf16_symbolic
+theorem binop_bf16_symbolic (hP : PathsOk bd f) (hf : EnvFree 𝕜 f)
     (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
     (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
     {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
-    (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init Sol.AddBf16.body L regs M₀) g_f)
+    (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init bd L regs M₀) g_f)
     (hfin : g_f.Finished) :
     (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid), (SH c i).t < T → 8 * (SH c i).r + 8 ≤ n →
       ∀ j : ℕ, j < 4 → ∃ v,
         g_f.global.rd ((SH c i).P + 16 * (SH c i).r + 4 * (j : ℤ)).toNat = some ⟨.w32, v⟩ ∧
-        ∀ u, (vecSpec ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ))
+        ∀ u, (vecSpec f ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ))
             ((SH c i).B + 16 * (SH c i).r + 4 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w32 u v) ∧
     (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid), (SH c i).t < T → n < 8 * (SH c i).r + 8 →
       ∀ j : ℕ, 8 * (SH c i).r + j < n → ∃ v,
         g_f.global.rd ((SH c i).P + 16 * (SH c i).r + 2 * (j : ℤ)).toNat = some ⟨.w16, v⟩ ∧
-        ∀ u, (tailSpec ((SH c i).A + 16 * (SH c i).r + 2 * (j : ℤ))
+        ∀ u, (tailSpec f ((SH c i).A + 16 * (SH c i).r + 2 * (j : ℤ))
             ((SH c i).B + 16 * (SH c i).r + 2 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w16 u v) ∧
     (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
-  have main := Sol.pathExec_grid_finalMem (block := block) (ps := ps) (body := Sol.AddBf16.body)
-    (fun _ _ => nzRewrite 28) (fun c i => mkDec (thTbl (SH c i))) (fun c i => thRes (SH c i))
+  have main := Sol.pathExec_grid_finalMem (block := block) (ps := ps) (body := bd)
+    (fun _ _ => nzRewrite 28) (fun c i => mkDec (thTbl (SH c i))) (fun c i => thRes bd (SH c i))
     hpsE (launchFits hL) hL.cluster
-    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) hP.nc
     (fun c i => regMap hL M₀ c i)
     (fun c i => mkDec_sound (thTbl_sound hL M₀ c i))
-    (fun c i => (thRes_spec (preT hL c i)).1)
+    (fun c i => (thRes_spec hP (preT hL c i)).1)
     (fun c i a w _ v hv => hfit a w v hv)
-    (hstvAll hL M₀)
-    (fun c i g hg => by rw [(thRes_spec (preT hL c i)).2.2.2.2] at hg; cases hg)
-    regs hdisj hle8 (hrsiAll hL M₀ hle8) (honeAll hL M₀)
+    (hstvAll hP hL M₀)
+    (fun c i g hg => by rw [(thRes_spec hP (preT hL c i)).2.2.2.2] at hg; cases hg)
+    regs hdisj hle8 (hrsiAll hP hL M₀ hle8) (honeAll hP hL M₀)
     (fun c i sw hsw => by
-      rw [(thRes_spec (preT hL c i)).2.1] at hsw
+      rw [(thRes_spec hP (preT hL c i)).2.1] at hsw
       have := thW_width hsw; omega)
     hrun hfin
   obtain ⟨_, hvals, hframe⟩ := main
   -- a write of thread `(c, i)` that runs at `x` leaves its own value there
-  have cell : ∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (sw : SymGlobalWrite), sw ∈ thW (SH c i) →
+  have cell : ∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (sw : SymGlobalWrite), sw ∈ thW f (SH c i) →
       ∀ x : ℕ, sw.RunsAt (gridEnvV L E.ntid c i) M₀ x → ∃ v, g_f.global.rd x = some ⟨sw.width, v⟩ ∧
         ∀ u, sw.val.evalVal (gridEnvV L E.ntid c i) M₀ = some u → Val.Agree sw.width u v := by
     intro c i sw hsw x hx
     obtain ⟨c', i', sw', v, hsw', hw', hr', hrd, hag⟩ :=
-      hvals c i sw x (by show sw ∈ (thRes (SH c i)).writes; rw [(thRes_spec (preT hL c i)).2.1]; exact hsw) hx
-    have hsw'' : sw' ∈ thW (SH c' i') := by
-      have := hsw'; rwa [(thRes_spec (preT hL c' i')).2.1] at this
+      hvals c i sw x (by show sw ∈ (thRes bd (SH c i)).writes; rw [(thRes_spec hP (preT hL c i)).2.1]; exact hsw) hx
+    have hsw'' : sw' ∈ thW f (SH c' i') := by
+      have := hsw'; rwa [(thRes_spec hP (preT hL c' i')).2.1] at this
     have hp := width_pos sw'.width
     have hp' := width_pos sw.width
     obtain ⟨rfl, rfl, -, -, hv⟩ := write_overlap hL M₀ c i hsw hx c' i' hsw'' hr' ⟨by omega, by omega⟩
@@ -350,28 +353,28 @@ theorem add_bf16_symbolic
   · have hW := preW hL c i ht
     obtain ⟨sw, hm, hg, hw, ha, hv⟩ := vecW_get hW hj
     have hp := ptrFacts hW; have hr := rFacts hW
-    have hmem : sw ∈ thW (SH c i) := by
+    have hmem : sw ∈ thW f (SH c i) := by
       unfold thW; rw [if_neg (by have : (SH c i).T = T := rfl; omega), if_pos (by have : (SH c i).n = n := rfl; omega)]
       exact hm
     obtain ⟨v, hrd, hag⟩ := cell c i sw hmem _ (runs c i sw _ hg ha (by omega) (by rw [hw]; simp only [Width.bytes]; omega))
     rw [hw] at hrd hag
     refine ⟨v, hrd, fun u hu => hag u ?_⟩
-    rw [hv, vecVal_spec hL M₀ c i hW hj]; exact hu
+    rw [hv, vecVal_spec hf hL M₀ c i hW hj]; exact hu
   · have hW := preW hL c i ht
     have hp := ptrFacts hW; have hr := rFacts hW
     have hnn : (SH c i).n = n := rfl
     have hlen : j < tailLen (SH c i) := by unfold tailLen; omega
     obtain ⟨sw, hm, hg, hw, ha, hv⟩ := tailW_get hW hlen (by omega)
-    have hmem : sw ∈ thW (SH c i) := by
+    have hmem : sw ∈ thW f (SH c i) := by
       unfold thW; rw [if_neg (by have : (SH c i).T = T := rfl; omega), if_neg (by omega)]
       exact hm
     obtain ⟨v, hrd, hag⟩ := cell c i sw hmem _ (runs c i sw _ hg ha (by omega) (by rw [hw]; simp only [Width.bytes]; omega))
     rw [hw] at hrd hag
     refine ⟨v, hrd, fun u hu => hag u ?_⟩
-    rw [hv, tailVal_spec hL M₀ c i hW (by omega)]; exact hu
+    rw [hv, tailVal_spec hf hL M₀ c i hW (by omega)]; exact hu
   · intro c i sw y hsw hry
     dsimp only at hsw
-    rw [(thRes_spec (preT hL c i)).2.1] at hsw
+    rw [(thRes_spec hP (preT hL c i)).2.1] at hsw
     obtain ⟨ht, l, u, _, wb⟩ := write_range hL M₀ c i hsw hry
     have rb := rowBounds hL c i ht
     have hr := rFacts (preW hL c i ht)
@@ -387,24 +390,24 @@ theorem add_bf16_symbolic
 threads and enough CTAs (`R W ≤ 256 G`), element `k` of row `q` ends correct: in a full window it
 sits in the 32-bit output cell `o + 2 q so + 4 (k / 2)`, packed with its neighbour and equal to the
 spec on the inputs at the same offsets; in the tail window it is the 16-bit cell `o + 2 q so + 2 k`. -/
-theorem add_bf16_every_element
+theorem binop_bf16_every_element (hP : PathsOk bd f) (hf : EnvFree 𝕜 f)
     (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
     (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
     {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
-    (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init Sol.AddBf16.body L regs M₀) g_f)
+    (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init bd L regs M₀) g_f)
     (hfin : g_f.Finished) (R : ℕ) (hT : T = R * W) (hn8 : n ≤ 8 * W) (hG : R * W ≤ 256 * G)
     (q k : ℕ) (hq : q < R) (hk : k < n) :
     (8 * (k / 8 : ℕ) + 8 ≤ n → ∃ v,
       g_f.global.rd (o + 2 * ((q : ℤ) * so) + 4 * (k / 2 : ℕ)).toNat = some ⟨.w32, v⟩ ∧
-      ∀ u, (vecSpec (a + 2 * ((q : ℤ) * sa) + 4 * (k / 2 : ℕ)) (b + 2 * ((q : ℤ) * sb) + 4 * (k / 2 : ℕ))).evalVal
+      ∀ u, (vecSpec f (a + 2 * ((q : ℤ) * sa) + 4 * (k / 2 : ℕ)) (b + 2 * ((q : ℤ) * sb) + 4 * (k / 2 : ℕ))).evalVal
           env0 M₀ = some u → Val.Agree .w32 u v) ∧
     (n < 8 * (k / 8 : ℕ) + 8 → ∃ v,
       g_f.global.rd (o + 2 * ((q : ℤ) * so) + 2 * (k : ℤ)).toNat = some ⟨.w16, v⟩ ∧
-      ∀ u, (tailSpec (a + 2 * ((q : ℤ) * sa) + 2 * (k : ℤ)) (b + 2 * ((q : ℤ) * sb) + 2 * (k : ℤ))).evalVal
+      ∀ u, (tailSpec f (a + 2 * ((q : ℤ) * sa) + 2 * (k : ℤ)) (b + 2 * ((q : ℤ) * sb) + 2 * (k : ℤ))).evalVal
           env0 M₀ = some u → Val.Agree .w16 u v) := by
-  obtain ⟨hvec, htail, -⟩ := add_bf16_symbolic hL M₀ hdisj hle8 hfit regs hrun hfin
+  obtain ⟨hvec, htail, -⟩ := binop_bf16_symbolic hP hf hL M₀ hdisj hle8 hfit regs hrun hfin
   have hW1 := hL.W1
   have hk8 : ((k / 8 : ℕ) : ℤ) < W := by have : (k : ℤ) < 8 * W := by omega
                                          omega
@@ -452,5 +455,5 @@ theorem add_bf16_every_element
 end
 end Sol.AddSym
 
-#print axioms Sol.AddSym.add_bf16_symbolic
-#print axioms Sol.AddSym.add_bf16_every_element
+#print axioms Sol.AddSym.binop_bf16_symbolic
+#print axioms Sol.AddSym.binop_bf16_every_element

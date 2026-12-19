@@ -1,31 +1,32 @@
-# Formal verification of the add kernel with TensorLean
+# Formal verification of elementwise kernels with TensorLean
 
-The bf16 elementwise add kernel (`add`, vector width 8, sm_120a PTX from main 4318cb4) is proved
-correct in Lean 4 for every launch shape that meets the preconditions below. The proof is checked by
-Lean's kernel and uses only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`):
-no `sorry`, no new axioms, no `native_decide`.
+Three bf16 elementwise kernels from main 4318cb4 (`add`, `sub`, `mul`; vector width 8, both inputs
+contiguous along the row, sm_120a PTX) are proved correct in Lean 4 for every launch shape that meets
+the preconditions below. Lean's kernel checks the proofs, and they use only Lean's standard axioms
+(`propext`, `Classical.choice`, `Quot.sound`): no `sorry`, no new axioms, no `native_decide`.
 
 The other kernels are not verified. See "Not covered".
 
 ## What is proved
 
-`Sol.AddSym.add_bf16_every_element` in `sol/Sol/AddSymTheorem.lean`. Take a launch with `R` rows of
-`n` bf16 elements, `W` windows of 8 elements per row (`n ≤ 8 W`), `T = R W` working threads and
-`G` CTAs of 256 threads with `R W ≤ 256 G`. For every finished run of the kernel, in any
-interleaving that TensorLean's grid semantics allows, element `k` of row `q` (`q < R`, `k < n`) ends
-equal to `add.rn.bf16(a[q][k], b[q][k])`:
+`Sol.EwAdd.every_element`, `Sol.EwSub.every_element` and `Sol.EwMul.every_element`, each an
+instance of `Sol.AddSym.binop_bf16_every_element` (`sol/Sol/AddSymTheorem.lean`). Take a launch with
+`R` rows of `n` bf16 elements, `W` windows of 8 elements per row (`n ≤ 8 W`), `T = R W` working
+threads and `G` CTAs of 256 threads with `R W ≤ 256 G`. These are the values the builder passes.
+For every finished run of the kernel, in any interleaving that TensorLean's grid semantics allows,
+element `k` of row `q` (`q < R`, `k < n`) ends equal to `op.rn.bf16(a[q][k], b[q][k])`:
 
 - in a full window (`8 (k/8) + 8 ≤ n`), as one half of the 32-bit output cell at
-  `out + 2 q stride_out + 4 (k/2)`, which holds the packed pair of sums of the input cells at the same
-  offsets in `a` and `b`;
+  `out + 2 q stride_out + 4 (k/2)`, which holds the packed pair of results for the input cells at the
+  same offsets in `a` and `b`;
 - in the last, partial window, as the 16-bit cell at `out + 2 q stride_out + 2 k`.
 
-`Sol.AddSym.add_bf16_symbolic`, the per-thread form it follows from, also proves that every byte at
-least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
+`Sol.AddSym.binop_bf16_symbolic`, the per-thread form these follow from, also proves that every byte
+at least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
 8-byte margin comes from TensorLean's memory model, where one cell can be up to 8 bytes wide.
 
 The spec terms (`vecSpec`, `tailSpec`) name only input cells at fixed addresses in the initial
-memory and the bf16 add; a lemma per output position shows that the value the kernel stores equals
+memory and the operation; a lemma per output position shows that the value the kernel stores equals
 them.
 
 ## Preconditions (`AddLaunch` in `sol/Sol/AddSymSound.lean`)
@@ -46,12 +47,17 @@ them.
 
 - Misaligned pointers or strides. The kernel has a path for them (it loads 16-bit halves and packs
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
-- The other kernels (GEMM, attention, reductions, the rest of the elementwise family). GEMM,
-  attention and the reductions loop, and TensorLean's released executor does not handle loops;
-  the paper's loop-invariant inference is not in the release. Softmax's PTX uses
+- Other dtypes, broadcast or strided inputs, other arities: each is a different compiled kernel.
+- The other 55 or so elementwise ops. `maximum` and `minimum` compile through fp32 with NaN handling,
+  `div` and the math functions through fp32 or approximations, and unary ops have one input, so each
+  needs its own template; the generator handles only ops whose PTX is the add kernel's with the
+  `add.bf16` opcode replaced.
+- GEMM, attention and the reductions. They loop, and TensorLean's released executor does not handle
+  loops; the paper's loop-invariant inference is not in the release. Softmax's PTX uses
   `sub.rn.f32.bf16`, which TensorLean's parser rejects.
-- The step from the kernel's single-rounding `add.bf16` to torch's bf16 add, which rounds through
-  fp32. They agree for addition (fp32 has more than 2·8 + 2 bits), a standard result not proved here.
+- The step from the kernel's single-rounding `op.bf16` to torch, which computes in fp32 and rounds to
+  bf16. For `+`, `-` and `×` these agree because fp32 has at least 2·8 + 2 bits of precision
+  (Figueroa, 1995), a standard result not proved here.
 - The vector path reads inputs as 32-bit cells split into halves and the tail path as 16-bit cells;
   the proof does not relate the two views of the same bytes.
 - Trust base: TensorLean's PTX semantics, as in the paper. The PTX is the CuTe DSL's output; the
@@ -70,30 +76,37 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    divisor of the form `max(x & (2^(w-1)-1), c)` with `1 ≤ c`, which is never zero or negative, and
    extends the soundness proofs to match (Lean re-checks them). `Sol/NzDiv.lean` rewrites the
    parameter `W` to that form, sound because `W ≥ 1`. The semantics are untouched.
-3. The kernel has three paths per thread: exit, full vector window, or a tail of `m < 8` guarded
-   stores. `Sol/AddSymPaths.lean` runs the executor on each (10 runs) and checks the result against
-   the expected reads and writes by `decide`.
+3. Each thread takes one of three paths: exit, full vector window, or a tail of `m < 8` guarded
+   stores. `Sol/AddSymNodes.lean` records the 10 runs' writes and reads with the operation left
+   open; `PathsOk` in `Sol/AddSymPaths.lean` states that a kernel's runs match them.
 4. `Sol/AddSymEval.lean`, `Sol/AddSymSound.lean`: the symbolic addresses evaluate to the intended
    row and window offsets for any shape; reads stay in the input rows; no two threads write
    overlapping cells; store bases don't wrap.
-5. `Sol/AddSymTheorem.lean`: the grid obligations and the two theorems.
+5. `Sol/AddSymTheorem.lean`: the grid obligations and the generic theorems, for any kernel body and
+   operation that satisfy `PathsOk`.
+6. `gen/gen_binop.py` emits one instance file per op (`Sol/EwAdd.lean` and so on): the kernel body
+   from its PTX, the operation, and `PathsOk` proved by `decide`. Nothing in the generator is trusted:
+   a wrong PTX or operation fails the build.
 
-`Sol/AddTheorem.lean` is an earlier proof for one fixed launch (2 rows of 16, one CTA), kept because
-it is independent of the patch.
+`Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
+because it is independent of the patch.
 
 ## Calibration
 
-Two deliberately wrong builds of the PTX: one vector lane adds the wrong input element, and the
-window offset shifts by 2 instead of 3. `Sol/AddSymCalib.lean` runs the proof's vector-path check on
-both and `decide` proves it false, so the theorem cannot be built for either. The window bug also
-fails all 8 tail checks; the lane bug sits only in the vector path and passes them, as expected.
-The fixed-launch proof has the same calibration (`Sol/AddCalib.lean`).
+`Sol/AddSymCalib.lean` runs the vector-path check of `PathsOk` on three wrong inputs, and `decide`
+proves it false on each, so no theorem can be built for them: a build where one vector lane adds the
+wrong input element, a build whose window offset shifts by 2 instead of 3 (it also fails all 8 tail
+checks), and the sub kernel paired with add's operation. The fixed-launch proof has the same build
+calibration (`Sol/AddCalib.lean`).
 
 ## Rebuild
 
 1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch` to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
-3. Copy `sol/` beside `lean/` and run `lake build Sol.AddSymTheorem Sol.AddTheorem`. Peak memory
-   stays under 11 GB. `Sol.AddSymCalib` and `Sol.AddCalib` fail by design.
+3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.AddTheorem`. Peak
+   memory stays under 11 GB. `Sol.AddSymCalib` and `Sol.AddCalib` fail by design.
+4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
+   `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx`, then `gen/gen_binop.py OP <the .ptx>`.
 
-`Sol/AddSymNodes.lean` is generated by the emitter in `Sol/AddSym.lean` from the executor's output.
+`Sol/AddSymNodes.lean` was generated by the emitter in `Sol/AddSym.lean` from the executor's output,
+then given the operation as a parameter.
