@@ -1,0 +1,140 @@
+diff --git a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
+index 9b3162a..787c660 100644
+--- a/lean/Reconstruct/StepVal.lean
++++ b/lean/Reconstruct/StepVal.lean
+@@ -196,12 +196,25 @@ def fn3IsTotalInt : Fn3 → Bool
+   | .madWide t => t.width != .w64 && t.width != .w128
+   | _ => false
+ 
++/-- A divisor `max.s(and(x, 2^(w-1) - 1), c)` with `1 ≤ c < 2^(w-1)`: positive for every `x`. -/
++/- sol fork: division by a provably positive divisor counts as total. -/
++def divSafe : Fn2 → SymTerm → Bool
++  | .ibin op t, .app2 (.ibin .max t') (.app2 (.ibin .and t'') _ (.const k)) (.const c) =>
++      (op == .div || op == .rem) && t' == ⟨.s, t.width⟩ && t'' == ⟨.b, t.width⟩ &&
++      decide (k = 2 ^ (t.width.bits - 1) - 1) && decide (1 ≤ c ∧ c < 2 ^ (t.width.bits - 1))
++  | _, _ => false
++
++theorem divSafe_ibin {f : Fn2} {b : SymTerm} (h : divSafe f b = true) : ∃ op t, f = .ibin op t := by
++  unfold divSafe at h; split at h
++  · exact ⟨_, _, rfl⟩
++  · cases h
++
+ /-- Syntactic check that `x : SymTerm` always evaluates to `some (.int z)`. -/
+ def isTotalInt (defVar : Var → Bool) : SymTerm → Bool
+   | .const _ => true
+   | .var v => defVar v
+   | .app1 f a => fn1IsTotalInt f && isTotalInt defVar a
+-  | .app2 f a b => fn2IsTotalInt f && isTotalInt defVar a && isTotalInt defVar b
++  | .app2 f a b => (fn2IsTotalInt f || divSafe f b) && isTotalInt defVar a && isTotalInt defVar b
+   | .app3 f a b c => fn3IsTotalInt f && isTotalInt defVar a && isTotalInt defVar b && isTotalInt defVar c
+   | .unknown => false
+ 
+@@ -226,8 +239,10 @@ theorem isIntOnly_of_isTotalInt {defVar : Var → Bool} :
+   | .app2 f a b, h => by
+     simp only [isTotalInt, Bool.and_eq_true] at h
+     simp only [isIntOnly, Bool.and_eq_true]
+-    exact ⟨⟨by cases f <;> simp_all [fn2IsTotalInt, fn2IsIntOnly], isIntOnly_of_isTotalInt h.1.2⟩,
+-      isIntOnly_of_isTotalInt h.2⟩
++    refine ⟨⟨?_, isIntOnly_of_isTotalInt h.1.2⟩, isIntOnly_of_isTotalInt h.2⟩
++    rcases Bool.or_eq_true_iff.mp h.1.1 with hf | hf
++    · cases f <;> simp_all [fn2IsTotalInt, fn2IsIntOnly]
++    · obtain ⟨op, t, rfl⟩ := divSafe_ibin hf; rfl
+   | .app3 f a b c, h => by
+     simp only [isTotalInt, Bool.and_eq_true] at h
+     simp only [isIntOnly, Bool.and_eq_true]
+@@ -328,6 +343,71 @@ theorem DefTotalInt.toDefIntSound {envV : Var → Option (Val 𝕜)} {defVar : V
+   exact ⟨hni, fun u hu => by rw [hz, Option.some.injEq] at hu; exact ⟨z, hu.symm⟩⟩
+ 
+ /-- Universal integer totality theorem. -/
++theorem width_bits_pos (w : Width) : 1 ≤ w.bits := by cases w <;> decide
++
++theorem toSigned_of_lt {w : Width} {z : ℤ} (h : z < 2 ^ (w.bits - 1)) : toSigned w z = z := by
++  simp [toSigned, not_le.mpr h]
++
++theorem divSafe_eval (envV : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜) {f : Fn2} {b : SymTerm}
++    (hd : divSafe f b = true) {zb : ℤ} (hb : b.evalVal envV M₀ = some (.int zb))
++    (hx : ∀ (t₁ t₂ : ITy) (x : SymTerm) (k c : ℤ),
++      b = .app2 (.ibin .max t₂) (.app2 (.ibin .and t₁) x (.const k)) (.const c) →
++      ∃ zx : ℤ, x.evalVal envV M₀ = some (.int zx)) (za : ℤ) :
++    ∃ r : ℤ, f.evalVal envV M₀ (.int za) (.int zb) = some (.int r) := by
++  unfold divSafe at hd
++  split at hd
++  · rename_i op t t' t'' x k c
++    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hd
++    obtain ⟨⟨⟨⟨hop, rfl⟩, rfl⟩, rfl⟩, hc1, hc2⟩ := hd
++    obtain ⟨zx, hzx⟩ := hx _ _ _ _ _ rfl
++    have hw := width_bits_pos t.width
++    set w := t.width with hwdef
++    have hpw : (0 : ℤ) < 2 ^ (w.bits - 1) := by positivity
++    have hpw2 : (2 : ℤ) ^ w.bits = 2 * 2 ^ (w.bits - 1) := by
++      rw [← pow_succ']; congr 1; omega
++    have hibin : ∀ (o : IBin) (u : ITy) (x y : ℤ),
++        Fn2.evalVal envV M₀ (.ibin o u) (.int x) (.int y) =
++          ((o.eval u (u.read x) (u.read y)).map (· % 2 ^ u.width.bits)).map Val.int := by
++      intro o u x y
++      rw [Fn2.evalVal_int (by rfl) (by intro s w h; cases h)]
++      rfl
++    set K : ℤ := 2 ^ (w.bits - 1) - 1 with hKdef
++    have hK0 : 0 ≤ K := by omega
++    have hKw : K < 2 ^ w.bits := by omega
++    have hbK : (bitsOf w K : ℤ) = K := by
++      simp only [bitsOf]; rw [Int.emod_eq_of_lt hK0 hKw, Int.toNat_of_nonneg hK0]
++    set A : ℤ := ((bitsOf w zx &&& bitsOf w K : ℕ) : ℤ) with hAdef
++    have hA0 : 0 ≤ A := by positivity
++    have hAK : A ≤ K := by
++      have := Nat.and_le_right (n := bitsOf w zx) (m := bitsOf w K)
++      have h2 : ((bitsOf w zx &&& bitsOf w K : ℕ) : ℤ) ≤ (bitsOf w K : ℤ) := by exact_mod_cast this
++      rw [hbK] at h2; exact h2
++    have hAmod : A % 2 ^ w.bits = A := Int.emod_eq_of_lt hA0 (by omega)
++    simp only [SymTerm.evalVal, hzx, Option.bind_eq_bind, Option.bind_some, hibin] at hb
++    have hrb : ∀ z, ({ basic := Basic.b, width := w } : ITy).read z = z := fun z => by
++      simp [ITy.read]
++    have hrs : ∀ z, ({ basic := Basic.s, width := w } : ITy).read z = toSigned w z := fun z => by
++      simp [ITy.read]
++    simp only [hrb, IBin.eval, Option.map_some, Option.bind_some, hibin, hrs] at hb
++    rw [← hAdef, hAmod] at hb
++    simp only [toSigned_of_lt (show A < 2 ^ (w.bits - 1) by omega), toSigned_of_lt hc2,
++      Option.some.injEq, Val.int.injEq] at hb
++    have hM0 : 1 ≤ max A c := le_max_of_le_right hc1
++    have hM1 : max A c < 2 ^ (w.bits - 1) := max_lt (by omega) hc2
++    rw [Int.emod_eq_of_lt (by omega) (by omega)] at hb
++    subst hb
++    rw [hibin]
++    have hread : t.read (max A c) = max A c := by
++      unfold ITy.read; split_ifs
++      · exact toSigned_of_lt hM1
++      · rfl
++    rw [hread]
++    rcases hop with rfl | rfl <;>
++    · simp only [IBin.eval]
++      rw [if_neg (by omega)]
++      exact ⟨_, rfl⟩
++  · cases hd
++
+ theorem evalVal_isInt_of_totalInt {envV : Var → Option (Val 𝕜)} (M₀ : Mem 𝕜)
+     {defVar : Var → Bool} (hvar : DefTotalInt envV defVar) :
+     ∀ {x : SymTerm}, isTotalInt defVar x = true → ∃ z : ℤ, x.evalVal envV M₀ = some (.int z)
+@@ -343,8 +423,21 @@ theorem evalVal_isInt_of_totalInt {envV : Var → Option (Val 𝕜)} (M₀ : Mem
+     simp only [isTotalInt, Bool.and_eq_true] at h
+     obtain ⟨za, ha⟩ := evalVal_isInt_of_totalInt M₀ hvar h.1.2
+     obtain ⟨zb, hb⟩ := evalVal_isInt_of_totalInt M₀ hvar h.2
+-    obtain ⟨r, hr⟩ := fn2_evalVal_isInt_of_total envV M₀ h.1.1 za zb
+-    exact ⟨r, by simp [SymTerm.evalVal, ha, hb, hr]⟩
++    rcases Bool.or_eq_true_iff.mp h.1.1 with hf | hf
++    · obtain ⟨r, hr⟩ := fn2_evalVal_isInt_of_total envV M₀ hf za zb
++      exact ⟨r, by simp [SymTerm.evalVal, ha, hb, hr]⟩
++    · have hx : ∀ (t₁ t₂ : ITy) (x : SymTerm) (k c : ℤ),
++          b = .app2 (.ibin .max t₂) (.app2 (.ibin .and t₁) x (.const k)) (.const c) →
++          ∃ zx : ℤ, x.evalVal envV M₀ = some (.int zx) := by
++        intro t₁ t₂ x k c hbx
++        subst hbx
++        have hxt : isTotalInt defVar x = true := by
++          have := h.2
++          simp only [isTotalInt, Bool.and_eq_true] at this
++          exact this.1.2.1.2
++        exact evalVal_isInt_of_totalInt M₀ hvar hxt
++      obtain ⟨r, hr⟩ := divSafe_eval envV M₀ hf hb hx za
++      exact ⟨r, by simp [SymTerm.evalVal, ha, hb, hr]⟩
+   | .app3 f a b c, h => by
+     simp only [isTotalInt, Bool.and_eq_true] at h
+     obtain ⟨za, ha⟩ := evalVal_isInt_of_totalInt M₀ hvar h.1.1.2
