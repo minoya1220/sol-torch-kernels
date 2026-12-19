@@ -72,7 +72,7 @@ structure AddLaunch (L : Launch 𝕜) (G : ℕ) (a b o n W T p36 sa sb so : ℤ)
   aEnd : a + 2 * ((T / W) * sa) + 16 * W + 64 < 2 ^ 62
   bEnd : b + 2 * ((T / W) * sb) + 16 * W + 64 < 2 ^ 62
   oEnd : o + 2 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
-  rows : n ≤ so
+  rows : n ≤ so ∨ T ≤ W
   sepA : a + 2 * ((T / W) * sa) + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ a
   sepB : b + 2 * ((T / W) * sb) + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ b
 
@@ -384,9 +384,15 @@ theorem write_overlap (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 
   obtain ⟨ht₂, a₂, b₂, e₂, _⟩ := write_range hL M₀ c₂ i₂ h₂ hr₂
   have hq₁ := qW (preT hL c₁ i₁)
   have hq₂ := qW (preT hL c₂ i₂)
-  have hso := hL.so0; have hrows := hL.rows
+  have hso := hL.so0
   -- same row
   have hqq : (SH c₁ i₁).q = (SH c₂ i₂).q := by
+    rcases hL.rows with hrows | hTW
+    swap
+    · have hTT : (SH c₁ i₁).T = T := rfl
+      have t1 := hq₁.2.2.2.2.2.2.1; have t2 := hq₂.2.2.2.2.2.2.1
+      show (SH c₁ i₁).t / W = (SH c₂ i₂).t / W
+      rw [Int.ediv_eq_zero_of_lt t1 (by omega), Int.ediv_eq_zero_of_lt t2 (by omega)]
     rcases lt_trichotomy (SH c₁ i₁).q (SH c₂ i₂).q with hlt | heq | hgt
     · have := Int.mul_le_mul_of_nonneg_right (show (SH c₁ i₁).q + 1 ≤ (SH c₂ i₂).q by omega) hso
       rw [add_mul, one_mul] at this

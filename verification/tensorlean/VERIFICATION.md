@@ -35,8 +35,11 @@ them.
   `0 ≤ n, T < 2^31`, `1 ≤ W`, `8 W < 2^31`, strides in `[0, 2^31)`.
 - Alignment: `a`, `b`, `out` 16-byte aligned, row strides a multiple of 8 elements.
 - No overflow: every row end stays below `2^62` and `(T/W)·stride < 2^31`.
-- Separation: `n ≤ stride_out` (output rows don't overlap), and the output region is at least 8
-  bytes away from both input regions.
+- Separation: output rows don't overlap (`n ≤ stride_out`, or there is one row, which is how the
+  builder launches a contiguous tensor: outer strides 0). Each input region, counted as
+  `[ptr, ptr + 2 (T/W) stride + 16 W)`, ends at least 8 bytes before the output region starts or
+  starts 8 bytes after it ends. The kernel only reads inside its rows; the wider bound keeps the
+  proof simple and can exceed a tight allocation by up to 32 bytes.
 - Initial memory: cells disjoint, at most 8 bytes each, values fit their width.
 
 ## Not covered
