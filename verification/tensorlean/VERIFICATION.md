@@ -135,6 +135,14 @@ Out of reach, with the instruction or construct that stops each:
 | misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it |
 | reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives and its executor has no loop rule. The fp32 row sum was probed: see "Reduction attempt" below for each blocking obligation and rough sizes |
 
+GPU checks cover what the proofs do not. On main and the 11 open PR tips, every op ran its dev,
+held-out (seed 4) and tiny cases through the harness's own checks; each op's smallest cases also ran
+under compute-sanitizer memcheck, synccheck and racecheck; each op's mean signed error was compared
+with torch's; and attention and GEMM ran edge cases. Every kernel result passes except PR 32's 5 known LSE held-out failures (the
+other non-pass lines are harness and check-script gaps, listed there); the sanitizer is clean on every
+branch; softmax_fwd's output leans low by about 0.1 eps on every branch, inside the
+per-element bound. Scripts and per-branch results: `verification/gpu-checks/RESULTS.md`.
+
 ## What is proved
 
 `Sol.EwAdd.every_element`, `Sol.EwSub.every_element`, `Sol.EwMul.every_element` and
