@@ -109,6 +109,7 @@ lerp differs slightly on every branch (it is a different formula) and is not fla
 
 ## Spend
 
-29 jobs on the gpu job server, $1.65 in all, 18.5 card-hours (rows tagged "Verification" in the
+31 jobs on the gpu job server, $1.68 in all, 18.9 card-hours (rows tagged "Verification" in the
 channel's gpu-spend.csv). Round 1 ran every stage on each branch; round 2 reran the sanitizer after the
-wheel fix and ran the bias check on the ops round 1's time limit had not reached.
+wheel fix and ran the bias check on the ops round 1's time limit had not reached. Two more jobs ran `softmax_bias.py` and
+`online.py`.
