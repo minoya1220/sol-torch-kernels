@@ -1,6 +1,6 @@
 # Formal verification of elementwise kernels with TensorLean
 
-250 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
+265 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
 for every launch shape that meets the preconditions below, to write each output element from exactly
 its own input elements, in every row and window including the partial last one, with nothing else in
 memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), 25 ops compiled for fp32
@@ -18,7 +18,7 @@ clamp, addcmul, addcdiv and lerp in fp32 and clamp and addcmul in bf16 and fp16 
 with any row stride (a strided view such as a transpose; 15 kernels), and 13 of them in bf16 and fp16
 (26 kernels; relu and leaky_relu stop the executor there). The 6 fp32 two-input ops are also proved
 in the build where both inputs have any row stride (6 kernels), as are add, sub, mul and div in bf16 and
-fp16 (8 kernels), and fp32 clamp, addcmul and addcdiv with all three inputs strided (3 kernels). The 6 fp32 two-input ops are also proved in the two builds where one input is contiguous along the row and the other has any row stride (12 kernels), and add, sub, mul and div in bf16 and fp16 in the same two builds (16 kernels). The 6 fp32 two-input ops are also proved in the build with two outer dimensions (inputs contiguous along the row with any strides across the two outer dimensions, output dense across them; 6 kernels). How far the stored value is checked against the PyTorch op differs. For bf16 and
+fp16 (8 kernels), and fp32 clamp, addcmul and addcdiv with all three inputs strided (3 kernels). The 6 fp32 two-input ops are also proved in the two builds where one input is contiguous along the row and the other has any row stride (12 kernels), and add, sub, mul and div in bf16 and fp16 in the same two builds (16 kernels). The 6 fp32 two-input ops are also proved in the build with two outer dimensions (inputs contiguous along the row with any strides across the two outer dimensions, output dense across them; 6 kernels), and so are the 15 fp32 one-input ops (15 kernels). How far the stored value is checked against the PyTorch op differs. For bf16 and
 fp16:
 
 | Ops | Value |
@@ -111,7 +111,8 @@ checked against a separate reference.
 | fp32 clamp, addcmul, addcdiv, all three inputs strided | 3 | 1: addcdiv | 2 |
 | fp32 two inputs, one contiguous and one strided (either order) | 12 | 8 | 4: maximum, minimum |
 | fp32 two inputs, two outer dimensions, output dense across them | 6 | 4 | 2: maximum, minimum |
-| **Total** | **250** | **172** | **78** |
+| fp32 one input, two outer dimensions, output dense across them | 15 | 9 | 6 |
+| **Total** | **265** | **181** | **84** |
 
 Out of reach, with the instruction or construct that stops each:
 
@@ -129,7 +130,7 @@ Out of reach, with the instruction or construct that stops each:
 | bf16 and fp16 addcdiv, lerp; mixed dtypes | the parser rejects `add.rn.f32.bf16` and `sub.rn.f32.bf16` |
 | bf16 and fp16 addcmul at vector width 8 | runs in the executor; no 16-bit three-input template was built |
 | fp32 lerp, all three inputs strided | runs in the executor, but its vector path computes `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`; the template takes one value function |
-| more than one outer dimension, except the fp32 two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but a template was built only for fp32 two-input ops, and its proof places output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
+| more than one outer dimension, except the fp32 one-input and two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but templates were built only for fp32 one-input and two-input ops, and their proofs place output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
 | strided inputs to 16-bit three-input ops; fp32 three-input ops with some inputs strided and others contiguous | different kernels with their own address arithmetic; no template was built |
 | misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it |
 | reductions, GEMM, attention | shared memory, barriers, warp shuffles, `mma.sync`, `ldmatrix`, `cp.async` and loops; TensorLean's grid theorem can't tie a value read from shared memory after a barrier to other threads' stores |
@@ -237,7 +238,10 @@ for `b`. Element `k` of row `q` ends in `o + 4 q so + 4 k`, equal to `ut` of the
 window, 32-bit cells in a tail window). The preconditions (`F32OLaunch`) are the contiguous kernel's
 with every pointer 16-byte aligned, every stride a multiple of 4, the largest row offset of each input
 inside `2^31`, each input's region 8 bytes clear of the output's, and the output dense across the outer
-dimensions (`so1 = S0 so`).
+dimensions (`so1 = S0 so`). The fp32 one-input kernels with two outer dimensions
+(`Sol.Q2<Op>F32.every_element`, instances of `Sol.F32Q.unop_o2_every_element` in
+`sol/Sol/F32QTheorem.lean`) have the same statement with one input (`F32QLaunch`): element `k` of row `q`
+ends in `o + 4 q so + 4 k`, equal to `ut` of the input element at `a + 4 off S0 sa0 sa1 q + 4 k`.
 
 The bf16 and fp16 one-input kernels for a strided input (`Sol.Us<Op>.every_element` and
 `Sol.Us<Op>F16.every_element`, instances of `Sol.UsB.unops_b16_every_element` in
@@ -328,7 +332,7 @@ last).
 
 - Misaligned pointers or strides. The kernel has a path for them (it loads 16-bit halves and packs
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
-- bool tensors, mixed dtypes, more than one outer dimension (except fp32 two-input ops with two outer dimensions and a dense output), and these stride patterns: fp32 three-input ops with some inputs strided and
+- bool tensors, mixed dtypes, more than one outer dimension (except fp32 one-input and two-input ops with two outer dimensions and a dense output), and these stride patterns: fp32 three-input ops with some inputs strided and
   others contiguous, strided inputs to 16-bit three-input ops, and fp32 lerp with all
   three inputs strided (its vector path computes `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`,
   and the template takes one value function). Each is a different compiled kernel with other addresses; no template was built.
@@ -492,6 +496,13 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    congruence, so `F32OSound` and `F32OTheorem` are the contiguous proofs over per-thread shapes, with the
    read and write separation taken from `off`'s bounds. `gen/gen_f32o.py` emits the instances.
 
+24. One fp32 input with two outer dimensions: `Sol/F32Q*.lean`. Every address and guard term of this
+   kernel, valued at its own parameter offsets (`envIQ`), evaluates exactly like the matching term of
+   item 23's kernel (`rfl`), so `F32QEval` carries item 23's lemmas, row starts included. Shapes copy the
+   input's row start into the second input's fields so that item 23's per-thread preconditions hold, and
+   `F32QSound` and `F32QTheorem` are the one-input proofs (`F32USound`, `F32UTheorem`) over these shapes.
+   `gen/gen_f32uno2.py` emits the instances.
+
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
 
@@ -530,7 +541,8 @@ strided-and-contiguous proof on add (the same three mutations, on the strided fi
 `Sol/MxBCalib.lean` and `Sol/NxBCalib.lean` for the two 16-bit contiguous-and-strided proofs on bf16
 add (the same three mutations), `Sol/O2Calib.lean` for the two-outer-dimension proof on add (the first
 input's row start using its second outer stride in place of its first, the second tail element stored one
-element too far, sub paired with add's value function),
+element too far, sub paired with add's value function), `Sol/Q2Calib.lean` for the one-input
+two-outer-dimension proof on neg (the same two mutations, and abs paired with neg's value function),
 `Sol/UsBCalib.lean` for the strided 16-bit proof on bf16 neg (the second input read of a full window
 one element past its strided address, the second tail element stored one element too far, abs paired
 with neg's value functions), and
@@ -547,8 +559,8 @@ same build calibration (`Sol/AddCalib.lean`).
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib` and `Sol.AddCalib` fail by design.
-   `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib` and `Sol.AddCalib` fail by design.
+   `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`).
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
@@ -560,7 +572,7 @@ same build calibration (`Sol/AddCalib.lean`).
    input, `EW_STEPS=0,1` and `gen/gen_f32bcasta.py OP <the .ptx>`; for bf16 or fp16 broadcast,
    `gen/gen_b16bcast.py OP <the .ptx> [bf16|f16]` (`EW_STEPS=1,0`) or `gen/gen_b16bcasta.py`
    (`EW_STEPS=0,1`); for vector width 1, compile with `compile_kernel(f, dtypes, dt, (1, 1), 1, 1)` and
-   run `gen/gen_v1f32bin.py OP <the .ptx>`, `gen/gen_v1f32un.py OP <the .ptx>` or `gen/gen_v1b16un.py OP <the .ptx> [bf16|f16]` (one input, `(1,)`), `gen/gen_v1f32tern.py OP <the .ptx>` or `gen/gen_v1b16tern.py OP <the .ptx> [bf16|f16]` (three inputs, `(1, 1, 1)`); for a strided fp32 input, `compile_kernel(f, (f32, f32), f32, (None,), 1, 4)` and `gen/gen_f32uns.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt), dt, (None,), 1, 8)` and `gen/gen_b16uns.py OP <the .ptx> [bf16|f16]`); for two strided fp32 inputs, `compile_kernel(f, (f32, f32, f32), f32, (None, None), 1, 4)` and `gen/gen_f32binss.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt, dt), dt, (None, None), 1, 8)` and `gen/gen_b16binss.py OP <the .ptx> [bf16|f16]`); for three strided fp32 inputs, `compile_kernel(f, (f32, f32, f32, f32), f32, (None, None, None), 1, 4)` and `gen/gen_f32ternss.py OP <the .ptx>`; for a contiguous first input and a strided second, `(1, None)` and `gen/gen_f32binm.py` (bf16 or fp16, vector width 8: `gen/gen_b16binm.py`), and for the reverse `(None, 1)` and `gen/gen_f32binn.py` or `gen/gen_b16binn.py`; for two outer dimensions, `compile_kernel(f, (f32, f32, f32), f32, (1, 1), 2, 4)` and `gen/gen_f32o.py OP <the .ptx>`; or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`.
+   run `gen/gen_v1f32bin.py OP <the .ptx>`, `gen/gen_v1f32un.py OP <the .ptx>` or `gen/gen_v1b16un.py OP <the .ptx> [bf16|f16]` (one input, `(1,)`), `gen/gen_v1f32tern.py OP <the .ptx>` or `gen/gen_v1b16tern.py OP <the .ptx> [bf16|f16]` (three inputs, `(1, 1, 1)`); for a strided fp32 input, `compile_kernel(f, (f32, f32), f32, (None,), 1, 4)` and `gen/gen_f32uns.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt), dt, (None,), 1, 8)` and `gen/gen_b16uns.py OP <the .ptx> [bf16|f16]`); for two strided fp32 inputs, `compile_kernel(f, (f32, f32, f32), f32, (None, None), 1, 4)` and `gen/gen_f32binss.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt, dt), dt, (None, None), 1, 8)` and `gen/gen_b16binss.py OP <the .ptx> [bf16|f16]`); for three strided fp32 inputs, `compile_kernel(f, (f32, f32, f32, f32), f32, (None, None, None), 1, 4)` and `gen/gen_f32ternss.py OP <the .ptx>`; for a contiguous first input and a strided second, `(1, None)` and `gen/gen_f32binm.py` (bf16 or fp16, vector width 8: `gen/gen_b16binm.py`), and for the reverse `(None, 1)` and `gen/gen_f32binn.py` or `gen/gen_b16binn.py`; for two outer dimensions, `compile_kernel(f, (f32, f32, f32), f32, (1, 1), 2, 4)` and `gen/gen_f32o.py OP <the .ptx>` (one input: `compile_kernel(f, (f32, f32), f32, (1,), 2, 4)` and `gen/gen_f32uno2.py OP <the .ptx>`); or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`.
 
 `Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean`, `Sol/F32UNodes.lean` and
 `Sol/F32TNodes.lean` were generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`,
