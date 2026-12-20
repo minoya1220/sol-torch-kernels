@@ -3,8 +3,8 @@ import Sol.RowSumTree
 /-!
 # Constant folding through three-operand terms
 
-`foldC3` is `Sol.RowSum.foldC` with a case for `fma`, so that the address terms inside an `fma`
-fold to constants too (other three-operand terms are folded only as a whole). `foldC3_eval`: folding keeps the value.
+`foldC3` is `Sol.RowSum.foldC` with a case for `fma` and `selp`, so that the address terms inside
+them fold to constants too (other three-operand terms are folded only as a whole). `foldC3_eval`: folding keeps the value.
 -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
@@ -15,9 +15,10 @@ namespace Sol.RowSum
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-/-- An `fma`. -/
+/-- An `fma` or a `selp`. -/
 def isFma : Fn3 → Bool
   | .ffma .. => true
+  | .selp => true
   | _ => false
 
 def foldC3 (ce : Var → Option ℤ) : SymTerm → SymTerm
@@ -51,6 +52,7 @@ theorem foldC3_eval {ce : Var → Option ℤ} {envV : Var → Option (Val 𝕜)}
       · rename_i h
         match f, h with
         | .ffma o ty, _ => simp only [SymTerm.evalVal, foldC3_eval hce a, foldC3_eval hce b, foldC3_eval hce c]
+        | .selp, _ => simp only [SymTerm.evalVal, foldC3_eval hce a, foldC3_eval hce b, foldC3_eval hce c]
       · rfl
   | .const _ | .var _ | .unknown => by
     unfold foldC3; split
