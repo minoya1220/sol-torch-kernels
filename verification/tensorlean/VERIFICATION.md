@@ -1,10 +1,11 @@
 # Formal verification of elementwise kernels with TensorLean
 
-Seventeen elementwise ops from main 4318cb4, each compiled for bf16 and for fp16 (34 kernels; vector
-width 8, inputs contiguous along the row, sm_120a PTX), are proved, for every launch shape that meets the preconditions below, to write each
-output element from exactly its own input elements, in every row and window including the partial
-last one, with nothing else in memory touched. How far the stored value is checked against the
-PyTorch op differs:
+55 elementwise kernels from main 4318cb4 (sm_120a PTX, inputs contiguous along the row) are proved,
+for every launch shape that meets the preconditions below, to write each output element from exactly
+its own input elements, in every row and window including the partial last one, with nothing else in
+memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), and 21 ops compiled for fp32
+(vector width 4), which adds maximum, minimum, relu and leaky_relu. How far the stored value is
+checked against the PyTorch op differs. For bf16 and fp16:
 
 | Ops | Value |
 |---|---|
@@ -13,8 +14,16 @@ PyTorch op differs:
 | add, sub, mul, square | one correctly rounded bf16 or fp16 operation; torch rounds through fp32, which agrees by a standard double-rounding result (Figueroa, 1995: fp32's 24 bits are at least 2p + 2 for bf16's p = 8 and fp16's p = 11) not proved here |
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference (`.approx` instructions, or a different formula) |
 
-The reference computations are written by hand in `sol/Sol/UnSpecs.lean`, `sol/Sol/EwSpecs.lean` and
-`sol/Sol/SpecsF16.lean`
+For fp32:
+
+| Ops | Value |
+|---|---|
+| add, sub, mul, div, neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt | equals the reference op exactly: torch computes each as one correctly rounded fp32 operation (or the exact sign or rounding-to-integer operation), and the kernel stores exactly that instruction's result |
+| maximum, minimum, relu, leaky_relu | indexing and memory proved; the stored value is the compare-and-select shown in each instance's `ut` (for maximum: `isnan(b) ? b : (a <= b ? b : a)`), not checked against a separate reference |
+| rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference |
+
+The reference computations are written by hand in `sol/Sol/UnSpecs.lean`, `sol/Sol/EwSpecs.lean`,
+`sol/Sol/SpecsF16.lean` and `sol/Sol/F32Specs.lean`
 from each op's definition, separately from what the generators read off the kernels, and Lean checks
 that each kernel stores exactly them.
 
@@ -47,6 +56,16 @@ arithmetic on exactly its own input, with no other memory touched. `UnSpecs.lean
 arithmetic against the reference computation where the table at the top says so. Their
 preconditions are the two-input ones without `b` (`UnLaunch` in `sol/Sol/UnSymSound.lean`).
 
+The fp32 kernels (`Sol.Ew<Op>F32.every_element`, `Sol.Un<Op>F32.every_element`, instances of
+`Sol.F32.binop_f32_every_element` in `sol/Sol/F32Theorem.lean` and `Sol.F32U.unop_f32_every_element` in
+`sol/Sol/F32UTheorem.lean`) have one statement for every element: with `W` windows of 4 elements per
+row (`n ≤ 4 W`), element `k` of row `q` ends in the 32-bit output cell at `out + 4 q stride_out + 4 k`,
+equal to `ut` of the input elements at the same offsets. In a full window the kernel loads each input
+as two 64-bit words and the spec reads the element as the low or high half of the word that holds it;
+in the partial window it reads 32-bit cells. Their preconditions (`F32Launch` in
+`sol/Sol/F32Sound.lean`, `F32ULaunch` in `sol/Sol/F32USound.lean`) are the bf16 ones with 4-byte
+elements: row strides a multiple of 4 elements, row ends `ptr + 4 (T/W) stride + 16 W + 64 < 2^62`.
+
 `Sol.AddSym.binop_bf16_symbolic`, the per-thread form these follow from, also proves that every byte
 at least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
 8-byte margin comes from TensorLean's memory model, where one cell can be up to 8 bytes wide.
@@ -69,18 +88,22 @@ equals them.
   proof simple and can exceed a tight allocation by up to 32 bytes.
 - Initial memory: cells disjoint, at most 8 bytes each, values fit their width.
 
-## Coverage of the elementwise ops (bf16 and fp16, vector width 8, contiguous inputs)
+## Coverage of the elementwise ops (contiguous inputs)
 
-The fp16 instances are `Sol/Ew<Op>F16.lean` and `Sol/Un<Op>F16.lean`. Each op has the same status in both
-dtypes; the fp16 versions of maximum, minimum, relu, leaky_relu, exp, tanh, sigmoid and log2 fail the
-same way as the bf16 ones.
+The fp16 instances are `Sol/Ew<Op>F16.lean` and `Sol/Un<Op>F16.lean`, the fp32 ones `Sol/Ew<Op>F32.lean`
+and `Sol/Un<Op>F32.lean`. Each op has the same status in bf16 and fp16; the fp16 versions of maximum,
+minimum, relu, leaky_relu, exp, tanh, sigmoid and log2 fail the same way as the bf16 ones. In fp32,
+maximum, minimum, relu and leaky_relu are proved (no packing); the other ops below still stop
+TensorLean's parser or executor on the same kinds of instruction (`copysign.f32`, calls with `.param`
+arguments, integer bit operations on float values; fp32 log1p parses and then stops at one of the
+last).
 
 
 | Op | Status |
 |---|---|
 | add, sub, mul, div, neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt | proved, value checked as in the table at the top |
 | rsqrt, exp2, hardsigmoid, hardswish | proved for indexing and memory only |
-| maximum, minimum, relu, leaky_relu | not proved: the vector path packs the results of a select on bf16 values, which TensorLean's executor rejects (checked at the failing instruction for maximum; the others use the same select) |
+| maximum, minimum, relu, leaky_relu | fp32: proved for indexing and memory, value as the select read off the kernel. bf16 and fp16: not proved, the vector path packs the results of a select on 16-bit values, which TensorLean's executor rejects (checked at the failing instruction for maximum; the others use the same select) |
 | exp, log, log2, log10, expm1, tanh, sigmoid, silu, elu, softplus | not proved: the executor stops on them; for exp, log2 and tanh, at integer bit operations on float values (`shl`, `shr`, integer `add` on float bits) |
 | gelu, gelu_tanh, mish, erf, erfc | not proved: TensorLean's parser rejects `copysign.f32` |
 | log1p | not proved: the parser rejects the `.f32` modifier on a bf16 instruction (as in softmax) |
@@ -92,8 +115,8 @@ same way as the bf16 ones.
 
 - Misaligned pointers or strides. The kernel has a path for them (it loads 16-bit halves and packs
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
-- fp32 and bool tensors, broadcast or strided inputs, other arities: each is a different compiled
-  kernel with other addresses.
+- bool tensors, mixed dtypes, broadcast or strided inputs, other arities: each is a different
+  compiled kernel with other addresses.
 - The elementwise ops in the table above that are not proved.
 - GEMM, attention and the reductions. They use warp shuffles, barriers and shared memory (the
   reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention), and they loop. TensorLean's
@@ -106,8 +129,9 @@ same way as the bf16 ones.
   in the executor; not attempted.
 - The value gaps listed in the table at the top. `rsqrt` and `exp2` use `.approx` instructions,
   which TensorLean reads as exact functions; their numeric error against torch is not covered.
-- The vector path reads inputs as 32-bit cells split into halves and the tail path as 16-bit cells;
-  the proof does not relate the two views of the same bytes.
+- The vector path reads inputs as 32-bit cells split into halves (fp32: 64-bit cells split into
+  halves) and the tail path as 16-bit cells (fp32: 32-bit cells); the proof does not relate the two
+  views of the same bytes.
 - Trust base: TensorLean's PTX semantics, as in the paper. The PTX is the CuTe DSL's output; the
   proof says nothing about the Python source or the driver's SASS.
 
@@ -143,6 +167,13 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    kernel's address lemmas carry over. `gen/gen_unop.py` runs the executor on an op's PTX, reads off
    `ut` and `vt`, and emits `Sol/Un<Op>.lean`.
 
+8. fp32 kernels: `Sol/F32Nodes.lean`, `F32Paths.lean`, `F32Eval.lean`, `F32Sound.lean`, `F32Theorem.lean`
+   (two inputs) and `Sol/F32U*.lean` (one input) follow the same plan for 4-element windows, 64-bit
+   vector loads and 32-bit stores, with one value function `ut` for both paths. `F32Eval.lean` proves
+   the fp32 address arithmetic (element size 4, alignment masks −4 and −16, offset test against 12);
+   `F32UEval.lean` pairs the one-input terms with the two-input ones by `rfl`. `gen/gen_f32bin.py` and
+   `gen/gen_f32un.py` emit the instances.
+
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
 
@@ -153,21 +184,25 @@ proves it false on each, so no theorem can be built for them: a build where one 
 wrong input element, a build whose window offset shifts by 2 instead of 3 (it also fails all 8 tail
 checks), and the sub kernel paired with add's operation. `Sol/UnSymCalib.lean` does the same for the
 one-input proof: neg with one lane negating the wrong element, neg with the window offset shifted,
-and neg paired with abs's value functions all fail. The fixed-launch proof has the same build
-calibration (`Sol/AddCalib.lean`).
+and neg paired with abs's value functions all fail. `Sol/F32Calib.lean` and `Sol/F32UCalib.lean` do
+the same for fp32: add (or neg) with two vector lanes swapped in the store, with the window offset
+shifted by 1 instead of 2, and with one tail element computed wrongly, and maximum paired with
+minimum's value function (abs with neg's for one input), all fail. The fixed-launch proof has the
+same build calibration (`Sol/AddCalib.lean`).
 
 ## Rebuild
 
 1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch` to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
-   (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16` and
+   (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
-   `Sol.AddSymCalib`, `Sol.UnSymCalib` and `Sol.AddCalib` fail by design.
+   `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib` and `Sol.AddCalib` fail by design.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
-   `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` for fp16), then
+   `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
-   (one input).
+   (one input); for fp32, `gen/gen_f32bin.py OP <the .ptx>` or `gen/gen_f32un.py OP <the .ptx>`.
 
-`Sol/AddSymNodes.lean` and `Sol/UnSymNodes.lean` were generated by the emitters in `Sol/AddSym.lean`
-and `Sol/UnSymX.lean` from the executor's output, then given the stored values as parameters.
+`Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean` and `Sol/F32UNodes.lean` were
+generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`, `Sol/F32SymX.lean` and
+`Sol/F32USymX.lean` from the executor's output, then given the stored values as parameters.
