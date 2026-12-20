@@ -133,7 +133,7 @@ Out of reach, with the instruction or construct that stops each:
 | more than one outer dimension, except the fp32 one-input and two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but templates were built only for fp32 one-input and two-input ops, and their proofs place output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
 | strided inputs to 16-bit three-input ops; fp32 three-input ops with some inputs strided and others contiguous | different kernels with their own address arithmetic; no template was built |
 | misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it, and `Sol/PackGap.lean` proves that a rule accepting it would be false under TensorLean's current value agreement, so the fix is in TensorLean's core ("Reduction attempt", item 3) |
-| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives, and its executor stops at loops (`Sol/LoopRule.lean` adds a loop rule). The fp32 row sum was probed: see "Reduction attempt" below for each blocking obligation and rough sizes |
+| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives, and its executor stops at loops (`Sol/LoopRule.lean` adds a loop rule). The fp32 row sum is proved for one fixed launch with the TensorLean fork ("TensorLean fork", item 3); "Reduction attempt" lists what stopped it with the release |
 
 GPU checks cover what the proofs do not. On main and the 11 open PR tips, every op ran its dev,
 held-out (seed 4) and tiny cases through the harness's own checks; each op's smallest cases also ran
@@ -369,7 +369,8 @@ last).
 - maximum and minimum with a broadcast input in bf16 and fp16: the vector path packs the results of a
   16-bit select, as in the contiguous kernels, and the executor rejects it.
 - The elementwise ops in the table above that are not proved.
-- GEMM, attention and the reductions. They use warp shuffles, barriers and shared memory (the
+- GEMM, attention and the reductions (the fp32 row sum is proved for one fixed launch with the
+  TensorLean fork, below; the rest are not). They use warp shuffles, barriers and shared memory (the
   reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention), and they loop. TensorLean's
   grid soundness theorem takes a per-thread simulation whose step obligation must hold for every
   shared-memory state, so a value loaded from shared memory after a barrier can't be tied to what
@@ -391,8 +392,9 @@ last).
 
 ## Reduction attempt (fp32 row sum)
 
-Goal: one end-to-end value theorem for one row-sum kernel from the reduction builder. Not reached.
-This section says what stopped it and what a full extension would take.
+Goal: one end-to-end value theorem for one row-sum kernel from the reduction builder. Not reached
+with the released TensorLean; the fork reaches it for one launch ("TensorLean fork", item 3). This
+section says what stopped it and what a full extension would take.
 
 The kernel: `sum` over the last dimension, fp32 in and out, `inner` mode, vector width 4, a 32-lane
 team per row (8 rows per 256-thread block), no split. Without a split the launcher passes grid y = 1.
@@ -552,12 +554,40 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    lane's outgoing one. The thread simulation is proved sound with it (no thread runs a shuffle alone;
    the warp step does). `CTAAuxSound` gets a CTA-wide invariant (`ctaInv`, `True` by default) so that a
    kernel's warp proof can state that the lanes of each warp have passed the same shuffles. The
-   pure-step rule now excludes shuffles. Still to do: the executor's soundness under a valuation that
-   carries warp values, the warp step for butterfly shuffles, then the row sum end to end.
+   pure-step rule now excludes shuffles. The executor's soundness is restated for any valuation that
+   agrees with the grid's off the warp-value variables (`EnvExtends`, `pureExecStmtD_sound`), and
+   `CTAAuxSound.ofBflyShfl` (`Reconstruct/WarpBfly2.lean`) proves the warp step for any kernel whose
+   only collectives are unguarded full-warp butterfly shuffles: if every lane's incoming warp value
+   equals its partner lane's outgoing one, every lane's simulation survives the shuffle.
+3. The row sum, end to end, for one fixed launch (`Sol/RowSumTree.lean`, `rowsum_f32_tree`). Launch:
+   one CTA of 256 threads, 8 rows of 256 fp32 values at byte 4096 (row stride 256), output at byte
+   65536 with stride 1. Statement: in any finished run, output cell `65536 + 4r` holds, for every row
+   `r < 8`, the five-step butterfly tree over warp `r`'s 32 lanes, where stage `s+1` of lane `j` is
+   `add.f32` of lane `j xor 2^s`'s stage-`s` value and lane `j`'s own, and stage 0 of lane `l` is
+   `specP`: four accumulators over columns `4l + k` and `128 + 4l + k`, combined
+   `(acc3 + acc1) + (acc2 + acc0)`. That is the order the kernel adds in; the statement fixes it, so,
+   as for the elementwise proofs, the identity carries over to the rounded hardware results. Memory more than 8 bytes from the output is unchanged.
+   Assumptions: as for the add kernel's fixed launch. What it took:
+   - `Sol/RowSumExec.lean`: the path executor run with the fork's settings, under a valuation that
+     carries warp values, with a loop that runs once on this launch.
+   - `Sol/PathGridD.lean`: the grid assembly with `ofBflyShfl`, and the valuation built from the five
+     shuffle stages (`Sol/WarpEnv.lean`), which discharges the shuffle hypotheses.
+   - `Sol/RowSumRun.lean`, `Sol/RowSumTheorem.lean`: the per-thread run is symbolic in the thread
+     index, so two runs cover all 256 threads (lanes with `tid % 32 = 0` store, the rest do not).
+     Branch decisions and constant folding are checked for every thread of a class.
+   - `Sol/RowSumCheckT.lean`, `Sol/RowSumCheckF.lean`, `Sol/RowSumCheckS.lean`: Lean's kernel decides
+     the two runs, their reads and stores, and the shuffle stages (about 20 seconds each).
+   - `Sol/RowSumFinal.lean` (`rowsum_f32_fixed_launch`) and `Sol/RowSumTree.lean` state the result.
+   `Sol/RowSumCalib.lean` fails by design: with the last shuffle's lane mask changed from 16 to 8, or
+   the 16-byte load in the window loop moved 16 bytes, the checks the proof relies on are false.
+   Not covered: launches other than this one (the proof is per launch, as the add kernel's is), and
+   barriers with shared memory, which the outer-mode reduction kernels use (next).
 
-Re-check: every module of `sol/` was rebuilt against the forked core. Every proof that passes with
-only the divsafe patch passes with the fork (443 modules rebuilt, 7 whose imports the fork does not
-touch). The modules that already failed (calibration, screens and probes) fail the same way.
+Re-check (after item 3): every module of `sol/` was rebuilt against the fork as it now stands. Every
+proof that passes with only the divsafe patch passes with the fork (450 modules; the 7 whose imports
+the fork does not touch pass on their own). `Sol.SsDiv` and `Sol.SsDivF16` ran out of memory inside
+the parallel build and pass when built alone. The modules that already failed (calibration, screens
+and probes) fail the same way.
 
 ## How it works
 
@@ -751,9 +781,9 @@ same build calibration (`Sol/AddCalib.lean`).
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
-   `Sol.AddTheorem`. Peak memory stays under 11 GB.
+   `Sol.AddTheorem`, and `Sol.RowSumTree` for the row sum. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib` and `Sol.AddCalib` fail by design.
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib` and `Sol.RowSumCalib` fail by design.
    `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
