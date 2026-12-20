@@ -400,8 +400,11 @@ What the probe shows, in order along the kernel:
 1. Site 53 (PTX line 82): `div.u32 %r55, %r54, %r4` with `%r4 = nctaid.y << 5`. The executor stops
    at the first use of the quotient. The elementwise proofs handle the same thing for divisors that
    are raw launch parameters (`Sol/NzDiv.lean`, `Sol/NzDiv2.lean`); this one needs the same rewrite for
-   a shifted grid dimension, or a launch precondition grid y = 1. Small: a few hundred lines, on the
-   pattern of `NzDiv2`.
+   a shifted grid dimension, or a launch precondition grid y = 1. Small: `Sol/LoopProbe.lean`
+   rewrites `nctaid.y << 5` to the same nonzero-divisor form (`posTerm32`, which keeps the value for
+   grid y below 2^26), and no branch pattern tried stops at site 53 any more: those that do not reach
+   the loop stop at the head-window packs of item 3 (sites 76, 86, 96 and 113) or at the shuffle
+   (site 337). The rewrite's value lemma is the pattern of `NzDiv`, under 100 lines, and is not written yet.
 2. The window loop (a `doWhile`, sites 156 to 335). `pureExecStmt` returns `none` on every
    `doWhile`, but TensorLean's value judgment `SymStmt` (in `GridSoundVal.lean`, which the grid
    bridge uses) already has one constructor per loop iteration (`doWhile_step`, `doWhile_base`), so
@@ -413,7 +416,11 @@ What the probe shows, in order along the kernel:
    body the executor runs needs no hand proof per iteration. What is still missing for this kernel:
    the executor stops on the loop body when the loop-carried counters are unknown registers (site
    156 needs `%r166`, set before the loop), so the body must be run from the state the code before
-   the loop produces, which items 1 and 3 block; and for a trip count that depends on the row
+   the loop produces. With the item 1 rewrite, 5 of the 64 branch patterns `Sol/LoopProbe.lean` tries
+   reach the loop with that state; from it the body runs until the element-by-element branch of its
+   range check, where site 183 (PTX line 222) packs a just-loaded word into half of a 64-bit register
+   (item 3). So item 3 is needed inside the loop too, or a per-iteration proof that takes one branch
+   at a time; and for a trip count that depends on the row
    length, each iteration's run must be derived from the previous one's, which needs a lemma that
    the executor's result commutes with substituting register terms. Rough size: 1,000 to 2,000
    lines for that lemma, plus a few hundred per kernel for its invariant (the running sums equal a
@@ -691,7 +698,8 @@ same build calibration (`Sol/AddCalib.lean`).
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
    kernel (`FAIL at site 54`, then `FAIL at site 337` twice).
    `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt", and
-   `Sol.LoopRule` the loop rule.
+   `Sol.LoopRule` the loop rule. `Sol.LoopProbe` proves nothing: it prints how far the executor gets
+   into the window loop (see "Reduction attempt", items 1 and 2).
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
