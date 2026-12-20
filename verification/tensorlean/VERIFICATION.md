@@ -1,6 +1,6 @@
 # Formal verification of elementwise kernels with TensorLean
 
-213 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
+216 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
 for every launch shape that meets the preconditions below, to write each output element from exactly
 its own input elements, in every row and window including the partial last one, with nothing else in
 memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), 25 ops compiled for fp32
@@ -18,7 +18,7 @@ clamp, addcmul, addcdiv and lerp in fp32 and clamp and addcmul in bf16 and fp16 
 with any row stride (a strided view such as a transpose; 15 kernels), and 13 of them in bf16 and fp16
 (26 kernels; relu and leaky_relu stop the executor there). The 6 fp32 two-input ops are also proved
 in the build where both inputs have any row stride (6 kernels), as are add, sub, mul and div in bf16 and
-fp16 (8 kernels). How far the stored value is checked against the PyTorch op differs. For bf16 and
+fp16 (8 kernels), and fp32 clamp, addcmul and addcdiv with all three inputs strided (3 kernels). How far the stored value is checked against the PyTorch op differs. For bf16 and
 fp16:
 
 | Ops | Value |
@@ -63,6 +63,8 @@ For fp32:
 | neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt, strided input | equals the reference op exactly (`UsSpecs`, `rfl`) |
 | add, sub, mul, div, both inputs strided | equals the reference op exactly (`SsSpecs`, `rfl`) |
 | maximum, minimum, both inputs strided | indexing and memory proved; `SsSpecs` checks the stored term is the contiguous kernel's select |
+| addcdiv, all three inputs strided | torch's fp32 steps, as above (`S3Specs`, `rfl`) |
+| clamp, addcmul, all three inputs strided | indexing and memory proved; `S3Specs` checks the stored term is the contiguous kernel's |
 | rsqrt, exp2, hardsigmoid, hardswish, relu, leaky_relu, strided input | indexing and memory only; `UsSpecs` checks the stored term is the contiguous kernel's |
 
 The reference computations are written by hand in `sol/Sol/UnSpecs.lean`, `sol/Sol/EwSpecs.lean`,
@@ -73,6 +75,53 @@ that each kernel stores exactly them.
 Lean's kernel checks the proofs, and they use only Lean's standard axioms (`propext`,
 `Classical.choice`, `Quot.sound`): no `sorry`, no new axioms, no `native_decide`. The other kernels
 are not verified; the table under "Coverage" says why for each elementwise op.
+
+## Summary (Sunday 20 December 2026)
+
+Every row below is a family of compiled kernels from main 4318cb4 (sm_120a PTX). "Value checked" means
+Lean checks (`rfl`) that the stored value is a hand-written reference computation of the PyTorch op,
+with the gaps stated in the tables above: torch's double rounding for 16-bit add, sub, mul and square,
+and the paired rounding instruction (`cvt.rn.bf16x2.f32`) in full windows of 16-bit ops computed in
+fp32. "Indexing and memory only" means each output element is proved to come from exactly its own input
+elements through the kernel's own formula, with nothing else in memory touched, but that formula is not
+checked against a separate reference.
+
+| Kernel family | Proved | Value checked | Indexing and memory only |
+|---|---|---|---|
+| bf16 and fp16, vector width 8, contiguous (17 ops each) | 34 | 26 | 8: rsqrt, exp2, hardsigmoid, hardswish |
+| fp32, vector width 4, contiguous (25 ops) | 25 | 14 | 11: maximum, minimum, relu, leaky_relu, clamp, addcmul, lerp, rsqrt, exp2, hardsigmoid, hardswish |
+| fp32 two-input, one input broadcast along the row (either input) | 12 | 8 | 4: maximum, minimum |
+| bf16 and fp16 add, sub, mul, div, one input broadcast (either input) | 16 | 16 (div: tail windows only) | 0 |
+| vector width 1, two inputs, all dtypes | 18 | 12 | 6: maximum, minimum |
+| vector width 1, one input, all dtypes | 45 | 27 | 18: rsqrt, exp2, hardsigmoid, hardswish, relu, leaky_relu |
+| vector width 1, three inputs (fp32 4 ops; bf16, fp16 clamp, addcmul) | 8 | 1: fp32 addcdiv | 7 |
+| fp32 one input, any row stride | 15 | 9 | 6 |
+| bf16 and fp16 one input, any row stride | 26 | 18 | 8 |
+| fp32 two inputs, both strided | 6 | 4 | 2: maximum, minimum |
+| bf16 and fp16 add, sub, mul, div, both inputs strided | 8 | 8 | 0 |
+| fp32 clamp, addcmul, addcdiv, all three inputs strided | 3 | 1: addcdiv | 2 |
+| **Total** | **216** | **144** | **72** |
+
+Out of reach, with the instruction or construct that stops each:
+
+| Kernels | Reason |
+|---|---|
+| eq, ne, lt, le, gt, ge | the kernel turns a float comparison into a 0 or 1 with `selp`; the executor rejects an integer chosen by a float predicate |
+| where | bool first input (one byte); the executor stops on the kernel in both paths |
+| exp, log, log2, log10, expm1, tanh, sigmoid, silu, elu, softplus | the executor stops; for exp, log2 and tanh at integer bit operations on float values (`shl`, `shr`, integer `add` on float bits) |
+| gelu, gelu_tanh, mish, erf, erfc | the parser rejects `copysign.f32` |
+| fmod, remainder | not run: their PTX uses `copysign.f32`, which stops the parser on the ops above |
+| log1p | the parser rejects the `.f32` modifier on a bf16 instruction |
+| sin, cos, tan | a call with `.param` arguments, which the parser rejects |
+| pow, atan2 | not run: their PTX uses integer bit operations on float values, which stop the executor on exp, log2 and tanh |
+| bf16 and fp16 maximum and minimum (contiguous, either input broadcast, both inputs strided), relu and leaky_relu (contiguous, strided), clamp (contiguous) | the vector path packs `selp.b16` results (`mov.b32 %r, {%rs, %rs}`), and the executor does not run it; checked for contiguous and both-strided maximum, broadcast maximum and minimum, strided relu and contiguous bf16 clamp, and the others use the same select |
+| bf16 and fp16 addcdiv, lerp; mixed dtypes | the parser rejects `add.rn.f32.bf16` and `sub.rn.f32.bf16` |
+| bf16 and fp16 addcmul at vector width 8 | runs in the executor; no 16-bit three-input template was built |
+| fp32 lerp, all three inputs strided | runs in the executor, but its vector path computes `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`; the template takes one value function |
+| more than one outer dimension | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the outer size); the nonzero-divisor rewrite covers one parameter, and no template for the two-level row index was built |
+| one input strided and another contiguous; strided inputs to 16-bit three-input ops | different kernels (the contiguous input keeps an alignment branch); no template was built |
+| misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it |
+| reductions, GEMM, attention | shared memory, barriers, warp shuffles, `mma.sync`, `ldmatrix`, `cp.async` and loops; TensorLean's grid theorem can't tie a value read from shared memory after a barrier to other threads' stores |
 
 ## What is proved
 
@@ -141,6 +190,9 @@ The bf16 and fp16 versions (`Sol.Ss<Op>.every_element`, `Sol.Ss<Op>F16.every_ele
 `Sol.UsBB.binss_b16_every_element` in `sol/Sol/UsBBTheorem.lean`) read 16-bit elements at
 `a + 2 q sa + 2 k ssa` and `b + 2 q sb + 2 k ssb`; a tail element is `bt` of its two input elements, and
 each 32-bit store of a full window is `qt` of the four input elements behind it (`UsBBLaunch`).
+The fp32 three-input kernels with all inputs strided (`Sol.S3<Op>F32.every_element`, instances of
+`Sol.F32S3.ternss_f32_every_element` in `sol/Sol/F32S3Theorem.lean`) have the same statement with a
+third input `d` (`F32S3Launch`).
 
 The bf16 and fp16 one-input kernels for a strided input (`Sol.Us<Op>.every_element` and
 `Sol.Us<Op>F16.every_element`, instances of `Sol.UsB.unops_b16_every_element` in
@@ -232,7 +284,9 @@ last).
 - Misaligned pointers or strides. The kernel has a path for them (it loads 16-bit halves and packs
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
 - bool tensors, mixed dtypes, more than one outer dimension, and these stride patterns: one input
-  strided and another contiguous, strided inputs to three-input ops. Each is a different compiled kernel with other addresses; no template was built.
+  strided and another contiguous, strided inputs to 16-bit three-input ops, and fp32 lerp with all
+  three inputs strided (its vector path computes `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`,
+  and the template takes one value function). Each is a different compiled kernel with other addresses; no template was built.
 - maximum and minimum with both inputs strided in bf16 and fp16: the executor does not run the bf16
   maximum kernel's paths (its vector path packs `selp.b16` results, the same pattern as the contiguous
   kernels; minimum uses the same select).
@@ -357,6 +411,9 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    one-input kernel. A full-window store is a four-operand function `qt` of the input cells
    (`QCongr`, `QuadCongr.lean`). `gen/gen_b16binss.py` emits the instances.
 
+18. Three fp32 inputs, all strided: `Sol/F32S3*.lean`, the same transfers with a third valuation
+   `(d, sd, ssd)`; a read lies in one of three input rows. `gen/gen_f32ternss.py` emits the instances.
+
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
 
@@ -386,7 +443,9 @@ strided address, a tail element stored one element too far, abs paired with neg'
 `Sol/SsCalib.lean` for the two-strided-input proof on add (the second input's second vector lane one
 element past its strided address, the second tail element stored one element too far, sub paired with
 add's value function), `Sol/SsBCalib.lean` for the 16-bit version on bf16 add (the same three
-mutations), `Sol/UsBCalib.lean` for the strided 16-bit proof on bf16 neg (the second input read of a full window
+mutations), `Sol/S3Calib.lean` for the all-strided three-input proof on addcmul (the second input's
+second lane one element past its address, the second tail element stored one element too far, addcdiv
+paired with addcmul's value function), `Sol/UsBCalib.lean` for the strided 16-bit proof on bf16 neg (the second input read of a full window
 one element past its strided address, the second tail element stored one element too far, abs paired
 with neg's value functions), and
 `Sol/W1TCalib.lean` for the three-input proofs
@@ -402,8 +461,8 @@ same build calibration (`Sol/AddCalib.lean`).
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib` and `Sol.AddCalib` fail by design.
-   `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs` and `Sol.SsBSpecs` check the strided kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib` and `Sol.AddCalib` fail by design.
+   `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs` and `Sol.S3Specs` check the strided kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`).
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
@@ -415,7 +474,7 @@ same build calibration (`Sol/AddCalib.lean`).
    input, `EW_STEPS=0,1` and `gen/gen_f32bcasta.py OP <the .ptx>`; for bf16 or fp16 broadcast,
    `gen/gen_b16bcast.py OP <the .ptx> [bf16|f16]` (`EW_STEPS=1,0`) or `gen/gen_b16bcasta.py`
    (`EW_STEPS=0,1`); for vector width 1, compile with `compile_kernel(f, dtypes, dt, (1, 1), 1, 1)` and
-   run `gen/gen_v1f32bin.py OP <the .ptx>`, `gen/gen_v1f32un.py OP <the .ptx>` or `gen/gen_v1b16un.py OP <the .ptx> [bf16|f16]` (one input, `(1,)`), `gen/gen_v1f32tern.py OP <the .ptx>` or `gen/gen_v1b16tern.py OP <the .ptx> [bf16|f16]` (three inputs, `(1, 1, 1)`); for a strided fp32 input, `compile_kernel(f, (f32, f32), f32, (None,), 1, 4)` and `gen/gen_f32uns.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt), dt, (None,), 1, 8)` and `gen/gen_b16uns.py OP <the .ptx> [bf16|f16]`); for two strided fp32 inputs, `compile_kernel(f, (f32, f32, f32), f32, (None, None), 1, 4)` and `gen/gen_f32binss.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt, dt), dt, (None, None), 1, 8)` and `gen/gen_b16binss.py OP <the .ptx> [bf16|f16]`); or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`.
+   run `gen/gen_v1f32bin.py OP <the .ptx>`, `gen/gen_v1f32un.py OP <the .ptx>` or `gen/gen_v1b16un.py OP <the .ptx> [bf16|f16]` (one input, `(1,)`), `gen/gen_v1f32tern.py OP <the .ptx>` or `gen/gen_v1b16tern.py OP <the .ptx> [bf16|f16]` (three inputs, `(1, 1, 1)`); for a strided fp32 input, `compile_kernel(f, (f32, f32), f32, (None,), 1, 4)` and `gen/gen_f32uns.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt), dt, (None,), 1, 8)` and `gen/gen_b16uns.py OP <the .ptx> [bf16|f16]`); for two strided fp32 inputs, `compile_kernel(f, (f32, f32, f32), f32, (None, None), 1, 4)` and `gen/gen_f32binss.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt, dt), dt, (None, None), 1, 8)` and `gen/gen_b16binss.py OP <the .ptx> [bf16|f16]`); for three strided fp32 inputs, `compile_kernel(f, (f32, f32, f32, f32), f32, (None, None, None), 1, 4)` and `gen/gen_f32ternss.py OP <the .ptx>`; or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`.
 
 `Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean`, `Sol/F32UNodes.lean` and
 `Sol/F32TNodes.lean` were generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`,

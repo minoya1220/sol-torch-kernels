@@ -1,0 +1,6 @@
+import Reconstruct.StmtElab
+import Reconstruct.PureCert
+open PtxSem.Semantics Frontend
+namespace Sol.F32S3Body
+def addcmul : Stmt := stmt_of% (include_str "addcmul_f32_sss.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+end Sol.F32S3Body
