@@ -1,4 +1,5 @@
 import Sol.RedProbe
+import Sol.NzShl
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert Frontend
 /-! Diagnostic for the row sum's window loop (proves nothing). Run from unknown registers, the
 executor stops at the loop body's first instruction (site 156), which reads a loop-carried counter
@@ -48,9 +49,7 @@ partial def firstInstr : Stmt → Option GInstr
 end Sol.LoopProbe
 namespace Sol.LoopProbe
 open Sol.RedProbe
-def shlRewrite : SymTerm → SymTerm
-  | t@(.app2 (.shl _) (.var (.sreg .nctaidY)) (.const 5)) => Sol.posTerm32 t
-  | t => Sol.nzRewrite 20 t
+def shlRewrite (t : SymTerm) : SymTerm := Sol.nzShlRewrite (Sol.nzRewrite 20 t)
 partial def trace (ds : List Bool) (pr : PureRegs) : Stmt → Option (PureExecResult × List Bool)
   | .seq a b => do
     let (o₁, ds1) ← trace ds pr a
