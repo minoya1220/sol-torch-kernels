@@ -1,11 +1,21 @@
 # Formal verification of elementwise kernels with TensorLean
 
 Sixteen bf16 elementwise kernels from main 4318cb4 (vector width 8, inputs contiguous along the row,
-sm_120a PTX) are proved correct in Lean 4 for every launch shape that meets the preconditions below:
+sm_120a PTX) are proved, for every launch shape that meets the preconditions below, to write each
+output element from exactly its own input elements, in every row and window including the partial
+last one, with nothing else in memory touched. How far the stored value is checked against the
+PyTorch op differs:
 
-- two inputs: `add`, `sub`, `mul`;
-- one input: `neg`, `abs`, `square`, `floor`, `ceil`, `trunc`, `round`, `reciprocal`, `sqrt`, `rsqrt`,
-  `exp2`, `hardsigmoid`, `hardswish`.
+| Ops | Value |
+|---|---|
+| neg, floor, ceil, trunc | equals the reference op exactly (a bf16 instruction that is the op) |
+| abs, round, reciprocal, sqrt | per element, torch's own fp32 steps (widen, correctly rounded fp32 op, round to bf16); in full windows two results are rounded by one `cvt.rn.bf16x2.f32`, whose agreement with two separate roundings is that instruction's semantics, not proved |
+| add, sub, mul, square | one correctly rounded bf16 operation; torch rounds through fp32, which agrees by a standard double-rounding result (Figueroa, 1995) not proved here |
+| rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference (`.approx` instructions, or a different formula) |
+
+The reference computations are written by hand in `sol/Sol/UnSpecs.lean` from each op's definition,
+separately from what the generator reads off the kernel, and Lean checks that each kernel stores exactly them; for add, sub and mul the spec is the instruction
+itself (`Sol/EwAdd.lean` and so on).
 
 Lean's kernel checks the proofs, and they use only Lean's standard axioms (`propext`,
 `Classical.choice`, `Quot.sound`): no `sorry`, no new axioms, no `native_decide`. The other kernels
@@ -29,9 +39,10 @@ The one-input kernels have the same statement with one input (`Sol.Un<Op>.every_
 `Sol.UnSym.unop_bf16_every_element` in `sol/Sol/UnSymTheorem.lean`): element `k` of row `q` ends equal to
 `ut(a[q][k])`, where `ut` is the kernel's arithmetic on one element (for `sqrt`: convert to fp32,
 `sqrt.rn.f32`, round to bf16), and a full window's 32-bit output cell holds `vt` of the 32-bit input
-pair. The generator reads `ut` and `vt` off the executor's output, so for these kernels the value
-part of the spec is the PTX arithmetic itself; what the proof establishes is that every element of
-every row gets exactly that arithmetic on exactly its own input, with no other memory touched. Their
+pair. The generator reads `ut` and `vt` off the executor's output, so in these theorems the value is
+the kernel's PTX arithmetic; what they establish is that every element of every row gets exactly that
+arithmetic on exactly its own input, with no other memory touched. `UnSpecs.lean` then checks that
+arithmetic against the reference computation where the table at the top says so. Their
 preconditions are the two-input ones without `b` (`UnLaunch` in `sol/Sol/UnSymSound.lean`).
 
 `Sol.AddSym.binop_bf16_symbolic`, the per-thread form these follow from, also proves that every byte
@@ -60,8 +71,8 @@ them.
 
 | Op | Status |
 |---|---|
-| add, sub, mul | proved |
-| neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt, rsqrt, exp2, hardsigmoid, hardswish | proved |
+| add, sub, mul, neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt | proved, value checked as in the table at the top |
+| rsqrt, exp2, hardsigmoid, hardswish | proved for indexing and memory only |
 | maximum, minimum, relu, leaky_relu | not proved: the vector path packs the results of a select on bf16 values, which TensorLean's executor rejects (checked at the failing instruction for maximum; the others use the same select) |
 | exp, log, log2, log10, expm1, tanh, sigmoid, silu, elu, softplus | not proved: the executor stops on them; for exp, log2 and tanh, at integer bit operations on float values (`shl`, `shr`, integer `add` on float bits) |
 | gelu, gelu_tanh, mish, erf, erfc | not proved: TensorLean's parser rejects `copysign.f32` |
@@ -78,11 +89,8 @@ them.
 - GEMM, attention and the reductions. They loop, and TensorLean's released executor does not handle
   loops; the paper's loop-invariant inference is not in the release. Softmax's PTX uses
   `sub.rn.f32.bf16`, which TensorLean's parser rejects.
-- The step from the kernel's arithmetic to torch's. For `+`, `-`, `×`, reciprocal and `sqrt`, the
-  kernel's single rounding to bf16 agrees with torch's fp32-then-bf16 because fp32 has at least
-  2·8 + 2 bits of precision (Figueroa, 1995), a standard result not proved here. `rsqrt` and `exp2`
-  use `.approx` instructions, which TensorLean reads as exact functions; their numeric error is not
-  covered.
+- The value gaps listed in the table at the top. `rsqrt` and `exp2` use `.approx` instructions,
+  which TensorLean reads as exact functions; their numeric error against torch is not covered.
 - The vector path reads inputs as 32-bit cells split into halves and the tail path as 16-bit cells;
   the proof does not relate the two views of the same bytes.
 - Trust base: TensorLean's PTX semantics, as in the paper. The PTX is the CuTe DSL's output; the
@@ -137,7 +145,7 @@ calibration (`Sol/AddCalib.lean`).
 1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch` to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.UnNeg Sol.UnAbs ...`
-   (one module per proved op) and `Sol.AddTheorem`. Peak memory stays under 11 GB.
+   (one module per proved op), `Sol.UnSpecs` and `Sol.AddTheorem`. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib` and `Sol.AddCalib` fail by design.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx`, then `gen/gen_binop.py OP <the .ptx>` (two inputs) or
