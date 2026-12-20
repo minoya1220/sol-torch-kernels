@@ -64,11 +64,30 @@ lerp differs slightly on every branch (it is a different formula) and is not fla
 
 ## Findings
 
-- **softmax_fwd leans low on every branch.** The kernel's mean signed error is -0.085 to -0.123 eps
-  (rms about 0.68) against torch's +0.000 to +0.005, over 13 to 480 million elements per branch. Every
-  element stays inside the harness bound, so nothing fails, but a softmax row's outputs sum to slightly
-  less than 1 on average. The cause is not confirmed; an approximate `exp2` or a multiply by a rounded
-  reciprocal instead of a divide would each do it.
+- **softmax_fwd leans low on every branch, in fp32 outputs only.** Over all dtypes the kernel's mean
+  signed error is -0.085 to -0.123 eps against torch's roughly 0. Split by dtype (`softmax_bias.py`,
+  main, 63 rows, normal and wide values, 3 seeds per row length), bf16 and fp16 outputs equal torch's
+  exactly, and fp32 outputs lean low by an amount that grows with the row length: -0.07 eps at 64
+  columns, -0.10 to -0.17 from 128 to 8,192, -0.19 to -0.25 from 16,384 to 131,072. Every element
+  stays inside the harness bound, so nothing fails. Cause, measured step by step:
+  - The kernel's row reciprocal (read off the fp32 output at each row's maximum, where the stored
+    value is exactly `1 * r`) is low by -0.09 to -0.28 eps, so its sum of exponentials is high by
+    the same amount. The output's lean is almost all of this.
+  - It is not the reciprocal-then-multiply (`rcp.rn.f32`, then `mul.f32`): the same two steps on
+    torch's two-pass sum give no lean (within ±0.03 eps), and neither does torch's divide. The max
+    subtraction is exact at the max, and fp32 outputs have no final cast.
+  - The GPU's fp32 `exp` (the libdevice sequence around `ex2.approx.ftz.f32`, which the kernel's PTX
+    inlines) rounds up slightly more often than down: +0.05 eps on average over arguments in
+    [-20, 0] (`online.py`).
+  - Torch's two-pass softmax applies that lean once to each numerator and once to each term of the
+    sum, so it cancels. The kernel's online update multiplies its running sum by one more `exp`
+    every time a thread meets a new maximum, and again at each merge across threads, so the sum
+    collects the lean several times while each numerator collects it once. Emulating the kernel's
+    update sequentially over a row with the GPU's `exp` gives a sum that leans high by +0.10 eps
+    (64 and 256 columns, 11 and 7 standard errors); with a correctly rounded `exp` the lean is gone
+    (0.000 and +0.006). Longer rows mean more rescales and merges, hence the growth with length.
+  - A fix, if one is wanted, is in the kernel, not the harness: a correctly rounded or unbiased
+    `exp` for the rescale factors, or a two-pass sum. Not changed here.
 - **rms_norm's second output** (and PR 19's layer_norm second output) leans high by 0.01 to 0.03 eps
   while torch's mean is near 0. The kernel's rms error is lower than torch's (0.36 against about 1.0),
   so this is a small lean on a more accurate result.

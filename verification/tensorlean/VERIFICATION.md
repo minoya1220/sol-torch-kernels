@@ -133,7 +133,7 @@ Out of reach, with the instruction or construct that stops each:
 | more than one outer dimension, except the fp32 one-input and two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but templates were built only for fp32 one-input and two-input ops, and their proofs place output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
 | strided inputs to 16-bit three-input ops; fp32 three-input ops with some inputs strided and others contiguous | different kernels with their own address arithmetic; no template was built |
 | misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it |
-| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives and its executor has no loop rule. The fp32 row sum was probed: see "Reduction attempt" below for each blocking obligation and rough sizes |
+| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives, and its executor stops at loops (`Sol/LoopRule.lean` adds a loop rule). The fp32 row sum was probed: see "Reduction attempt" below for each blocking obligation and rough sizes |
 
 GPU checks cover what the proofs do not. On main and the 11 open PR tips, every op ran its dev,
 held-out (seed 4) and tiny cases through the harness's own checks; each op's smallest cases also ran
@@ -142,6 +142,15 @@ with torch's; and attention and GEMM ran edge cases. Every kernel result passes 
 other non-pass lines are harness and check-script gaps, listed there); the sanitizer is clean on every
 branch; softmax_fwd's output leans low by about 0.1 eps on every branch, inside the
 per-element bound. Scripts and per-branch results: `verification/gpu-checks/RESULTS.md`.
+
+The softmax lean is in fp32 outputs only (bf16 and fp16 outputs equal torch's) and grows with the row
+length, from -0.07 eps at 64 columns to -0.25 at 32,768. Its cause is the online update, not the
+reciprocal or the cast: the GPU's fp32 `exp` rounds up slightly more often than down (+0.05 eps on
+average), torch's two-pass softmax applies that once to the numerator and once to each term of the
+sum so it cancels, but the kernel multiplies its running sum by another `exp` at every new row
+maximum and at every merge across threads, so the sum comes out high (+0.09 to +0.28 eps) and every
+output low. An emulation of the kernel's update with a correctly rounded `exp` has no lean. Numbers and
+scripts (`softmax_bias.py`, `online.py`): `verification/gpu-checks/RESULTS.md`.
 
 ## What is proved
 
@@ -394,11 +403,23 @@ What the probe shows, in order along the kernel:
    a shifted grid dimension, or a launch precondition grid y = 1. Small: a few hundred lines, on the
    pattern of `NzDiv2`.
 2. The window loop (a `doWhile`, sites 156 to 335). `pureExecStmt` returns `none` on every
-   `doWhile`. TensorLean has a loop soundness file (`LoopSound.lean`, 800 lines) that the grid
-   bridge does not use. Needed: a loop rule wired into the per-thread simulation and the grid
-   bridge, and an invariant for this loop (the running sums equal a fold over the windows done so
-   far, and every load stays inside the row). Rough size: 1,000 to 2,000 lines, plus a few hundred
-   per kernel for its invariant.
+   `doWhile`, but TensorLean's value judgment `SymStmt` (in `GridSoundVal.lean`, which the grid
+   bridge uses) already has one constructor per loop iteration (`doWhile_step`, `doWhile_base`), so
+   a loop could be followed only by unfolding it by hand with its trip count known.
+   `Sol/LoopRule.lean` closes that gap, with no `sorry` and no axioms beyond Lean's three:
+   `doWhile_iter` takes a loop through any trip count `N ≥ 1` in one step, given the register state
+   at each iteration boundary, a `SymStmt` for each body run and the guard's value after each run;
+   `doWhile_pure` gets each body run from TensorLean's shipped executor (`pureExecStmt_sound`), so a
+   body the executor runs needs no hand proof per iteration. What is still missing for this kernel:
+   the executor stops on the loop body when the loop-carried counters are unknown registers (site
+   156 needs `%r166`, set before the loop), so the body must be run from the state the code before
+   the loop produces, which items 1 and 3 block; and for a trip count that depends on the row
+   length, each iteration's run must be derived from the previous one's, which needs a lemma that
+   the executor's result commutes with substituting register terms. Rough size: 1,000 to 2,000
+   lines for that lemma, plus a few hundred per kernel for its invariant (the running sums equal a
+   fold over the windows done so far, and every load stays inside the row). Once items 1 and 3 are done, a
+   fixed row length needs no such lemma: `doWhile_pure` applies with each iteration checked by
+   evaluation.
 3. Head and tail windows (a row that does not start on a 16-byte boundary, or whose end does not
    fall on one). The kernel loads single 32-bit words and packs each into half of a 64-bit register
    whose other half may never have been written (line 105 packs `%r59` and line 126 unpacks `%rd3`,
@@ -432,6 +453,13 @@ What the probe shows, in order along the kernel:
    floating-point error bound for reordered fp32 sums. Rough size: 1,000 to 2,000 lines, or state
    the theorem against the tree and leave the comparison to the GPU checks.
 
+No reduction kernel in the repo avoids collectives, so the loop rule alone does not give an
+end-to-end theorem for any of them. The simplest candidate, the `outer` mode with one thread per
+output column (fp32 sum, vector width 4, a 32-thread block, no split), loops over the reduced rows
+with no shuffles in the loop, but it still broadcasts the shared-memory base with
+`shfl.sync.idx` at entry, stores each thread's sums to shared memory and runs `bar.sync` before the
+global stores, and its tail loads pack half-defined registers as in item 3.
+
 Other reduction kernels add more. With a team wider than 32 lanes the kernel writes each warp's sum
 to shared memory, synchronizes with `bar.sync`, and one warp sums those values. The grid theorem's
 step obligation must hold for every shared-memory state, so a load after the barrier can't be tied to
@@ -459,7 +487,8 @@ concrete semantics already defines shuffles, `ldmatrix` and barriers. What is mi
 from those semantics to value theorems, which is new metatheory, not more of the elementwise
 pattern. The proof generators in this PR can't produce it: each template reuses one soundness
 theorem, and these kernels need new soundness theorems first. A reduction end to end is a multi-week
-project for someone fluent in TensorLean's internals; GEMM and attention are months. More usage or
+project for someone fluent in TensorLean's internals (the loop rule is the one piece that turned out
+small); GEMM and attention are months. More usage or
 GPU credit speeds up the per-kernel part once the theorems exist, but doesn't replace them.
 
 ## How it works
@@ -661,7 +690,8 @@ same build calibration (`Sol/AddCalib.lean`).
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
    kernel (`FAIL at site 54`, then `FAIL at site 337` twice).
-   `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt".
+   `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt", and
+   `Sol.LoopRule` the loop rule.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
