@@ -1,0 +1,31 @@
+import Sol.B16NPaths
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic
+
+namespace Sol.B16NExtract
+open Sol.B16N Sol.B16N.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+partial def pr4 (ls : List (SymTerm × String)) (t : SymTerm) : String :=
+  match ls.find? (fun p => p.1 == t) with
+  | some p => p.2
+  | none =>
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr4 ls a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr4 ls a} {pr4 ls b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr4 ls a} {pr4 ls b} {pr4 ls c})"
+  | .unknown => ".unknown"
+
+def c16 (n : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w16) n
+def out : String :=
+  let vec := (runWith body vecTbl).bind (fun r => r.writes.head?)
+  let tl := (runWith body (tailTbl 1)).bind (fun r => r.writes.head?)
+  match vec, tl with
+  | some w, some w1 =>
+    s!"VT {pr4 [(.app1 (Fn1.initCell Width.w32) n54, "x"), (c16 n79, "y"), (c16 n81, "z")] w.val}\nBT {pr4 [(c16 n54, "x"), (c16 n79, "y")] w1.val}"
+  | _, _ => "FAIL"
+#eval IO.println out
+end Sol.B16NExtract
