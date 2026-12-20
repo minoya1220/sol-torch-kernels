@@ -1,0 +1,26 @@
+import Sol.V1TPaths
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic
+
+namespace Sol.V1TExtract
+open Sol.V1T Sol.V1T.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+partial def pr (l1 l2 l3 : SymTerm) (t : SymTerm) : String :=
+  if t == l1 then "x" else if t == l2 then "y" else if t == l3 then "z" else
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr l1 l2 l3 a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr l1 l2 l3 a} {pr l1 l2 l3 b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr l1 l2 l3 a} {pr l1 l2 l3 b} {pr l1 l2 l3 c})"
+  | .unknown => ".unknown"
+
+def c32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
+def out : String :=
+  match (runWith body workTbl).bind (fun r => r.writes.head?) with
+  | some w => s!"U {pr (c32 n42) (c32 n49) (c32 n56) w.val}"
+  | none => "FAIL"
+#eval IO.println out
+end Sol.V1TExtract
