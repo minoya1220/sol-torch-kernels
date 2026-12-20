@@ -1,11 +1,15 @@
 # Formal verification of elementwise kernels with TensorLean
 
-Three bf16 elementwise kernels from main 4318cb4 (`add`, `sub`, `mul`; vector width 8, both inputs
-contiguous along the row, sm_120a PTX) are proved correct in Lean 4 for every launch shape that meets
-the preconditions below. Lean's kernel checks the proofs, and they use only Lean's standard axioms
-(`propext`, `Classical.choice`, `Quot.sound`): no `sorry`, no new axioms, no `native_decide`.
+Sixteen bf16 elementwise kernels from main 4318cb4 (vector width 8, inputs contiguous along the row,
+sm_120a PTX) are proved correct in Lean 4 for every launch shape that meets the preconditions below:
 
-The other kernels are not verified. See "Not covered".
+- two inputs: `add`, `sub`, `mul`;
+- one input: `neg`, `abs`, `square`, `floor`, `ceil`, `trunc`, `round`, `reciprocal`, `sqrt`, `rsqrt`,
+  `exp2`, `hardsigmoid`, `hardswish`.
+
+Lean's kernel checks the proofs, and they use only Lean's standard axioms (`propext`,
+`Classical.choice`, `Quot.sound`): no `sorry`, no new axioms, no `native_decide`. The other kernels
+are not verified; the table under "Coverage" says why for each elementwise op.
 
 ## What is proved
 
@@ -20,6 +24,15 @@ element `k` of row `q` (`q < R`, `k < n`) ends equal to `op.rn.bf16(a[q][k], b[q
   `out + 2 q stride_out + 4 (k/2)`, which holds the packed pair of results for the input cells at the
   same offsets in `a` and `b`;
 - in the last, partial window, as the 16-bit cell at `out + 2 q stride_out + 2 k`.
+
+The one-input kernels have the same statement with one input (`Sol.Un<Op>.every_element`, instances of
+`Sol.UnSym.unop_bf16_every_element` in `sol/Sol/UnSymTheorem.lean`): element `k` of row `q` ends equal to
+`ut(a[q][k])`, where `ut` is the kernel's arithmetic on one element (for `sqrt`: convert to fp32,
+`sqrt.rn.f32`, round to bf16), and a full window's 32-bit output cell holds `vt` of the 32-bit input
+pair. The generator reads `ut` and `vt` off the executor's output, so for these kernels the value
+part of the spec is the PTX arithmetic itself; what the proof establishes is that every element of
+every row gets exactly that arithmetic on exactly its own input, with no other memory touched. Their
+preconditions are the two-input ones without `b` (`UnLaunch` in `sol/Sol/UnSymSound.lean`).
 
 `Sol.AddSym.binop_bf16_symbolic`, the per-thread form these follow from, also proves that every byte
 at least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
@@ -43,21 +56,33 @@ them.
   proof simple and can exceed a tight allocation by up to 32 bytes.
 - Initial memory: cells disjoint, at most 8 bytes each, values fit their width.
 
+## Coverage of the elementwise ops (bf16, vector width 8, contiguous inputs)
+
+| Op | Status |
+|---|---|
+| add, sub, mul | proved |
+| neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt, rsqrt, exp2, hardsigmoid, hardswish | proved |
+| maximum, minimum, relu, leaky_relu | not proved: the vector path packs the results of a select on bf16 values, which TensorLean's executor rejects (checked at the failing instruction for maximum; the others use the same select) |
+| exp, log, log2, log10, expm1, tanh, sigmoid, silu, elu, softplus | not proved: the executor stops on them; for exp, log2 and tanh, at integer bit operations on float values (`shl`, `shr`, integer `add` on float bits) |
+| gelu, gelu_tanh, mish, erf, erfc | not proved: TensorLean's parser rejects `copysign.f32` |
+| log1p | not proved: the parser rejects the `.f32` modifier on a bf16 instruction (as in softmax) |
+| sin, cos, tan | not proved: the PTX calls a function with `.param` arguments, which the parser rejects |
+| div, fmod, remainder, pow, atan2, comparisons, where, clamp, addcmul, addcdiv, lerp | not attempted |
+
 ## Not covered
 
 - Misaligned pointers or strides. The kernel has a path for them (it loads 16-bit halves and packs
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
 - Other dtypes, broadcast or strided inputs, other arities: each is a different compiled kernel.
-- The other 55 or so elementwise ops. `maximum` and `minimum` compile through fp32 with NaN handling,
-  `div` and the math functions through fp32 or approximations, and unary ops have one input, so each
-  needs its own template; the generator handles only ops whose PTX is the add kernel's with the
-  `add.bf16` opcode replaced.
+- The elementwise ops in the table above that are not proved.
 - GEMM, attention and the reductions. They loop, and TensorLean's released executor does not handle
   loops; the paper's loop-invariant inference is not in the release. Softmax's PTX uses
   `sub.rn.f32.bf16`, which TensorLean's parser rejects.
-- The step from the kernel's single-rounding `op.bf16` to torch, which computes in fp32 and rounds to
-  bf16. For `+`, `-` and `×` these agree because fp32 has at least 2·8 + 2 bits of precision
-  (Figueroa, 1995), a standard result not proved here.
+- The step from the kernel's arithmetic to torch's. For `+`, `-`, `×`, reciprocal and `sqrt`, the
+  kernel's single rounding to bf16 agrees with torch's fp32-then-bf16 because fp32 has at least
+  2·8 + 2 bits of precision (Figueroa, 1995), a standard result not proved here. `rsqrt` and `exp2`
+  use `.approx` instructions, which TensorLean reads as exact functions; their numeric error is not
+  covered.
 - The vector path reads inputs as 32-bit cells split into halves and the tail path as 16-bit cells;
   the proof does not relate the two views of the same bytes.
 - Trust base: TensorLean's PTX semantics, as in the paper. The PTX is the CuTe DSL's output; the
@@ -88,6 +113,12 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    from its PTX, the operation, and `PathsOk` proved by `decide`. Nothing in the generator is trusted:
    a wrong PTX or operation fails the build.
 
+7. One-input kernels: `Sol/UnSymNodes.lean`, `UnSymPaths.lean`, `UnSymSound.lean`, `UnSymTheorem.lean`
+   follow the same plan. Their address terms are the add kernel's at other parameter offsets;
+   `UnSymEval.lean` pairs each with the add term for the same quantity, checked by `rfl`, so the add
+   kernel's address lemmas carry over. `gen/gen_unop.py` runs the executor on an op's PTX, reads off
+   `ut` and `vt`, and emits `Sol/Un<Op>.lean`.
+
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
 
@@ -96,17 +127,21 @@ because it is independent of the patch.
 `Sol/AddSymCalib.lean` runs the vector-path check of `PathsOk` on three wrong inputs, and `decide`
 proves it false on each, so no theorem can be built for them: a build where one vector lane adds the
 wrong input element, a build whose window offset shifts by 2 instead of 3 (it also fails all 8 tail
-checks), and the sub kernel paired with add's operation. The fixed-launch proof has the same build
+checks), and the sub kernel paired with add's operation. `Sol/UnSymCalib.lean` does the same for the
+one-input proof: neg with one lane negating the wrong element, neg with the window offset shifted,
+and neg paired with abs's value functions all fail. The fixed-launch proof has the same build
 calibration (`Sol/AddCalib.lean`).
 
 ## Rebuild
 
 1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch` to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
-3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.AddTheorem`. Peak
-   memory stays under 11 GB. `Sol.AddSymCalib` and `Sol.AddCalib` fail by design.
+3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.UnNeg Sol.UnAbs ...`
+   (one module per proved op) and `Sol.AddTheorem`. Peak memory stays under 11 GB.
+   `Sol.AddSymCalib`, `Sol.UnSymCalib` and `Sol.AddCalib` fail by design.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
-   `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx`, then `gen/gen_binop.py OP <the .ptx>`.
+   `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx`, then `gen/gen_binop.py OP <the .ptx>` (two inputs) or
+   `gen/gen_unop.py OP <the .ptx>` (one input).
 
-`Sol/AddSymNodes.lean` was generated by the emitter in `Sol/AddSym.lean` from the executor's output,
-then given the operation as a parameter.
+`Sol/AddSymNodes.lean` and `Sol/UnSymNodes.lean` were generated by the emitters in `Sol/AddSym.lean`
+and `Sol/UnSymX.lean` from the executor's output, then given the operation as a parameter.
