@@ -133,7 +133,7 @@ Out of reach, with the instruction or construct that stops each:
 | more than one outer dimension, except the fp32 one-input and two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but templates were built only for fp32 one-input and two-input ops, and their proofs place output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
 | strided inputs to 16-bit three-input ops; fp32 three-input ops with some inputs strided and others contiguous | different kernels with their own address arithmetic; no template was built |
 | misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it |
-| reductions, GEMM, attention | shared memory, barriers, warp shuffles, `mma.sync`, `ldmatrix`, `cp.async` and loops; TensorLean's grid theorem can't tie a value read from shared memory after a barrier to other threads' stores |
+| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives and its executor has no loop rule. The fp32 row sum was probed: see "Reduction attempt" below for each blocking obligation and rough sizes |
 
 ## What is proved
 
@@ -350,9 +350,8 @@ last).
   shared-memory state, so a value loaded from shared memory after a barrier can't be tied to what
   other threads stored; shuffle results enter only as assumed launch-valuation variables. The
   release's own shuffle-kernel proofs claim memory safety, the write frame and value tolerance under
-  such assumptions, not an end-to-end value theorem. Proving a reduction end to end would mean
-  extending that core theorem with a shared-memory invariant per barrier phase, plus a loop rule
-  in the executor; not attempted.
+  such assumptions, not an end-to-end value theorem. "Reduction attempt (fp32 row sum)" below lists
+  what stopped an end-to-end theorem for one row-sum kernel and what a full extension would take.
 - The value gaps listed in the table at the top. `rsqrt` and `exp2` use `.approx` instructions,
   which TensorLean reads as exact functions; their numeric error against torch is not covered.
 - The vector path reads inputs as 32-bit cells split into halves (fp32: 64-bit cells split into
@@ -364,6 +363,88 @@ last).
   hardware results; the theorems themselves are stated in TensorLean's exact model.
 - Trust base: TensorLean's PTX semantics, as in the paper. The PTX is the CuTe DSL's output; the
   proof says nothing about the Python source or the driver's SASS.
+
+## Reduction attempt (fp32 row sum)
+
+Goal: one end-to-end value theorem for one row-sum kernel from the reduction builder. Not reached.
+This section says what stopped it and what a full extension would take.
+
+The kernel: `sum` over the last dimension, fp32 in and out, `inner` mode, vector width 4, a 32-lane
+team per row (8 rows per 256-thread block), no split. Without a split the launcher passes grid y = 1.
+PTX: `sol/Sol/rowsum_f32_tx32.ptx` (from main 4318cb4, `compile_kernels(sum, (f32,), (f32,), "inner",
+4, 32, 1, (1,), 1, 1, False, 0, 0)`). `sol/Sol/RedProbe.lean` parses it with `stmt_of%` and runs
+TensorLean's pure executor (`pureExecStmt`, the one the grid value theorem accepts) along fixed branch
+choices. It is a diagnostic, not a proof. Each lane loops over its row in windows of 4 elements
+(32 windows apart, the loop unrolled by two), adds them up, the warp combines the 32 partial sums with five butterfly shuffles
+(`shfl.sync.bfly` with 1, 2, 4, 8, 16), and lane 0 stores the row's sum.
+
+What the probe shows, in order along the kernel:
+
+1. Site 53 (PTX line 82): `div.u32 %r55, %r54, %r4` with `%r4 = nctaid.y << 5`. The executor stops
+   at the first use of the quotient. The elementwise proofs handle the same thing for divisors that
+   are raw launch parameters (`Sol/NzDiv.lean`, `Sol/NzDiv2.lean`); this one needs the same rewrite for
+   a shifted grid dimension, or a launch precondition grid y = 1. Small: a few hundred lines, on the
+   pattern of `NzDiv2`.
+2. The window loop (a `doWhile`, sites 156 to 335). `pureExecStmt` returns `none` on every
+   `doWhile`. TensorLean has a loop soundness file (`LoopSound.lean`, 800 lines) that the grid
+   bridge does not use. Needed: a loop rule wired into the per-thread simulation and the grid
+   bridge, and an invariant for this loop (the running sums equal a fold over the windows done so
+   far, and every load stays inside the row). Rough size: 1,000 to 2,000 lines, plus a few hundred
+   per kernel for its invariant.
+3. Head and tail windows (a row that does not start on a 16-byte boundary, or whose end does not
+   fall on one). The kernel loads single 32-bit words and packs each into half of a 64-bit register
+   whose other half may never have been written (line 105 packs `%r59` and line 126 unpacks `%rd3`,
+   neither written before on that path). Later `selp` instructions replace every out-of-range element
+   with 0, so the kernel is correct, but the executor rejects reads of unwritten registers and
+   packing of loaded halves, the same construct that keeps the elementwise misaligned path out.
+   Needed: a rule that tracks a half-defined register and proves the undefined half is always
+   replaced before it is added.
+4. Site 337 (PTX line 388): the first `shfl.sync.bfly`. The probe reaches it on the two short paths
+   (row out of range, lane past the row's windows), so it stops there even with no loop. The pure
+   executor has no case for warp collectives, and the grid value theorem requires
+   `stmtIsNoCollAsync` (no collectives, no async copies) of the whole kernel. TensorLean's concrete
+   semantics does define the shuffle exactly (`performCollective` in `WarpStep.lean`: lane `l` gets
+   lane `l ^ b`'s value), and its symbolic register file has a butterfly case, but the soundness
+   proof does not connect them for values. Needed: a warp-step case in the grid simulation (all 32
+   lanes of a warp arrive at the same collective, then each gets its source lane's register) and a
+   value rule for the butterfly (after five rounds every lane holds the same sum tree of the 32
+   partial sums). Rough size: 3,000 to 6,000 lines, judged against `GridSoundVal.lean` (3,077 lines)
+   and `StepVal.lean` (3,466 lines), which this would extend.
+5. The spec. The kernel adds in a fixed order (each lane's windows left to right, pairs within a
+   window, then the butterfly tree), which differs from torch's order. A value theorem can state
+   "the stored value is this sum tree of the inputs" exactly. Relating that to `torch.sum` needs a
+   floating-point error bound for reordered fp32 sums. Rough size: 1,000 to 2,000 lines, or state
+   the theorem against the tree and leave the comparison to the GPU checks.
+
+Other reduction kernels add more. With a team wider than 32 lanes the kernel writes each warp's sum
+to shared memory, synchronizes with `bar.sync`, and one warp sums those values. The grid theorem's
+step obligation must hold for every shared-memory state, so a load after the barrier can't be tied to
+what other threads stored. Needed: a per-phase shared-memory invariant (between barrier `k` and
+`k + 1`, these cells hold these values, written by these threads), a race-freedom side condition per
+phase, and a barrier case in the grid simulation. Rough size: 3,000 to 5,000 lines. The split mode
+adds a second kernel and a cross-kernel workspace contract.
+
+GEMM and attention need everything above and more:
+
+- GEMM: `mma.sync` (fragment layouts per lane: which lane holds which elements of A, B and the
+  accumulator), `ldmatrix` (also in `performCollective`), `cp.async` with commit and wait groups
+  (asynchronous writes to shared memory that become visible only after a wait), multi-stage
+  shared-memory buffers reused across K iterations (barrier phases with an invariant per stage),
+  and the K loop. Rough size: 10,000 to 20,000 lines.
+- Attention: all of GEMM, plus online softmax (running max and rescaling across key blocks, which
+  needs its own loop invariant), `ex2.approx` (TensorLean reads it as an exact function, so an
+  error model is also needed), and causal masking. Rough size: 15,000 to 30,000 lines.
+
+These sizes are guesses from the sizes of the TensorLean files that would have to grow, not from a
+design. They are meant to separate "a week" from "several months", not to plan against.
+
+Is it impossible? No. Nothing here is beyond what a proof assistant can do, and TensorLean's
+concrete semantics already defines shuffles, `ldmatrix` and barriers. What is missing is the bridge
+from those semantics to value theorems, which is new metatheory, not more of the elementwise
+pattern. The proof generators in this PR can't produce it: each template reuses one soundness
+theorem, and these kernels need new soundness theorems first. A reduction end to end is a multi-week
+project for someone fluent in TensorLean's internals; GEMM and attention are months. More usage or
+GPU credit speeds up the per-kernel part once the theorems exist, but doesn't replace them.
 
 ## How it works
 
@@ -562,7 +643,8 @@ same build calibration (`Sol/AddCalib.lean`).
    `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib` and `Sol.AddCalib` fail by design.
    `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
-   `Sol.F32Comm`).
+   `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
+   kernel (`FAIL at site 54`, then `FAIL at site 337` twice).
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
