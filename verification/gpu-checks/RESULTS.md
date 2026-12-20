@@ -86,8 +86,30 @@ lerp differs slightly on every branch (it is a different formula) and is not fla
     update sequentially over a row with the GPU's `exp` gives a sum that leans high by +0.10 eps
     (64 and 256 columns, 11 and 7 standard errors); with a correctly rounded `exp` the lean is gone
     (0.000 and +0.006). Longer rows mean more rescales and merges, hence the growth with length.
-  - A fix, if one is wanted, is in the kernel, not the harness: a correctly rounded or unbiased
-    `exp` for the rescale factors, or a two-pass sum. Not changed here.
+  - Proposed fix, measured (`softmax_fix.py`, fp32, 1,024 rows at 64 columns and 256 rows at 32,768,
+    normal and wide values, 3 seeds; emulations split each row into the kernel's strided per-thread
+    states, run the online update, merge in a binary tree, then `rcp` and the epilogue). Mean signed
+    error in eps, rms after the slash:
+
+    | | 64 columns | 32,768 columns |
+    |---|---|---|
+    | kernel (main) | -0.065 / 0.61 | -0.222 / 0.88 |
+    | emulation of the kernel | -0.059 / 0.60 | -0.201 / 0.87 |
+    | rescale factors exact (float64 `exp`, rounded) | **+0.021 / 0.59** | **+0.014 / 0.81** |
+    | carry the max as a power of two (exact rescales, terms by `exp2`) | -0.117 / 0.61 | -0.039 / 0.76 |
+    | two-pass (final max, then sum) | +0.001 / 0.57 | -0.011 / 0.80 |
+    | torch.softmax (reference) | -0.003 / 0.55 | +0.002 / 0.78 |
+
+    The emulation reproduces the kernel's lean (within 0.02 eps), which confirms the cause. The
+    candidate to send to the owning stream: keep the per-element terms as they are and compute only
+    the rescale factor `exp(m_old - m_new)` more accurately, in the update when a thread meets a new
+    maximum and in each merge. Those steps are rare (a few per thread plus one per tree level), so a
+    float64 or correctly rounded `exp` there should cost little, but the kernel's speed with it was
+    not measured. It removes the lean (the row sum's lean goes from +0.08 and +0.23 eps to -0.006 and
+    +0.005) and lowers the rms at 32,768 columns from 0.87 to 0.81. The power-of-two variant fixes the
+    rescales too, but its terms then come from `exp2`, and torch's fp32 `exp2` here leans -0.42 eps,
+    so this emulation cannot judge it; the real `ex2.approx` has its own error profile. Two-pass
+    matches torch but reads the input twice. No branch was changed.
 - **rms_norm's second output** (and PR 19's layer_norm second output) leans high by 0.01 to 0.03 eps
   while torch's mean is near 0. The kernel's rms error is lower than torch's (0.36 against about 1.0),
   so this is a small lean on a more accurate result.
@@ -109,7 +131,7 @@ lerp differs slightly on every branch (it is a different formula) and is not fla
 
 ## Spend
 
-31 jobs on the gpu job server, $1.68 in all, 18.9 card-hours (rows tagged "Verification" in the
+32 jobs on the gpu job server, $1.68 in all, 18.9 card-hours (rows tagged "Verification" in the
 channel's gpu-spend.csv). Round 1 ran every stage on each branch; round 2 reran the sanitizer after the
-wheel fix and ran the bias check on the ops round 1's time limit had not reached. Two more jobs ran `softmax_bias.py` and
-`online.py`.
+wheel fix and ran the bias check on the ops round 1's time limit had not reached. Three more jobs ran `softmax_bias.py`,
+`online.py` and `softmax_fix.py`.

@@ -144,13 +144,18 @@ branch; softmax_fwd's output leans low by about 0.1 eps on every branch, inside 
 per-element bound. Scripts and per-branch results: `verification/gpu-checks/RESULTS.md`.
 
 The softmax lean is in fp32 outputs only (bf16 and fp16 outputs equal torch's) and grows with the row
-length, from -0.07 eps at 64 columns to -0.25 at 32,768. Its cause is the online update, not the
+length, from -0.07 eps at 64 columns to about -0.2 at 32,768 and -0.25 at 131,072. Its cause is the online update, not the
 reciprocal or the cast: the GPU's fp32 `exp` rounds up slightly more often than down (+0.05 eps on
 average), torch's two-pass softmax applies that once to the numerator and once to each term of the
 sum so it cancels, but the kernel multiplies its running sum by another `exp` at every new row
 maximum and at every merge across threads, so the sum comes out high (+0.09 to +0.28 eps) and every
-output low. An emulation of the kernel's update with a correctly rounded `exp` has no lean. Numbers and
-scripts (`softmax_bias.py`, `online.py`): `verification/gpu-checks/RESULTS.md`.
+output low. An emulation of the kernel's update with a correctly rounded `exp` has no lean. The
+proposed fix for the owning stream keeps the per-element terms and computes only the rescale factor
+`exp(m_old - m_new)` accurately (float64 or correctly rounded), at new maxima and at merges. Emulated
+on a card against torch, it takes the mean error from -0.06 to +0.02 eps at 64 columns and from -0.20
+to +0.01 at 32,768 (torch: -0.003 and +0.002); the emulation of the current update matches the real
+kernel within 0.02 eps. Its speed cost was not measured. Numbers and scripts (`softmax_bias.py`,
+`online.py`, `softmax_fix.py`): `verification/gpu-checks/RESULTS.md`.
 
 ## What is proved
 
