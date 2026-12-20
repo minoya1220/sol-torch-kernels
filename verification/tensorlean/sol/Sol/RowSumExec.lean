@@ -54,6 +54,9 @@ theorem pathExecD_sound
     (c : Fin L.nctaid.size) (i_th : Fin E.ntid)
     {envV : Var → Option (Val 𝕜)} (henv : EnvExtends L E.ntid c i_th envV)
     (hshfl : ∀ site T, D.shfls.lookup site = some T → T.evalVal envV M₀ = envV (.warpValue site 1 0))
+    (hldsh : ∀ site A, D.ldsh.lookup site = some A → A.evalVal envV M₀ = envV (.warpValue site 2 1))
+    (hstsh : ∀ site A V, D.stsh.lookup site = some (A, V) →
+      A.evalVal envV M₀ = envV (.warpValue site 3 1) ∧ V.evalVal envV M₀ = envV (.warpValue site 3 0))
     (hce : RegMapSound rm envV M₀)
     (hdec : ∀ g b, dec g = some b → g.evalVal envV M₀ = some (.int (if b then 1 else 0))) :
     ∀ {s : Stmt} {pr : PureRegs} {res : PureExecResult},
@@ -68,11 +71,11 @@ theorem pathExecD_sound
       SymStmt (L.cta c.val) i_th.val envV M₀ (readsFootprint envV M₀ res.reads)
         pr.toSymRegs s res.regs.toSymRegs res.writes res.mayExit
   | .skip, pr, res, h, hfitM0, hstv, hite =>
-    pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl h hfitM0 hstv hite
+    pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h hfitM0 hstv hite
   | .instr gi, pr, res, h, hfitM0, hstv, hite => by
     simp only [pathExecD, Option.map_eq_some_iff] at h
     obtain ⟨r, hr, rfl⟩ := h
-    have hs := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hr hfitM0 hstv hite
+    have hs := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hr hfitM0 hstv hite
     exact SymStmt.weaken (r₁ := r.regs.toSymRegs) rfl (fun rf hrf => describesVal_mapRegs hce r.regs rf hrf) hs
   | .doWhile b cg, pr, res, h, hfitM0, hstv, hite => by
     simp only [pathExecD, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -86,7 +89,7 @@ theorem pathExecD_sound
       | true => cases hfin
       | false =>
         cases hfin
-        have hs := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hce hdec h1
+        have hs := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hce hdec h1
           hfitM0 hstv hite
         have hev := hdec _ false hd
         have hguard_eq : res.regs.toSymRegs.guard cg = res.regs.guard cg := res.regs.toSymRegs_guard cg
@@ -99,11 +102,11 @@ theorem pathExecD_sound
     obtain ⟨o₁, h1, o₂, h2, hfin⟩ := h
     split_ifs at hfin with hbad
     cases hfin
-    have hs1 := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hce hdec h1
+    have hs1 := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hce hdec h1
       (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_left _ hm) hr) v hv)
       (fun b hb => hstv b (List.mem_append_left _ hb))
       (fun g hg => hite g (List.mem_append_left _ hg))
-    have hs2 := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hce hdec h2
+    have hs2 := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hce hdec h2
       (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_right _ hm) hr) v hv)
       (fun b hb => hstv b (List.mem_append_right _ hb))
       (fun g hg => hite g (List.mem_append_right _ hg))
@@ -120,16 +123,16 @@ theorem pathExecD_sound
     cases hd : dec (pr.guard cg) with
     | none =>
       rw [hd] at h
-      exact pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl h hfitM0 hstv hite
+      exact pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h hfitM0 hstv hite
     | some b =>
       rw [hd] at h
       have hev := hdec _ b hd
       cases b with
       | true =>
-        have hs := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hce hdec h hfitM0 hstv hite
+        have hs := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hce hdec h hfitM0 hstv hite
         exact .ite_true (by rw [hguard_eq]; simpa using hev) hs
       | false =>
-        have hs := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hce hdec h hfitM0 hstv hite
+        have hs := pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hce hdec h hfitM0 hstv hite
         exact .ite_false (by rw [hguard_eq]; simpa using hev) hs
 
 end Sol

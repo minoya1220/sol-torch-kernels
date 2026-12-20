@@ -60,6 +60,8 @@ theorem rowsum_f32_fixed_launch (L : Launch 𝕜) (hF : FixedLaunch L) (M₀ : M
     body_ok.1 body_ok.2
     (fun c i => stageEnvs_extends M₀ stages c i)
     (fun c i site T h => stages_shfl M₀ stages_ok.1 _ i site T h)
+    (fun _ _ _ _ h => by simp [D] at h)
+    (fun _ _ _ _ _ h => by simp [D] at h)
     (fun c => stages_part M₀ stages_ok.1 stages_ok.2 _)
     (fun c i => rmR_sound (hiN i) (hce c i))
     (fun c i => decC_sound _ (hiN i) (inCls_cls _) (hce c i))

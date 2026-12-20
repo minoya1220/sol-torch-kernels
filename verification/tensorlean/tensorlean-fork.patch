@@ -1,7 +1,34 @@
 diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
---- a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-20 14:06:15.457174626 +0000
-+++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-20 14:06:15.470604632 +0000
-@@ -1835,8 +1835,12 @@
+--- a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-20 18:11:22.724730981 +0000
++++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-20 18:11:22.726310604 +0000
+@@ -1797,6 +1797,18 @@
+         · exact Or.inr ⟨rfl, rfl, a', w', v', hmem⟩
+     rwa [heq] at hinv2
+ 
++/-- The value condition of a shared-memory load (fork addition): if `gi` is an unguarded
++`ld.shared` of a 32-bit value at address `p` (cell `q`), the value thread `tid` reads there reads as
++its incoming shared value `.warpValue gi.site 2 0`. A thread simulation may assume it at each step
++(`ThreadSim.step_sound`); the CTA proof establishes it (`CTAAuxSound.thread_sh`). -/
++def ShLoadAt (L : Launch 𝕜) (tid : Nat) (envV : Var → Option (Val 𝕜)) (gi : GInstr) (th : Thread 𝕜)
++    (sh : CTAShared 𝕜) : Prop :=
++  ∀ (t : ITy) (d : Reg B32) (a : Address Space.shared.addrTy) (p q : Nat) (v v' : Val 𝕜),
++    gi.instr = .ld .shared t .w32 d a → th.addrIn? .shared a = some p →
++    L.placeOf tid .shared p t.width.bytes = some q → sh.shared.load q t.width = some v →
++    t.widen .w32 v = some v' →
++    ∀ u, envV (.warpValue gi.site 2 0) = some u → Val.Agree .w32 u v' ∧ u.IntFits .w32
++
+ /-- Per-thread small-step symbolic simulation of structured statement `body : Stmt` against
+ interleaved `sexec` execution under any global memory agreeing with `M₀` on the thread's read
+ footprint `R_env`. -/
+@@ -1813,6 +1825,7 @@
+     inv σ st →
+     st.th.status = .running →
+     (∀ a_r w_r, R_env a_r w_r → sh.global.load a_r w_r = M₀.load a_r w_r) →
++    (∀ gi k, st.cont = .instr gi :: k → ShLoadAt L tid envV gi st.th sh) →
+     sexec L tid st sh = some (.next st' sh') →
+     ∃ (σ' : State) (ops : List (SymGlobalWrite × Nat × Width × Val 𝕜)),
+       inv σ' st' ∧
+@@ -1835,9 +1848,18 @@
    /-- Extra CTA-local invariant (e.g. `sh.inflight = []`, or tracked shared/barrier state). -/
    localInv : CTALocal 𝕜 → Prop
    init_local : localInv { shared := Mem.empty, mbar := fun _ => none }
@@ -13,9 +40,15 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
 -    (sim i).inv σ (s.threads i) →
 +    (sim i).inv σ (s.threads i) → ctaInv s.threads →
      localInv s.sh.toCTALocal → s.step? L i = some (.next t' sh') → localInv sh'.toCTALocal
++  /-- Shared-memory loads read what the thread's simulation expects (fork addition). -/
++  thread_sh : ∀ (s : SCTAConfig 𝕜 n) (σ : ∀ i : Fin n, (sim i).State) (i : Fin n),
++    (∀ j, (sim j).inv (σ j) (s.threads j)) → ctaInv s.threads → localInv s.sh.toCTALocal →
++    (s.threads i).th.status = .running →
++    ∀ gi k, (s.threads i).cont = .instr gi :: k → ShLoadAt L i.val (envV i) gi (s.threads i).th s.sh
    bar_local : ∀ (s : SCTAConfig 𝕜 n) (key : Nat × BarId),
      localInv s.sh.toCTALocal → s.barDone L key → localInv (s.releaseBar L key).sh.toCTALocal
-@@ -1846,6 +1850,7 @@
+   cluster_local : ∀ (s : SCTAConfig 𝕜 n),
+@@ -1846,6 +1868,7 @@
      (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ths : List (Nat × Thread 𝕜)) (sh' : CTAShared 𝕜),
      localInv s.sh.toCTALocal →
      (∀ i, (sim i).inv (σ i) (s.threads i)) →
@@ -23,7 +56,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      group s.laneState t₀ = .ok (some ws) →
      s.early L ws = false →
      execWarp L ws s.sh = .ok (ths, sh') →
-@@ -1859,6 +1864,7 @@
+@@ -1859,6 +1882,7 @@
      (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (sh' : CTAShared 𝕜),
      localInv s.sh.toCTALocal →
      (∀ i, (sim i).inv (σ i) (s.threads i)) →
@@ -31,7 +64,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      group s.laneState t₀ = .ok (some ws) →
      Semantics.pairEarly L ws s.sh = some sh' →
      localInv sh'.toCTALocal ∧
-@@ -1883,6 +1889,27 @@
+@@ -1883,6 +1907,27 @@
      s.sh.inflight[j]? = some (.clcCancel rank targets multicast) →
      performClc z targets { s.sh with inflight := s.sh.inflight.eraseIdx j } = .ok sh' →
      localInv sh'.toCTALocal
@@ -59,12 +92,21 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  
  /-- Default `CTAAuxSound` for collective-free, async-free kernels (such as elementwise / pointwise
  Triton kernels like SwiGLU): `inflight = []` and no thread ever waits at a collective instruction! -/
-@@ -1898,10 +1925,10 @@
+@@ -1894,14 +1939,18 @@
+       (sim i).inv σ st → st.cont = .instr g :: k → g.instr.collective? = none)
+     (hnoAsync : ∀ (s : SCTAConfig 𝕜 n) (i : Fin n) (σ : (sim i).State) (t' : SThread 𝕜) (sh' : CTAShared 𝕜),
+       (sim i).inv σ (s.threads i) →
+-      s.sh.inflight = [] → s.step? L i = some (.next t' sh') → sh'.inflight = []) :
++      s.sh.inflight = [] → s.step? L i = some (.next t' sh') → sh'.inflight = [])
++    (hnoLd : ∀ (i : Fin n) σ st g k, (sim i).inv σ st → st.cont = .instr g :: k →
++      ∀ t d a, g.instr ≠ .ld .shared t .w32 d a) :
      CTAAuxSound L envV M₀ R_env W_all body sim where
    localInv loc := loc.inflight = []
    init_local := rfl
 -  thread_local := fun s i σ t' sh' hinv hloc hstep => hnoAsync s i σ t' sh' hinv hloc hstep
 +  thread_local := fun s i σ t' sh' hinv _ hloc hstep => hnoAsync s i σ t' sh' hinv hloc hstep
++  thread_sh := fun s σ i hinv _ _ _ gi k hc t d a _ _ _ _ hgi =>
++    absurd hgi (hnoLd i (σ i) _ gi k (hinv i) hc t d a)
    bar_local := fun _ _ hloc _ => hloc
    cluster_local := fun _ hloc _ => hloc
 -  warp_sound := fun s σ t₀ ws _ _ _ hinv hgrp _ _ => by
@@ -72,7 +114,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      exfalso
      have hnot : ∀ w, s.laneState t₀ ≠ .waiting w := by
        intro w hw
-@@ -1927,7 +1954,7 @@
+@@ -1927,7 +1976,7 @@
        · cases hw
      have hnone := group_of_not_waiting s.laneState t₀ hnot
      rw [hnone] at hgrp; cases hgrp
@@ -81,7 +123,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      exfalso
      have hnot : ∀ w, s.laneState t₀ ≠ .waiting w := by
        intro w hw
-@@ -1970,7 +1997,8 @@
+@@ -1970,7 +2019,8 @@
    ∃ (σ : ∀ (c : Fin m) (i : Fin n), (sim c i).State),
      (∀ c i, (sim c i).inv (σ c i) ((g.cta c).threads i)) ∧
      (∀ c, (aux c).localInv (g.ctas c).sh) ∧
@@ -91,7 +133,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  
  /-- `GridInv` holds at `SGridConfig.init body L regs M₀`. Note `L.sharedBase` depends only on
  `L.clustered` and `L.ctaThreads`, which are invariant under `L.cta c`. -/
-@@ -1995,7 +2023,7 @@
+@@ -1995,7 +2045,7 @@
      (hM0_le8 : M₀.CellsLe8)
      (hrsi : GridReadsSeeInitial M₀ envV allW allR) :
      GridInv L M₀ envV allW allR body sim aux (SGridConfig.init body L regs M₀) := by
@@ -100,7 +142,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
    · intro c i
      have hsb := Launch.sharedBase_cta L c.val i.val
      simpa [SGridConfig.init, SGridConfig.cta, SCTAConfig.init, CTAConfig.init, hsb] using
-@@ -2006,6 +2034,10 @@
+@@ -2006,6 +2056,10 @@
        funext c i sw; apply propext; simp [(sim c i).init_execd]
      rw [hfalse]
      exact GridMemInv.init hdisj hM0_le8 hrsi
@@ -111,7 +153,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  
  /-- Updating a CTA's launch phase leaves `GridInv` unchanged. -/
  theorem GridInv.setPhase {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
-@@ -2018,14 +2050,17 @@
+@@ -2018,14 +2072,17 @@
      {g : SGridConfig 𝕜 m n} (c : Fin m) (p : LaunchPhase)
      (hinv : GridInv L M₀ envV allW allR body sim aux g) :
      GridInv L M₀ envV allW allR body sim aux (g.setPhase c p) := by
@@ -131,7 +173,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  
  /-- Canceling a CTA (or failing a `try_cancel`) leaves `GridInv` unchanged. -/
  theorem GridInv.cancel {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
-@@ -2057,7 +2092,7 @@
+@@ -2057,7 +2114,7 @@
      (hinv : GridInv L M₀ envV allW allR body sim aux g)
      (hstep : SGridStep L g g') :
      GridInv L M₀ envV allW allR body sim aux g' := by
@@ -140,7 +182,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
    cases hstep with
    | @cta c s' _ hcta =>
      apply GridInv.setPhase
-@@ -2065,7 +2100,8 @@
+@@ -2065,7 +2122,8 @@
      | thread hstep? =>
        rename_i i t' sh'
        have hrun_th : (g.cta c).threads i = ((g.ctas c).threads i) := rfl
@@ -150,7 +192,14 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        unfold SCTAConfig.step? at hstep?
        split at hstep?
        swap
-@@ -2079,7 +2115,7 @@
+@@ -2074,12 +2132,13 @@
+       have hreads : ∀ a_r w_r, allR c i a_r w_r → ((g.cta c).sh).global.load a_r w_r = M₀.load a_r w_r :=
+         fun a_r w_r hr => hmem.readsEq c i a_r w_r hr
+       obtain ⟨σ_ci', ops, hinv_ci', hglob', hops_match, hexecd'⟩ :=
+-        (sim c i).step_sound (σ c i) ((g.cta c).threads i) t' (g.cta c).sh sh' (hth c i) hstatus_run hreads hstep?
++        (sim c i).step_sound (σ c i) ((g.cta c).threads i) t' (g.cta c).sh sh' (hth c i) hstatus_run hreads
++          ((aux c).thread_sh (g.cta c) (σ c) i (hth c) (hcI c) (hloc c) hstatus_run) hstep?
+       let σ' : ∀ c' i', (sim c' i').State := fun c' i' =>
          if hc : c' = c then
            if hi : i' = i then hc ▸ hi ▸ σ_ci' else σ c' i'
          else σ c' i'
@@ -159,7 +208,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro c' i'
          by_cases hc : c' = c
          · subst hc
-@@ -2109,9 +2145,13 @@
+@@ -2109,9 +2168,13 @@
            · apply propext; simp [σ', hc]
          rw [hglob_eq, hex_eq]
          exact hmem'
@@ -174,7 +223,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro c' i'
          by_cases hc : c' = c
          · subst hc
-@@ -2126,8 +2166,12 @@
+@@ -2126,8 +2189,12 @@
          by_cases hc : c' = c
          · subst hc; simpa [SGridConfig.set, upd] using (aux c').bar_local (g.cta c') key (hloc c') hbar
          · simpa [SGridConfig.set, upd, hc] using hloc c'
@@ -188,7 +237,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro c' i'
          by_cases hc : c' = c
          · subst hc; simpa [SGridConfig.set, SGridConfig.cta, upd, SCTAConfig.releaseCluster] using hth c' i'
-@@ -2136,13 +2180,17 @@
+@@ -2136,13 +2203,17 @@
          by_cases hc : c' = c
          · subst hc; simpa [SGridConfig.set, upd] using (aux c').cluster_local (g.cta c') (hloc c') hcl
          · simpa [SGridConfig.set, upd, hc] using hloc c'
@@ -207,7 +256,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro c' i'
          by_cases hc : c' = c
          · subst hc; simpa [σ', SGridConfig.set, SGridConfig.cta, upd] using hth_c' i'
-@@ -2159,13 +2207,18 @@
+@@ -2159,13 +2230,18 @@
            · simp [σ', hc]
          rw [show (g.set c { threads := (g.cta c).setRegs rs, sh := sh' }).global = g.global from hglob', hex_eq]
          exact hmem
@@ -228,7 +277,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro c' i'
          by_cases hc : c' = c
          · subst hc
-@@ -2185,14 +2238,22 @@
+@@ -2185,14 +2261,22 @@
          simp only [SGridConfig.set]
          rw [hglob', hex_eq]
          exact hmem
@@ -253,7 +302,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro c' i'
          by_cases hc : c' = c
          · subst hc
-@@ -2212,12 +2273,16 @@
+@@ -2212,12 +2296,16 @@
          simp only [SGridConfig.set]
          rw [hglob', hex_eq]
          exact hmem
@@ -271,7 +320,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      · by_cases hc : c' = c
        · subst hc; simpa [SGridConfig.set, SGridConfig.cta, upd] using hth c' i'
        · simpa [SGridConfig.set, SGridConfig.cta, upd, hc] using hth c' i'
-@@ -2225,6 +2290,9 @@
+@@ -2225,6 +2313,9 @@
        · subst hc; simpa [SGridConfig.set, upd] using hloc'
        · simpa [SGridConfig.set, upd, hc] using hloc c'
      · simpa [SGridConfig.set, hglob'] using hmem
@@ -281,7 +330,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  
  /-- Multi-step `SGridStep*` preservation theorem over arbitrary finite interleavings. -/
  theorem GridInv.star {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
-@@ -2281,7 +2349,7 @@
+@@ -2281,7 +2372,7 @@
          ∀ u, sw'.val.evalVal (envV c' i') M₀ = some u → Val.Agree sw.width u v) ∧
      (∀ a : Nat, GridFrameAddr M₀ envV allW a → g_f.global.rd a = M₀.rd a) := by
    have hinv_f := (GridInv.init (sim := sim) (aux := aux) regs hdisj hM0_le8 hrsi).star hone hw8 hrun
@@ -290,15 +339,18 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
    refine ⟨hmem.disjoint, ?_, hmem.frameEq⟩
    intro c i sw a hnc hmemW hrunW
    have hex : (sim c i).execd (σ c i) sw :=
-@@ -2513,6 +2581,7 @@
+@@ -2513,6 +2604,10 @@
    soundness (`StepSoundVal`). -/
    | instr_pure {r r' : SymRegs} {gi : GInstr}
        (hnbra : ∀ tgt, gi.instr ≠ .bra tgt)
 +      (hnshfl : ∀ mode d p a b c m, gi.instr ≠ .shfl mode d p a b c m)
++      (hnbar : ∀ sy a b, gi.instr ≠ .bar sy a b)
++      (hnstsh : ∀ t w a v, gi.instr ≠ .st .shared t w a v)
++      (hnldsh : ∀ t d a, gi.instr ≠ .ld .shared t .w32 d a)
        (hng : gi.instr.mayWriteGlobal = false)
        (hbase_eq : r'.base = r.base)
        (hstep : ∀ (th th' : Thread 𝕜) (sh sh' : CTAShared 𝕜),
-@@ -2523,6 +2592,16 @@
+@@ -2523,6 +2618,41 @@
          execG L tid gi th sh = .next th' sh' →
          r'.DescribesVal envV M₀ th'.regs ∧ th'.status ≠ .exited) :
        SymStmt L tid envV M₀ R_env r (.instr gi) r' [] false
@@ -312,10 +364,35 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
 +      (hguard : gi.guard = none)
 +      (hsrc : (r.opnd a).evalVal envV M₀ = envV (.warpValue gi.site 1 0)) :
 +      SymStmt L tid envV M₀ R_env r (.instr gi) (r.set B32 d.idx (.var (.warpValue gi.site 0 0))) [] false
++  /-- Unguarded 32-bit `ld.shared` (fork addition). Its destination afterwards holds the thread's
++  incoming shared value `.warpValue gi.site 2 0`, and `.warpValue gi.site 2 1` holds its address.
++  That the loaded value reads as the incoming one is `ShLoadAt`, which the CTA proof supplies. -/
++  | instr_ldsh {r : SymRegs} {gi : GInstr} {t : ITy} {d : Reg B32} {a : Address Space.shared.addrTy}
++      (hgi : gi.instr = .ld .shared t .w32 d a)
++      (hguard : gi.guard = none)
++      (haddr : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
++        th.addrIn? .shared a = some p → envV (.warpValue gi.site 2 1) = some (.int p)) :
++      SymStmt L tid envV M₀ R_env r (.instr gi) (r.set B32 d.idx (.var (.warpValue gi.site 2 0))) [] false
++  /-- Unguarded 32-bit `st.shared` (fork addition): no register change and no global write. The
++  stored operand's term evaluates to the thread's outgoing shared value `.warpValue gi.site 3 0`, and
++  `.warpValue gi.site 3 1` holds the address; the CTA proof uses both. -/
++  | instr_stsh {r : SymRegs} {gi : GInstr} {t : ITy} {a : Address Space.shared.addrTy} {v : Operand B32}
++      (hgi : gi.instr = .st .shared t .w32 a v)
++      (hguard : gi.guard = none)
++      (haddr : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
++        th.addrIn? .shared a = some p → envV (.warpValue gi.site 3 1) = some (.int p))
++      (hval : (r.opnd v).evalVal envV M₀ = envV (.warpValue gi.site 3 0)) :
++      SymStmt L tid envV M₀ R_env r (.instr gi) r [] false
++  /-- Unguarded `bar.sync` (fork addition): no register change and no global write. No thread step
++  runs it (`exec` blocks); the warp step does, checked by `CTAAuxSound.warp_sound`. -/
++  | instr_bar {r : SymRegs} {gi : GInstr} {a : Operand B32} {b : Option (Operand B32)}
++      (hgi : gi.instr = .bar true a b)
++      (hguard : gi.guard = none) :
++      SymStmt L tid envV M₀ R_env r (.instr gi) r [] false
    /-- Guarded `.ret` instruction (`mayExit = true`). -/
    | instr_ret {r : SymRegs} {gi : GInstr}
        (hret : gi.instr = .ret) :
-@@ -2643,6 +2722,12 @@
+@@ -2643,6 +2773,71 @@
    SymCont.cons hexit (SymStmt.weaken hbase hpost hs) hk
  
  /-- Helper: `sexec` on `.instr gi :: k` returning `.next` reduces directly to `execG`. -/
@@ -325,28 +402,251 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
 +  simp only [exec, withInt, withIntOr, withAddr, withSome, withCell] at h
 +  (repeat' split at h) <;> cases h
 +
++private theorem exec_bar_ne_next {L : Launch 𝕜} {tid : Nat} {sy : Bool} {a : Operand B32}
++    {b : Option (Operand B32)} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
++    (h : exec L tid (.bar sy a b) th sh = .next th' sh') : False := by
++  simp only [exec, withInt, withIntOr, withAddr, withSome, withCell] at h
++  (repeat' split at h) <;> cases h
++
++theorem exec_ldsh_next {L : Launch 𝕜} {tid : Nat} {t : ITy} {d : Reg B32}
++    {a : Address Space.shared.addrTy} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
++    (h : exec L tid (.ld .shared t .w32 d a) th sh = .next th' sh') :
++    ∃ p q v v', th.addrIn? .shared a = some p ∧ L.placeOf tid .shared p t.width.bytes = some q ∧
++      sh.shared.load q t.width = some v ∧ t.widen .w32 v = some v' ∧ th' = (th.set d v').next ∧ sh' = sh := by
++  cases hp : th.addrIn? .shared a with
++  | none => simp [exec, hp] at h
++  | some p =>
++    cases hq : L.placeOf tid .shared p t.width.bytes with
++    | none => simp [exec, hp, hq, withSome] at h
++    | some q =>
++      cases hv : sh.shared.load q t.width with
++      | none =>
++        simp [exec, hp, hq, hv, withSome, Launch.read, Launch.spaceAt] at h
++        split_ifs at h
++      | some v =>
++        cases hw : t.widen .w32 v with
++        | none =>
++          simp [exec, hp, hq, hv, hw, withSome, Launch.read, Launch.spaceAt] at h
++          split_ifs at h
++        | some v' =>
++          simp [exec, hp, hq, hv, hw, withSome, Launch.read, Launch.spaceAt] at h
++          split_ifs at h
++          obtain ⟨rfl, rfl⟩ := h
++          exact ⟨p, q, v, v', rfl, hq, hv, hw, rfl, rfl⟩
++
++theorem exec_stsh_next {L : Launch 𝕜} {tid : Nat} {t : ITy} {a : Address Space.shared.addrTy}
++    {v : Operand B32} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
++    (h : exec L tid (.st .shared t .w32 a v) th sh = .next th' sh') :
++    th'.regs = th.regs ∧ sh'.global = sh.global := by
++  cases hp : th.addrIn? .shared a with
++  | none => simp [exec, hp] at h
++  | some p =>
++    cases hq : L.placeOf tid .shared p t.width.bytes with
++    | none => simp [exec, hp, hq, withSome] at h
++    | some q =>
++      cases hx : Val.chop Width.w32 t.width (th.eval v) with
++      | none =>
++        simp [exec, hp, hq, hx, withSome, Launch.spaceAt] at h
++        split_ifs at h
++      | some x =>
++        cases hw : sh.write .shared q t.width x with
++        | none =>
++          simp [exec, hp, hq, hx, hw, withSome, Launch.spaceAt] at h
++          split_ifs at h
++        | some sh2 =>
++          simp [exec, hp, hq, hx, hw, withSome, Launch.spaceAt] at h
++          split_ifs at h
++          obtain ⟨rfl, rfl⟩ := h
++          refine ⟨rfl, ?_⟩
++          simp only [CTAShared.write, CTAShared.store, Option.some.injEq] at hw
++          subst hw; rfl
++
  private theorem sexec_instr_next {L : Launch 𝕜} {tid : Nat} {gi : GInstr} {k : List Stmt}
      {th : Thread 𝕜} {st' : SThread 𝕜} {sh sh' : CTAShared 𝕜}
      (h : sexec L tid ⟨th, .instr gi :: k⟩ sh = some (.next st' sh')) :
-@@ -2741,7 +2826,14 @@
+@@ -2721,6 +2916,7 @@
+       r₀.BaseReadsVal envV M₀ th →
+       th.status = .running →
+       (∀ a_r w_r, R_env a_r w_r → sh.global.load a_r w_r = M₀.load a_r w_r) →
++      (∀ gi, s = .instr gi → ShLoadAt L tid envV gi th sh) →
+       sexec L tid ⟨th, s :: k⟩ sh = some (.next st' sh') →
+       ∃ (r' : SymRegs) (ws_rem' : List SymGlobalWrite)
+         (ops : List (SymGlobalWrite × Nat × Width × Val 𝕜)),
+@@ -2735,15 +2931,58 @@
+           (∃ a' w' v', (sw, a', w', v') ∈ ops) ∨ sw ∈ ws_rem') := by
+   induction hs with
+   | skip r =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
      refine ⟨r₁', ws_k, [], hpost th.regs hr, baseReadsVal_congr hbase hbase_eq rfl,
        (fun hex => by simp [hstat] at hex), hk, rfl, by simp,
        fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
 -  | instr_pure hnbra hng hbase_i hstep_i =>
 +  | instr_shfl hgi hguard _ =>
 +    rename_i r gi mode d a b c m
-+    intro r₁' r_end k ws_k th st' sh sh' _ _ _ _ _ _ _ _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' _ _ _ _ _ _ _ _ _hsh hstep
 +    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
 +    rcases execG_next_full hge with ⟨_, th'', he, _⟩ | ⟨hgf, _, _⟩
 +    · rw [hgi] at he; exact (exec_shfl_ne_next he).elim
 +    · rw [hguard] at hgf; cases hgf
-+  | instr_pure hnbra _ hng hbase_i hstep_i =>
++  | @instr_ldsh r gi t d a hgi hguard _ =>
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hsh hstep
++    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
++    rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
++    · rw [hgi] at he
++      obtain ⟨p, q, v, v', hp, hq, hv, hw, rfl, rfl⟩ := exec_ldsh_next he
++      have hsb := execG_sharedBase_eq hge
++      have hst1 : th1.status = .running := by
++        have := execG_status_eq (fun th2 sh2 he2 => by
++          rw [hgi] at he2; obtain ⟨_, _, _, _, _, _, _, _, rfl, _⟩ := exec_ldsh_next he2; rfl) hge
++        rw [this, hstat]
++      have hread := hsh gi rfl t d a p q v v' hgi hp hq hv hw
++      refine ⟨r₁', ws_k, [], hpost th1.regs ?_, baseReadsVal_congr hbase hbase_eq hsb,
++        (fun hex => by simp [hst1] at hex), hk, rfl, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
++      rw [hregs]
++      exact hr.set d (readsValBits_of_app1_eq (w := .w32) (x := .var (.warpValue gi.site 2 0)) (v := v')
++        (fun u hu => hread u hu) (fun _ => ⟨rfl, rfl, rfl⟩) (fun h => by cases h) (fun h => by cases h))
++    · rw [hguard] at hgf; cases hgf
++  | @instr_stsh r gi t a v hgi hguard _ _ =>
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
++    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
++    rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
++    · rw [hgi] at he
++      obtain ⟨hreg2, hglob⟩ := exec_stsh_next he
++      have hsb := execG_sharedBase_eq hge
++      have hst1 : th1.status = .running :=
++        (execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge).trans hstat
++      refine ⟨r₁', ws_k, [], hpost th1.regs (by rw [hregs, hreg2]; exact hr), baseReadsVal_congr hbase hbase_eq hsb,
++        (fun hex => by simp [hst1] at hex), hk, hglob, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
++    · rw [hguard] at hgf; cases hgf
++  | @instr_bar r gi a b hgi hguard =>
++    intro r₁' r_end k ws_k th st' sh sh' _ _ _ _ _ _ _ _ _ hstep
++    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
++    rcases execG_next_full hge with ⟨_, th'', he, _⟩ | ⟨hgf, _, _⟩
++    · rw [hgi] at he; exact (exec_bar_ne_next he).elim
++    · rw [hguard] at hgf; cases hgf
++  | instr_pure hnbra _ _ _ _ hng hbase_i hstep_i =>
      rename_i r r' gi
-     intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat hreads hstep
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat hreads hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat hreads _hsh hstep
      obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
+     obtain ⟨hr1, hne_exit⟩ := hstep_i th th1 sh sh' hr hbase hstat hreads hge
+     have hglob : sh'.global = sh.global := by
+@@ -2756,7 +2995,7 @@
+       fun sw hsw _ _ => Or.inr hsw⟩
+   | instr_ret hret =>
+     rename_i r gi
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase _ _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase _ _ _hsh hstep
+     obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
+     have hsb := execG_sharedBase_eq hge
+     have ⟨hregs, hglob⟩ : th1.regs = th.regs ∧ sh'.global = sh.global := by
+@@ -2769,7 +3008,7 @@
+       (fun _ => hexit rfl), hk, hglob, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
+   | instr_st hgi hsp hweq hguardDef haddr =>
+     rename_i r gi sp t w a v
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
+     obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
+     have hsb := execG_sharedBase_eq hge
+     have hst1 : th1.status = .running :=
+@@ -2814,7 +3053,7 @@
+       · exact Or.inr hmem
+   | instr_stv hgi hsp hweq hguardDef haddr =>
+     rename_i r gi sp t w a vs
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
+     obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
+     have hsb := execG_sharedBase_eq hge
+     have hst1 : th1.status = .running :=
+@@ -2889,7 +3128,7 @@
+         omega
+       · exact Or.inr hmem_k
+   | @seq r₀ r₁ r₂ s₁ s₂ ws₁ ws₂ e₁ e₂ hexit₁ hs₁ hs₂ _ _ =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit_all hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit_all hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
+     have hexit₂ : e₂ = true → ∀ sw ∈ ws_k, ∀ a, ¬ sw.RunsAt envV M₀ a :=
+@@ -2909,7 +3148,7 @@
+     · intro sw hsw; simpa [List.append_assoc] using hsw
+     · intro sw hsw _ _; exact Or.inr (by simpa [List.append_assoc] using hsw)
+   | @ite_true r₀ r₁ c s₁ s₂ ws e htrue hs₁ _ =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
+     have hc : c.holds th.regs = true := (guard_bool_eq_of_readsVal (b := true) (readsVal_guard hr c) htrue).symm
+@@ -2919,7 +3158,7 @@
+       SymCont.weakenHead hbase_eq hpost hexit hs₁ hk, rfl, by simp,
+       fun _ h => h, fun _ h _ _ => Or.inr h⟩
+   | @ite_false r₀ r₁ c s₁ s₂ ws e hfalse hs₂ _ =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
+     have hc : c.holds th.regs = false := (guard_bool_eq_of_readsVal (b := false) (readsVal_guard hr c) hfalse).symm
+@@ -2929,7 +3168,7 @@
+       SymCont.weakenHead hbase_eq hpost hexit hs₂ hk, rfl, by simp,
+       fun _ h => h, fun _ h _ _ => Or.inr h⟩
+   | @ite_merge r₀ r₁ r₂ c s₁ s₂ ws₁ ws₂ e₁ e₂ hbase₁ hbase₂ hguardDef hdis₁ hdis₂ hfast hs₁ hs₂ _ _ =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
+     obtain ⟨b, hb⟩ := hguardDef th.regs hr
+@@ -2985,7 +3224,7 @@
+           · exact Or.inr (List.mem_append_left _ h2)
+         · exact Or.inr (List.mem_append_right _ hk_m)
+   | @doWhile_base r₀ r₁ b c ws hfalse hbody _ =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
+     have hite : SymStmt L tid envV M₀ R_env r₁ (.ite c (.doWhile b c) .skip) r₁' [] false :=
+@@ -2996,7 +3235,7 @@
+       (fun hex => by simp [hstat] at hex),
+       (by simpa using hk_next), rfl, by simp, fun _ h => h, fun _ h _ _ => Or.inr h⟩
+   | @doWhile_step r₀ r₁ r₂ b c ws₁ ws₂ e htrue hbody hrest _ _ =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat _ _hsh hstep
+     simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
+     obtain ⟨rfl, rfl⟩ := hstep
+     have hite : SymStmt L tid envV M₀ R_env r₁ (.ite c (.doWhile b c) .skip) r₁' ws₂ e :=
+@@ -3009,8 +3248,8 @@
+       (fun sw hsw => by simpa [List.append_assoc] using hsw),
+       (fun sw hsw _ _ => Or.inr (by simpa [List.append_assoc] using hsw))⟩
+   | weaken hbase_w hpost_w hs_inner ih =>
+-    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat hreads hstep
+-    exact ih (hbase_eq.trans hbase_w) (fun rf hrf => hpost rf (hpost_w rf hrf)) hk hexit hr hbase hstat hreads hstep
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat hreads _hsh hstep
++    exact ih (hbase_eq.trans hbase_w) (fun rf hrf => hpost rf (hpost_w rf hrf)) hk hexit hr hbase hstat hreads _hsh hstep
+ 
+ /-- Compile any compositional `SymStmt` derivation for `body : Stmt` directly into a small-step
+ `ThreadSim` ready for CTA & Grid interleaving composition (`sgrid_finished_finalMem_sound`)! -/
+@@ -3039,14 +3278,15 @@
+       SymCont.cons (fun _ sw h => by cases h) hbody (SymCont.nil r_final)
+     simpa using hc
+   init_execd _ _ h := h
+-  step_sound := fun ⟨r_cur, execd_cur⟩ ⟨th, cont⟩ st' sh sh' hinv hstat hreads hstep => by
++  step_sound := fun ⟨r_cur, execd_cur⟩ ⟨th, cont⟩ st' sh sh' hinv hstat hreads hshl hstep => by
+     obtain ⟨ws_rem, hr, hbase, _, hcont, hsub, hcov⟩ := hinv
+     cases hcont with
+     | nil =>
+       simp [sexec] at hstep
+     | @cons _ r₁ _ s k ws₁ ws_k e_s hexit hs hk =>
+       obtain ⟨r', ws_rem', ops, hr', hbase', hexit', hcont', hglob', hops_in, hrem_sub, hrem_cov⟩ :=
+-        sexec_step_symStmt hs rfl (fun _ h => h) hk hexit hr hbase hstat hreads hstep
++        sexec_step_symStmt hs rfl (fun _ h => h) hk hexit hr hbase hstat hreads
++          (fun gi hgi => hshl gi k (by subst hgi; rfl)) hstep
+       let execd' : SymGlobalWrite → Prop := fun sw => execd_cur sw ∨ ∃ a w v, (sw, a, w, v) ∈ ops
+       refine ⟨(r', execd'), ops, ⟨ws_rem', hr', hbase', hexit', hcont', ?_, ?_⟩, hglob', ?_, fun _ => Iff.rfl⟩
+       · intro sw hsw; exact hsub sw (hrem_sub sw hsw)
 diff -ruN a/lean/PtxSem/Symbolic/SymTerm.lean b/lean/PtxSem/Symbolic/SymTerm.lean
---- a/lean/PtxSem/Symbolic/SymTerm.lean	2026-12-20 14:06:15.486625378 +0000
-+++ b/lean/PtxSem/Symbolic/SymTerm.lean	2026-12-20 14:06:15.490249662 +0000
+--- a/lean/PtxSem/Symbolic/SymTerm.lean	2026-12-20 18:11:22.732668905 +0000
++++ b/lean/PtxSem/Symbolic/SymTerm.lean	2026-12-20 18:11:22.734121082 +0000
 @@ -419,6 +419,11 @@
    computes at instruction `site`, an assert's (`Spec.KernelAssert`): any value, the thread's own, what
    the assert says of it stated where it is read (a cut); no instruction -/
@@ -385,8 +685,8 @@ diff -ruN a/lean/PtxSem/Symbolic/SymTerm.lean b/lean/PtxSem/Symbolic/SymTerm.lea
    | .app3 .selp c a b => s!"({(renderWith N c)} ? {(renderWith N a)} : {(renderWith N b)})"
    | .app3 (.madLo _) a b c => s!"({(renderWith N a)} * {(renderWith N b)} + {(renderWith N c)})"
 diff -ruN a/lean/PtxSem/Symbolic/ValueEval.lean b/lean/PtxSem/Symbolic/ValueEval.lean
---- a/lean/PtxSem/Symbolic/ValueEval.lean	2026-12-20 14:06:15.503977168 +0000
-+++ b/lean/PtxSem/Symbolic/ValueEval.lean	2026-12-20 14:06:15.506706828 +0000
+--- a/lean/PtxSem/Symbolic/ValueEval.lean	2026-12-20 18:11:22.740875494 +0000
++++ b/lean/PtxSem/Symbolic/ValueEval.lean	2026-12-20 18:11:22.742370127 +0000
 @@ -70,7 +70,7 @@
    | .mulWide t => (.mulWide t ⟨0⟩ (Scratch.r 1) (Scratch.r 2), .bits t.width.dbl, 0)
    | .setp c t => (.setp c t ⟨0⟩ (Scratch.r 1) (Scratch.r 2), .pred, 0)
@@ -407,8 +707,8 @@ diff -ruN a/lean/PtxSem/Symbolic/ValueEval.lean b/lean/PtxSem/Symbolic/ValueEval
    | f, u, v => Scratch.run f.instr.1 f.instr.2.1 f.instr.2.2 [u, v]
  
 diff -ruN a/lean/Reconstruct/Denote.lean b/lean/Reconstruct/Denote.lean
---- a/lean/Reconstruct/Denote.lean	2026-12-20 14:06:15.522589798 +0000
-+++ b/lean/Reconstruct/Denote.lean	2026-12-20 14:06:15.526292948 +0000
+--- a/lean/Reconstruct/Denote.lean	2026-12-20 18:11:22.749287568 +0000
++++ b/lean/Reconstruct/Denote.lean	2026-12-20 18:11:22.750940432 +0000
 @@ -211,7 +211,7 @@
    | .pbin op, a, b => (pbinKleene op (a.bind asInt) (b.bind asInt)).map .int
    | .idxCons, a, b => (a.bind asInt).bind fun i => (b.bind asIdx).map fun is => .idx (i :: is)
@@ -418,9 +718,51 @@ diff -ruN a/lean/Reconstruct/Denote.lean b/lean/Reconstruct/Denote.lean
      (a.bind asInt).bind fun x => (b.bind asInt).bind fun y => (f.eval x y).map .int
    | f, a, b => a.bind fun x => b.bind fun y => I.app2 f x y
  
+diff -ruN a/lean/Reconstruct/FootprintCert.lean b/lean/Reconstruct/FootprintCert.lean
+--- a/lean/Reconstruct/FootprintCert.lean	2026-12-20 18:11:22.757963057 +0000
++++ b/lean/Reconstruct/FootprintCert.lean	2026-12-20 18:11:22.759986274 +0000
+@@ -1108,6 +1108,29 @@
+   · simp [hc] at h
+   · simp only [hc, ↓reduceIte] at h; exact ⟨hc, h⟩
+ 
++private theorem exec_ld_sh_eq' {L : Launch 𝕜} {tid : Nat} {sp : Space} {t : ITy} {w : Width} {d : Reg (.bits w)}
++    {a : Address sp.addrTy} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
++    (h : exec L tid (.ld sp t w d a) th sh = .next th' sh') : sh' = sh := by
++  cases hp : th.addrIn? sp a with
++  | none => simp [exec, hp] at h
++  | some p =>
++    cases hq : L.placeOf tid sp p t.width.bytes with
++    | none => simp [exec, hp, hq, withSome] at h
++    | some q =>
++      cases hv : (L.read sh (L.spaceAt sp p t.width.bytes)).load q t.width with
++      | none =>
++        simp [exec, hp, hq, hv, withSome] at h
++        split_ifs at h
++      | some v =>
++        cases hw : t.widen w v with
++        | none =>
++          simp [exec, hp, hq, hv, hw, withSome] at h
++          split_ifs at h
++        | some v' =>
++          simp [exec, hp, hq, hv, hw, withSome] at h
++          split_ifs at h
++          injection h with _ h2; exact h2.symm
++
+ private theorem exec_nonGlobal_inflight {L : Launch 𝕜} {tid : Nat} {i : Instr}
+     {AllowWrite AllowRead : Addr → Width → Prop} {asyncDsts : List (Ty × Nat)}
+     {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+@@ -1119,6 +1142,8 @@
+   cases i
+   all_goals try (simp [StepVal.instrIsNoCollAsync] at hnc; done)
+   all_goals try (simp [isFootprintNonGlobal] at hng; done)
++  case ld sp t w d a =>
++    rw [exec_ld_sh_eq' h]; exact hinf
+   case cpAsync d s size ss =>
+     unfold exec at h
+     obtain ⟨dst, _, h⟩ := withAddr_next h
 diff -ruN a/lean/Reconstruct/GridBridge.lean b/lean/Reconstruct/GridBridge.lean
---- a/lean/Reconstruct/GridBridge.lean	2026-12-20 14:06:15.542728422 +0000
-+++ b/lean/Reconstruct/GridBridge.lean	2026-12-20 14:06:15.546341136 +0000
+--- a/lean/Reconstruct/GridBridge.lean	2026-12-20 18:11:22.766029470 +0000
++++ b/lean/Reconstruct/GridBridge.lean	2026-12-20 18:11:22.767525214 +0000
 @@ -564,7 +564,7 @@
    | @tail g g' _ hstep ih =>
      obtain ⟨hinv, hfr⟩ := ih
@@ -430,7 +772,17 @@ diff -ruN a/lean/Reconstruct/GridBridge.lean b/lean/Reconstruct/GridBridge.lean
      cases hstep with
      | @cta c s' _ hcta =>
        cases hcta with
-@@ -586,7 +586,7 @@
+@@ -578,7 +578,8 @@
+         have hreads : ∀ a_r w_r, allR c i a_r w_r → ((g.cta c).sh).global.load a_r w_r = M₀.load a_r w_r :=
+           fun a_r w_r hr => hmem.readsEq c i a_r w_r hr
+         obtain ⟨_, ops, _, hglob', hops_match, _⟩ :=
+-          (sim c i).step_sound (σ c i) ((g.cta c).threads i) t' (g.cta c).sh sh' (hth c i) hstatus_run hreads hstep?
++          (sim c i).step_sound (σ c i) ((g.cta c).threads i) t' (g.cta c).sh sh' (hth c i) hstatus_run hreads
++            ((aux c).thread_sh (g.cta c) (σ c) i (hth c) (hcI c) (hloc c) hstatus_run) hstep?
+         change sh'.global.rd a = M₀.rd a
+         rw [hglob']
+         change (ops.foldl (fun g (_, b, w, v) => g.store b w v) g.global).rd a = M₀.rd a
+@@ -586,7 +587,7 @@
        | barFire _ => exact hfr a ha
        | clusterFire _ => exact hfr a ha
        | warp hgrp hearly hwarp =>
@@ -440,8 +792,8 @@ diff -ruN a/lean/Reconstruct/GridBridge.lean b/lean/Reconstruct/GridBridge.lean
          simpa [SGridConfig.setPhase, SGridConfig.set, SGridConfig.cta, hgeq] using hfr a ha
        | pairEarly hgrp hpe =>
 diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
---- a/lean/Reconstruct/PureCert.lean	2026-12-20 14:06:15.561174629 +0000
-+++ b/lean/Reconstruct/PureCert.lean	2026-12-20 14:06:15.570262308 +0000
+--- a/lean/Reconstruct/PureCert.lean	2026-12-20 18:11:22.773501497 +0000
++++ b/lean/Reconstruct/PureCert.lean	2026-12-20 18:11:22.774983239 +0000
 @@ -787,7 +787,7 @@
      | _ => simp [isTotalPred] at hz
  
@@ -489,7 +841,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    | selp t d a b c =>
      simp only [pureStepInstr, Option.some.injEq, Prod.mk.injEq] at h
      rcases h with ⟨rfl, rfl⟩
-@@ -1277,10 +1282,18 @@
+@@ -1277,12 +1282,50 @@
    iteGuards : List SymTerm := []
    mayExit   : Bool
  
@@ -500,6 +852,33 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 +structure ExecCfg where
 +  packD : Bool := false
 +  shfls : List (Nat × SymTerm) := []
++  /-- Shared-memory loads by site: the address term each must have. -/
++  ldsh : List (Nat × SymTerm) := []
++  /-- Shared-memory stores by site: the address and value terms each must have. -/
++  stsh : List (Nat × SymTerm × SymTerm) := []
++
++/-- The executor's cases for shared memory and barriers (fork addition): an unguarded 32-bit
++`ld.shared` (destination: the incoming shared value), an unguarded 32-bit `st.shared` (no register
++change) and an unguarded `bar.sync` (no register change), each where `D` lists the site with the
++same terms. `none` for anything else. -/
++def shCase (D : ExecCfg) (defV : Var → Bool) (pr : PureRegs) (gi : GInstr) : Option PureExecResult :=
++  match gi.guard, gi.instr with
++  | none, .ld .shared _ .w32 d a =>
++    match D.ldsh.lookup gi.site with
++    | some A =>
++      if isTotalInt defV (pr.addr a) && symTermEq (pr.addr a) A then
++        some ⟨pr.set B32 d.idx (.var (.warpValue gi.site 2 0)), [], [], [], [], false⟩
++      else none
++    | none => none
++  | none, .st .shared _ .w32 a v =>
++    match D.stsh.lookup gi.site with
++    | some (A, V) =>
++      if isTotalInt defV (pr.addr a) && symTermEq (pr.addr a) A && symTermEq (pr.opnd v) V then
++        some ⟨pr, [], [], [], [], false⟩
++      else none
++    | none => none
++  | none, .bar true _ _ => some ⟨pr, [], [], [], [], false⟩
++  | _, _ => none
 +
  /-- **100% Kernel-Reducible Compositional PTX `Stmt` Symbolic Executor (`pureExecStmt`)**:
  reduces directly via `by rfl` inside the Lean kernel with zero `Std.HashMap` and zero
@@ -508,8 +887,13 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 +def pureExecStmtD (D : ExecCfg) (block : Dim3) (ps : List ParamSpec) (pr : PureRegs) : Stmt → Option PureExecResult
    | .skip => some ⟨pr, [], [], [], [], false⟩
    | .instr gi =>
++    match shCase D (paramSpecIntVar ps) pr gi with
++    | some r => some r
++    | none =>
      let defV := paramSpecIntVar ps
-@@ -1297,16 +1310,23 @@
+     let gt := gInstrGuardTermPure pr gi
+     match gi.instr with
+@@ -1297,16 +1340,23 @@
          let ws := vs.zipIdx.map fun (v, j) => ⟨gt, vecCellTermPure (pr.addr a) t j, t.width, pr.opnd v⟩
          some ⟨pr, ws, [], [⟨pr.addr a, t.width, vs.length⟩], [], false⟩
        else none
@@ -536,7 +920,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      if o₁.mayExit && !o₂.writes.isEmpty then none
      else some ⟨o₂.regs, o₁.writes ++ o₂.writes, o₁.reads ++ o₂.reads,
                 o₁.stvBases ++ o₂.stvBases, o₁.iteGuards ++ o₂.iteGuards,
-@@ -1314,8 +1334,8 @@
+@@ -1314,8 +1364,8 @@
    | .ite c s₁ s₂ => do
      let defV := paramSpecIntVar ps
      let gc := pr.guard c
@@ -547,7 +931,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      if o₁.writes.isEmpty && o₂.writes.isEmpty && o₁.mayExit == o₂.mayExit then
        let gs := (if isTotalPred defV gc then [] else [gc]) ++ o₁.iteGuards ++ o₂.iteGuards
        some ⟨mergeSimplePure gc o₁.regs o₂.regs, [],
-@@ -1324,9 +1344,13 @@
+@@ -1324,9 +1374,13 @@
      else none
    | .doWhile _ _ => none
  
@@ -563,7 +947,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    cases i with
    | movSReg _ _ | mov _ _ _ | pack _ _ _ _ | selp _ _ _ _ _ | fbin _ _ _ _ _ _ | ffma _ _ _ _ _ _
    | ffmaMix _ _ _ _ _ _ _ | fun1 _ _ _ _ _ | cvtPack _ _ _ _ | cvtToF8x2 _ _ _ _ | cvtFromF8x2 _ _ _
-@@ -1368,12 +1392,12 @@
+@@ -1368,12 +1422,28 @@
      | shared | generic => simp [pureStepInstr] at h
    | _ => simp [pureStepInstr] at h
  
@@ -577,10 +961,26 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    | .instr gi, pr, res, h => by
 -    simp only [pureExecStmt] at h
 +    simp only [pureExecStmtD] at h
++    obtain hsc | ⟨r0, hsc⟩ : shCase D (paramSpecIntVar ps) pr gi = none ∨
++        ∃ r0, shCase D (paramSpecIntVar ps) pr gi = some r0 := by
++      cases shCase D (paramSpecIntVar ps) pr gi <;> simp
++    swap
++    · rw [hsc] at h; cases h
++      unfold shCase at hsc
++      split at hsc
++      · split at hsc
++        · split_ifs at hsc; cases hsc; rfl
++        · cases hsc
++      · split at hsc
++        · split_ifs at hsc; cases hsc; rfl
++        · cases hsc
++      · cases hsc; rfl
++      · cases hsc
++    rw [hsc] at h; dsimp only at h
      cases hi : gi.instr with
      | ret => rw [hi] at h; simp at h; subst h; rfl
      | st sp t w a v =>
-@@ -1386,9 +1410,18 @@
+@@ -1386,9 +1456,18 @@
        cases sp with
        | global => dsimp only at h; split_ifs at h; cases h; rfl
        | shared | param | generic => simp [pureStepInstr] at h
@@ -600,7 +1000,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | none => rw [hs] at h; simp at h
        | some p =>
          rcases p with ⟨prStep, rs0⟩
-@@ -1396,19 +1429,19 @@
+@@ -1396,19 +1475,19 @@
          split_ifs at h; cases h
          exact stepGuardedPure_base (pureStepInstr_base hs)
    | .seq s₁ s₂, pr, res, h => by
@@ -625,7 +1025,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  
  private theorem symExecStmt_instr_of_step {block : Dim3} {E : KernelSummary} {r rStep : SymRegs}
      {gi : GInstr} {rs : List SymGlobalRead}
-@@ -1426,9 +1459,9 @@
+@@ -1426,9 +1505,9 @@
    | _ => rw [hi] at hstep; simp [hstep, hguard]
  
  /-- **Master Soundness Theorem for Kernel-Reducible `pureExecStmt`**: compiles any kernel-checked
@@ -637,7 +1037,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      [FloorRing 𝕜] [Spec.Transcendental 𝕜]
      {block : Dim3} {E : KernelSummary} {ps : List ParamSpec} {L : Launch 𝕜} {M₀ : Mem 𝕜}
      (hps : ParamSpecsValid E ps)
-@@ -1436,29 +1469,32 @@
+@@ -1436,29 +1515,84 @@
      (hcluster : L.cluster = ⟨1, 1, 1⟩)
      (hbx : block.x < 2 ^ 32) (hby : block.y < 2 ^ 32) (hbz : block.z < 2 ^ 32)
      (hbsize : block.size < 2 ^ 32)
@@ -645,7 +1045,10 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 +    (c : Fin L.nctaid.size) (i_th : Fin E.ntid) {D : ExecCfg}
 +    {envV : Var → Option (Val 𝕜)} (henv : StmtCert.EnvExtends L E.ntid c i_th envV)
 +    (hshfl : ∀ site T, D.shfls.lookup site = some T →
-+      T.evalVal envV M₀ = envV (.warpValue site 1 0)) :
++      T.evalVal envV M₀ = envV (.warpValue site 1 0))
++    (hldsh : ∀ site A, D.ldsh.lookup site = some A → A.evalVal envV M₀ = envV (.warpValue site 2 1))
++    (hstsh : ∀ site A V, D.stsh.lookup site = some (A, V) →
++      A.evalVal envV M₀ = envV (.warpValue site 3 1) ∧ V.evalVal envV M₀ = envV (.warpValue site 3 0)) :
      ∀ {s : Stmt} {pr : PureRegs} {res : PureExecResult},
 -      pureExecStmt block ps pr s = some res →
 -      (∀ a_r w_r, readsFootprint (gridEnvV L E.ntid c i_th) M₀ res.reads a_r w_r →
@@ -678,10 +1081,59 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 +    have hvar : DefTotalInt (envV) (defIntVar E) :=
 +      StmtCert.defTotalInt_of_extends hL henv
 +    simp only [pureExecStmtD] at h
++    obtain hsc | ⟨r0, hsc⟩ : shCase D (paramSpecIntVar ps) pr gi = none ∨
++        ∃ r0, shCase D (paramSpecIntVar ps) pr gi = some r0 := by
++      cases shCase D (paramSpecIntVar ps) pr gi <;> simp
++    swap
++    · rw [hsc] at h; cases h
++      unfold shCase at hsc
++      split at hsc
++      · rename_i t d a hguard hi
++        split at hsc
++        · rename_i A hA
++          split_ifs at hsc with hc
++          cases hsc
++          simp only [Bool.and_eq_true] at hc
++          obtain ⟨hatot, hAeq⟩ := hc
++          have hAe : pr.addr a = A := (symTermEq_iff _ _).mp hAeq
++          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
++            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
++          have hs := SymStmt.instr_ldsh (L := L.cta c.val) (tid := i_th.val) (envV := envV) (M₀ := M₀)
++            (R_env := readsFootprint envV M₀ []) (r := pr.toSymRegs) hi hguard
++            (fun th p hr hbase hp => by
++              rw [← hldsh _ _ hA, ← hAe, ← PureRegs.toSymRegs_addr]
++              exact addr_evalVal_of_totalInt hvar hr hbase hatot' hp)
++          refine SymStmt.weaken ?_ (fun rf hrf τ k => ?_) hs
++          · rfl
++          · have := hrf τ k
++            rwa [PureRegs.toSymRegs_set_get]
++        · cases hsc
++      · rename_i t a v hguard hi
++        split at hsc
++        · rename_i A V hAV
++          split_ifs at hsc with hc
++          cases hsc
++          simp only [Bool.and_eq_true] at hc
++          obtain ⟨⟨hatot, hAeq⟩, hVeq⟩ := hc
++          have hAe : pr.addr a = A := (symTermEq_iff _ _).mp hAeq
++          have hVe : pr.opnd v = V := (symTermEq_iff _ _).mp hVeq
++          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
++            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
++          exact SymStmt.instr_stsh hi hguard
++            (fun th p hr hbase hp => by
++              rw [← (hstsh _ _ _ hAV).1, ← hAe, ← PureRegs.toSymRegs_addr]
++              exact addr_evalVal_of_totalInt hvar hr hbase hatot' hp)
++            (by rw [PureRegs.toSymRegs_opnd, hVe]; exact (hstsh _ _ _ hAV).2)
++        · cases hsc
++      · rename_i a b hguard hi
++        cases hsc
++        exact SymStmt.instr_bar hi hguard
++      · cases hsc
++    rw [hsc] at h; dsimp only at h
      cases hi : gi.instr with
      | ret =>
        rw [hi] at h; simp only [Option.some.injEq] at h; subst h
-@@ -1476,7 +1512,7 @@
+@@ -1476,7 +1610,7 @@
            rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
@@ -690,7 +1142,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            (s := .instr gi)
            (res := ⟨pr.toSymRegs, [⟨gInstrGuardTerm pr.toSymRegs gi, pr.toSymRegs.addr a, t.width, pr.toSymRegs.opnd v⟩], [], [], [], false⟩)
            (by simp [symExecStmt, hi, hweq, hgtot', hatot'])
-@@ -1498,7 +1534,7 @@
+@@ -1498,7 +1632,7 @@
            rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
@@ -699,7 +1151,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            (s := .instr gi)
            (res := ⟨pr.toSymRegs,
              vs.zipIdx.map fun (v, j) => ⟨gInstrGuardTerm pr.toSymRegs gi, vecCellTerm (pr.toSymRegs.addr a) t j, t.width, pr.toSymRegs.opnd v⟩,
-@@ -1513,9 +1549,29 @@
+@@ -1513,9 +1647,29 @@
          simpa only [gInstrGuardTermPure_eq, PureRegs.toSymRegs_addr, PureRegs.toSymRegs_opnd,
            vecCellTermPure_eq] using hsym
        | shared | param | generic => simp [pureStepInstr] at h
@@ -730,7 +1182,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | none => rw [hi] at hs; rw [hs] at h; simp at h
        | some pair =>
          rcases pair with ⟨prStep, rs0⟩
-@@ -1530,11 +1586,11 @@
+@@ -1530,11 +1684,11 @@
            · rw [← gInstrGuardTermPure_eq]
              simp [isTotalPred_mono hmono _ hgtot]
          have hsym_eq := symExecStmt_instr_of_step hstepSym hguard_ok'
@@ -744,7 +1196,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (gInstrGuardTermPure pr gi) rs0))
            (fun a w hrf => by simpa only [gInstrGuardTermPure_eq, guardReadsPure_eq] using hrf) hsym
          refine .weaken ?_ ?_ hsym_r
-@@ -1564,15 +1620,15 @@
+@@ -1564,15 +1718,15 @@
              · exact hcongr gi.instr.dsts pr.toSymRegs
            · exact hrf
    | .seq s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
@@ -754,16 +1206,16 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      split_ifs at hfin with hbad
      cases hfin
 -    have hs1 := pureExecStmt_sound hps hL hcluster hbx hby hbz hbsize c i_th h1
-+    have hs1 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl h1
++    have hs1 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h1
        (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_left _ hm) hr) v hv)
        (fun b hb => hstv b (List.mem_append_left _ hb))
        (fun g hg => hite g (List.mem_append_left _ hg))
 -    have hs2 := pureExecStmt_sound hps hL hcluster hbx hby hbz hbsize c i_th h2
-+    have hs2 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl h2
++    have hs2 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h2
        (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_right _ hm) hr) v hv)
        (fun b hb => hstv b (List.mem_append_right _ hb))
        (fun g hg => hite g (List.mem_append_right _ hg))
-@@ -1586,9 +1642,9 @@
+@@ -1586,9 +1740,9 @@
    | .ite c_g s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
      have hmono : ∀ v, paramSpecIntVar ps v = true → defIntVar E v = true :=
        paramSpecIntVar_le_defIntVar hps
@@ -776,7 +1228,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      obtain ⟨o₁, h1, o₂, h2, hfin⟩ := h
      by_cases hc : (o₁.writes.isEmpty && o₂.writes.isEmpty && o₁.mayExit == o₂.mayExit) = true
      swap
-@@ -1597,7 +1653,7 @@
+@@ -1597,7 +1751,7 @@
      subst hfin
      simp only [Bool.and_eq_true, List.isEmpty_iff, beq_iff_eq] at hc
      obtain ⟨⟨hw1, hw2⟩, hexit_eq⟩ := hc
@@ -785,12 +1237,12 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        by_cases hgtot : isTotalPred (paramSpecIntVar ps) (pr.guard c_g) = true
        · exact evalVal_isBool_of_totalPred M₀ hvar (isTotalPred_mono hmono _ hgtot)
        · exact hite (pr.guard c_g) (by simp [hgtot])
-@@ -1605,19 +1661,19 @@
+@@ -1605,19 +1759,19 @@
      cases b with
      | true =>
        simp only [↓reduceIte] at hb
 -      have hs1 := pureExecStmt_sound hps hL hcluster hbx hby hbz hbsize c i_th h1
-+      have hs1 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl h1
++      have hs1 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h1
          (fun a w hr v hv => hfitM0 a w
            (readsFootprint_subset (fun _ hm => List.mem_append_left _ hm)
              (by rw [guardReadsPure_eq]; exact readsFootprint_guardReads hb hr)) v hv)
@@ -810,7 +1262,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (pr.guard c_g) o₁.reads ++ guardReadsPure (pureMk1 .pnot (pr.guard c_g)) o₂.reads))
            pr.toSymRegs s₁ o₁.regs.toSymRegs [] o₁.mayExit := by
          rw [← hw1]
-@@ -1628,10 +1684,10 @@
+@@ -1628,10 +1782,10 @@
          hpost (.ite_true (by rwa [hguard_eq]) hs1')
      | false =>
        simp only [Bool.false_eq_true, ↓reduceIte] at hb
@@ -824,12 +1276,12 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            cases hg : pr.guard c_g with
            | const z => simp [SymTerm.mk1, SymTerm.evalVal, Fn1.evalVal, Fn1.isData, Fn1.eval]
            | unknown => simp [SymTerm.mk1, SymTerm.evalVal]
-@@ -1644,22 +1700,22 @@
+@@ -1644,22 +1798,22 @@
            | app3 f _ _ _ => cases f <;> simp [SymTerm.mk1, SymTerm.laneHalf]
          rw [hmk]
          simp [SymTerm.evalVal, hb, Fn1.evalVal, Fn1.isData, Fn1.eval]
 -      have hs2 := pureExecStmt_sound hps hL hcluster hbx hby hbz hbsize c i_th h2
-+      have hs2 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl h2
++      have hs2 := pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h2
          (fun a w hr v hv => hfitM0 a w
            (readsFootprint_subset (fun _ hm => List.mem_append_right _ hm)
              (by rw [guardReadsPure_eq]; exact readsFootprint_guardReads hnot hr)) v hv)
@@ -853,7 +1305,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (pr.guard c_g) o₁.reads ++ guardReadsPure (pureMk1 .pnot (pr.guard c_g)) o₂.reads))
            pr.toSymRegs s₂ o₂.regs.toSymRegs [] o₁.mayExit := by
          rw [← hw2, hexit_eq]
-@@ -1667,7 +1723,7 @@
+@@ -1667,7 +1821,7 @@
            readsFootprint_subset (fun _ hm => List.mem_append_right _ hm)
              (by rw [guardReadsPure_eq]; exact readsFootprint_guardReads hnot hr)) hs2
        exact .weaken hbase2 hpost (.ite_false (by rwa [hguard_eq]) hs2')
@@ -862,7 +1314,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  
  /-- Vacuous `iteGuards` obligation discharger when `res.iteGuards.isEmpty = true`. -/
  theorem iteGuards_empty_sound {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜]
-@@ -1678,6 +1734,36 @@
+@@ -1678,6 +1832,37 @@
        ∃ b : Bool, g.evalVal (gridEnvV L n c i) M₀ = some (.int (if b then 1 else 0)) := by
    rw [List.isEmpty_iff] at h; subst h; intro _ _ _ hg; cases hg
  
@@ -889,7 +1341,8 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 +        (readsFootprint (gridEnvV L E.ntid c i_th) M₀ res.reads)
 +        pr.toSymRegs s res.regs.toSymRegs res.writes res.mayExit :=
 +  fun h => pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th
-+    (StmtCert.EnvExtends.refl L E.ntid c i_th) (fun _ _ h => by simp at h) h
++    (StmtCert.EnvExtends.refl L E.ntid c i_th) (fun _ _ h => by simp at h) (fun _ _ h => by simp at h)
++    (fun _ _ _ h => by simp at h) h
 +
 +theorem pureExecStmt_base {block : Dim3} {ps : List ParamSpec} :
 +    ∀ {s : Stmt} {pr : PureRegs} {res : PureExecResult},
@@ -899,9 +1352,128 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  /-- One-shot `ThreadSim` builder from kernel-checked `pureExecStmt`. -/
  def simOfPureExec {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜]
      [FloorRing 𝕜] [Spec.Transcendental 𝕜]
+diff -ruN a/lean/Reconstruct/ShMem.lean b/lean/Reconstruct/ShMem.lean
+--- a/lean/Reconstruct/ShMem.lean	1970-01-01 00:00:00.000000000 +0000
++++ b/lean/Reconstruct/ShMem.lean	2026-12-20 18:11:22.780583498 +0000
+@@ -0,0 +1,115 @@
++import PtxSem.Symbolic.MetaTheory.GridSoundVal
++
++/-!
++# A shared-memory invariant: every cell holds its designated value (fork addition)
++
++`ShDes D m`: every cell of `m` is a 32-bit cell at some address `y` whose value reads as `D y`
++(when `D y` is defined). A 32-bit store of a value that reads as `D y` at `y` keeps it
++(`shDes_store`), and a 32-bit load that succeeds on such a memory reads the cell at its address
++(`load_of_shDes`).
++-/
++
++namespace PtxSem.Symbolic.Reconstruct.ShMem
++
++open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
++
++set_option linter.unusedSectionVars false
++
++variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
++  [Spec.Transcendental 𝕜]
++
++def ShDes (D : Nat → Option (Val 𝕜)) (m : Mem 𝕜) : Prop :=
++  ∀ y c, m.rd y = some c → c.w = .w32 ∧ ∀ u, D y = some u → Val.Agree .w32 u c.v ∧ u.IntFits .w32
++
++theorem shDes_empty (D : Nat → Option (Val 𝕜)) : ShDes D (Mem.empty : Mem 𝕜) := by
++  intro y c h; simp [Mem.rd_empty] at h
++
++theorem cellAt_none {D : Nat → Option (Val 𝕜)} {m : Mem 𝕜} (hD : ShDes D m) {a : Nat} {w : Width}
++    (hw : w ≠ .w32) : MemRead.cellAt? m a w = none := by
++  unfold MemRead.cellAt?
++  cases h : MemRead.rd m a with
++  | none => rfl
++  | some c =>
++    have := (hD a c (by simpa using h)).1
++    simp [this, Ne.symm hw]
++
++theorem loadParts_none {D : Nat → Option (Val 𝕜)} {m : Mem 𝕜} (hD : ShDes D m) :
++    ∀ (f : Nat) (a : Nat) (w : Width), (w = .w32 ∨ w = .w16 ∨ w = .w8) → MemRead.loadParts m f a w = none
++  | 0, _, _, _ => rfl
++  | f + 1, a, w, hw => by
++    rcases hw with rfl | rfl | rfl
++    · simp [MemRead.loadParts, Width.half?, cellAt_none hD (show Width.w16 ≠ .w32 by decide),
++        loadParts_none hD f a .w16 (by simp)]
++    · simp [MemRead.loadParts, Width.half?, cellAt_none hD (show Width.w8 ≠ .w32 by decide),
++        loadParts_none hD f a .w8 (by simp)]
++    · simp [MemRead.loadParts, Width.half?]
++
++theorem load_of_shDes {D : Nat → Option (Val 𝕜)} {m : Mem 𝕜} (hD : ShDes D m) {q : Nat} {v : Val 𝕜}
++    (h : m.load q .w32 = some v) : m.rd q = some ⟨.w32, v⟩ := by
++  cases hq : m.rd q with
++  | some c =>
++    have hw := (hD q c hq).1
++    have : MemRead.cellAt? m q .w32 = some c.v := by simp [MemRead.cellAt?, hq, hw]
++    simp only [Mem.load, MemRead.load, this] at h
++    cases h; cases c; simp only at hw; subst hw; rfl
++  | none =>
++    exfalso
++    have h0 : MemRead.cellAt? m q .w32 = none := by simp [MemRead.cellAt?, hq]
++    have hz : MemRead.zeroAt m q Width.w32.bytes = false := by
++      simp [MemRead.zeroAt, MemRead.zeroAt.go, Width.bytes, hq]
++    have h16 : MemRead.cellAt? m q Width.w16 = none := cellAt_none hD (a := q) (by decide)
++    have h64 : MemRead.cellAt? m (q - q % Width.w64.bytes) Width.w64 = none :=
++      cellAt_none hD (by decide)
++    have h128 : MemRead.cellAt? m (q - q % Width.w128.bytes) Width.w128 = none :=
++      cellAt_none hD (by decide)
++    have hp := loadParts_none hD 4 q .w32 (by simp)
++    simp only [Mem.load, MemRead.load, h0, hz, Width.half?, hp] at h
++    simp [Width.wider, h64, h128] at h
++    erw [h16] at h
++    simp at h
++
++theorem clear_rd (m : Mem 𝕜) (a n y : Nat) :
++    (m.clear a n).rd y = none ∨ (m.clear a n).rd y = m.rd y := by
++  unfold Mem.clear
++  generalize List.range (n + 7) = l
++  induction l generalizing m with
++  | nil => exact Or.inr rfl
++  | cons k l ih =>
++    rw [List.foldl_cons]
++    refine (ih _).elim Or.inl (fun h => ?_)
++    rw [h]
++    dsimp only
++    split
++    · split
++      · by_cases hy : a + k - 7 = y
++        · subst hy; left; exact Mem.rd_wr_eq _ _ _
++        · right; exact Mem.rd_wr_ne _ _ hy
++      · exact Or.inr rfl
++    · exact Or.inr rfl
++
++theorem shDes_store {D : Nat → Option (Val 𝕜)} {m : Mem 𝕜} (hD : ShDes D m) {y : Nat} {x : Val 𝕜}
++    (hx : ∀ u, D y = some u → Val.Agree .w32 u x ∧ u.IntFits .w32) :
++    ShDes D (m.store y .w32 x) := by
++  have hsplit : m.splitPair y .w32 = m := by
++    unfold Mem.splitPair
++    simp only [Width.double?]
++    split
++    · rename_i lo hi heq
++      split_ifs with hd
++      · have := (hD _ _ heq).1; subst hd; simp at this
++      · rfl
++    · rfl
++  intro z c hz
++  unfold Mem.store at hz
++  rw [hsplit] at hz
++  by_cases hzy : y = z
++  · subst hzy
++    rw [Mem.rd_wr_eq] at hz
++    cases hz
++    exact ⟨rfl, hx⟩
++  · rw [Mem.rd_wr_ne _ _ hzy] at hz
++    rcases clear_rd m y Width.w32.bytes z with h | h
++    · rw [h] at hz; cases hz
++    · rw [h] at hz; exact hD z c hz
++
++end PtxSem.Symbolic.Reconstruct.ShMem
 diff -ruN a/lean/Reconstruct/StepPackD.lean b/lean/Reconstruct/StepPackD.lean
 --- a/lean/Reconstruct/StepPackD.lean	1970-01-01 00:00:00.000000000 +0000
-+++ b/lean/Reconstruct/StepPackD.lean	2026-12-20 14:06:15.614365901 +0000
++++ b/lean/Reconstruct/StepPackD.lean	2026-12-20 18:11:22.785823573 +0000
 @@ -0,0 +1,100 @@
 +import Reconstruct.StepVal
 +
@@ -1003,29 +1575,64 @@ diff -ruN a/lean/Reconstruct/StepPackD.lean b/lean/Reconstruct/StepPackD.lean
 +
 +end PtxSem.Symbolic.Reconstruct.StepVal
 +
+diff -ruN a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
+--- a/lean/Reconstruct/StepVal.lean	2026-12-20 18:11:22.791839985 +0000
++++ b/lean/Reconstruct/StepVal.lean	2026-12-20 18:11:22.793435438 +0000
+@@ -3249,6 +3249,7 @@
+ /-- Computable check that an instruction is neither a warp/CTA collective nor an async-queue
+ producer (`inflight` stays invariant and `collective? = none`). -/
+ def instrIsNoCollAsync : Instr → Bool
++  | .ld .shared .. => false
+   | .shfl .. | .elect .. | .warpSync .. | .vote .. | .ballot .. | .redux ..
+   | .ldmatrix .. | .stmatrix .. | .bar .. | .mmaSync .. | .wgmma .. | .wgmmaFence | .wgmmaCommit
+   | .wgmmaWait _ | .tcAlloc .. | .tcDealloc .. | .tcRelinquish _ | .tcLd .. | .tcSt .. | .tcWait _
+@@ -3425,8 +3426,8 @@
+   execd := sim.execd
+   init_inv rf := ⟨sim.init_inv rf, fun s hs => by simp only [List.mem_singleton] at hs; subst hs; exact hbody⟩
+   init_execd := sim.init_execd
+-  step_sound σ st st' sh sh' hinv hstat hreads hstep := by
+-    obtain ⟨σ', ops, hinv', hglob', hops, hexecd⟩ := sim.step_sound σ st st' sh sh' hinv.1 hstat hreads hstep
++  step_sound σ st st' sh sh' hinv hstat hreads hshl hstep := by
++    obtain ⟨σ', ops, hinv', hglob', hops, hexecd⟩ := sim.step_sound σ st st' sh sh' hinv.1 hstat hreads hshl hstep
+     exact ⟨σ', ops, ⟨hinv', (sexec_preserves_isNoCollAsync hinv.2 hstep).1⟩, hglob', hops, hexecd⟩
+   bar_resume σ st b hinv hbar := ⟨sim.bar_resume σ st b hinv.1 hbar, hinv.2⟩
+   done_complete σ st hinv := sim.done_complete σ st hinv.1
+@@ -3446,6 +3447,9 @@
+       split at hstep
+       · exact (sexec_preserves_isNoCollAsync hinv.2 hstep).2.trans hinf
+       · cases hstep)
++    (fun _ _ _ g _ hinv hcont t d a hg => by
++      have h := hinv.2 (.instr g) (by rw [hcont]; exact List.mem_cons_self)
++      simp [stmtIsNoCollAsync, hg, instrIsNoCollAsync] at h)
+ 
+ /-- `ctaAuxSound_of_noCollAsync` keeps `inflight = []`, discharging `sgrid_finished_finalMem_sound_of_noClc`'s
+ non-CLC obligation unconditionally. -/
 diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
---- a/lean/Reconstruct/StmtCert.lean	2026-12-20 14:06:15.585174630 +0000
-+++ b/lean/Reconstruct/StmtCert.lean	2026-12-20 14:06:15.594442247 +0000
+--- a/lean/Reconstruct/StmtCert.lean	2026-12-20 18:11:22.799624225 +0000
++++ b/lean/Reconstruct/StmtCert.lean	2026-12-20 18:11:22.800986436 +0000
 @@ -1,4 +1,5 @@
  import Reconstruct.StepVal
 +import Reconstruct.StepPackD
  import Reconstruct.GridBridge
  
  /-!
-@@ -114,9 +115,10 @@
+@@ -114,9 +115,13 @@
      SymStmt L tid envV M₀ R₂ r₀ s r₁ ws e := by
    induction h with
    | skip r => exact .skip r
 -  | instr_pure hnbra hng hbase_eq hstep =>
 -    exact .instr_pure hnbra hng hbase_eq fun th th' sh sh' hr hbase hstat hreads hge =>
-+  | instr_pure hnbra hnshfl hng hbase_eq hstep =>
-+    exact .instr_pure hnbra hnshfl hng hbase_eq fun th th' sh sh' hr hbase hstat hreads hge =>
++  | instr_pure hnbra hnshfl hnbar hnstsh hnldsh hng hbase_eq hstep =>
++    exact .instr_pure hnbra hnshfl hnbar hnstsh hnldsh hng hbase_eq fun th th' sh sh' hr hbase hstat hreads hge =>
        hstep th th' sh sh' hr hbase hstat (fun a w h1 => hreads a w (hsub a w h1)) hge
 +  | instr_shfl hgi hguard hsrc => exact .instr_shfl hgi hguard hsrc
++  | instr_ldsh hgi hguard haddr => exact .instr_ldsh hgi hguard haddr
++  | instr_stsh hgi hguard haddr hval => exact .instr_stsh hgi hguard haddr hval
++  | instr_bar hgi hguard => exact .instr_bar hgi hguard
    | instr_ret hret => exact .instr_ret hret
    | instr_st hgi hsp hweq hgd haddr => exact .instr_st hgi hsp hweq hgd haddr
    | instr_stv hgi hsp hweq hgd haddr => exact .instr_stv hgi hsp hweq hgd haddr
-@@ -217,6 +219,7 @@
+@@ -217,6 +222,7 @@
    | .pack p d lo hi =>
      if isDataNonIntTerm (r.opnd lo) && isDataNonIntTerm (r.opnd hi) then
        some (r.set (.bits p.whole) d.idx (SymTerm.mk2 (.pack p) (r.opnd lo) (r.opnd hi)), [])
@@ -1033,7 +1640,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
      else none
    | .selp t d a b c =>
      some (r.set (.bits t.width) d.idx (mkSelpSimple (r.opnd c) (r.opnd a) (r.opnd b)), [])
-@@ -394,6 +397,14 @@
+@@ -394,6 +400,38 @@
    | bulkReduce _ _ _ _ _ | bulkStore _ _ _ => simp [stepInstrVal] at h
    | _ => exact ⟨(fun _ h' => by cases h'), (fun h' => by cases h'), rfl⟩
  
@@ -1045,10 +1652,34 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
 +  subst hi
 +  simp [stepInstrVal] at h
 +
++theorem stepInstrVal_ne_bar {block : Dim3} {E : KernelSummary} {r r' : SymRegs}
++    {i : Instr} {rs : List SymGlobalRead}
++    (h : stepInstrVal block E r i = some (r', rs)) :
++    ∀ sy a b, i ≠ .bar sy a b := by
++  intro sy a b hi
++  subst hi
++  simp [stepInstrVal] at h
++
++theorem stepInstrVal_ne_stsh {block : Dim3} {E : KernelSummary} {r r' : SymRegs}
++    {i : Instr} {rs : List SymGlobalRead}
++    (h : stepInstrVal block E r i = some (r', rs)) :
++    ∀ t w a v, i ≠ .st .shared t w a v := by
++  intro t w a v hi
++  subst hi
++  simp [stepInstrVal] at h
++
++theorem stepInstrVal_ne_ldsh {block : Dim3} {E : KernelSummary} {r r' : SymRegs}
++    {i : Instr} {rs : List SymGlobalRead}
++    (h : stepInstrVal block E r i = some (r', rs)) :
++    ∀ t d a, i ≠ .ld .shared t .w32 d a := by
++  intro t d a hi
++  subst hi
++  simp [stepInstrVal] at h
++
  /-- Master single-instruction soundness theorem for `stepInstrVal` (zero `sorry`). -/
  theorem stepInstrVal_sound {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜]
      [FloorRing 𝕜] [Spec.Transcendental 𝕜]
-@@ -437,10 +448,12 @@
+@@ -437,10 +475,12 @@
      exact step_unpack_val (site := 0) hr hbase hexec
    | pack p d lo hi =>
      simp only [stepInstrVal] at hstep
@@ -1065,16 +1696,16 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
    | selp t d a b c' =>
      simp only [stepInstrVal, Option.some.injEq, Prod.mk.injEq] at hstep
      rcases hstep with ⟨rfl, _⟩
-@@ -922,7 +935,7 @@
+@@ -922,7 +962,7 @@
          cases h
          obtain ⟨hnbra, hnret, hng⟩ := stepInstrVal_ne_bra_ret hs
          have hbase_step := stepInstrVal_base hs
 -        refine .instr_pure hnbra hng (base_stepGuardedSimple hbase_step) ?_
-+        refine .instr_pure hnbra (stepInstrVal_ne_shfl hs) hng (base_stepGuardedSimple hbase_step) ?_
++        refine .instr_pure hnbra (stepInstrVal_ne_shfl hs) (stepInstrVal_ne_bar hs) (stepInstrVal_ne_stsh hs) (stepInstrVal_ne_ldsh hs) hng (base_stepGuardedSimple hbase_step) ?_
          intro th th' sh sh' hr hbase hstat hreads hge
          have hstatus_ne : th'.status ≠ .exited := by
            have hseq := execG_status_eq (fun _ _ he => exec_status_eq_of_ne_ret hnret he) hge
-@@ -1427,4 +1440,630 @@
+@@ -1427,4 +1467,630 @@
    rw [hload, Option.some.injEq] at hv; subst hv
    exact ⟨w₀, hhalf, trivial, trivial⟩
  
@@ -1593,7 +2224,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
 +        cases h
 +        obtain ⟨hnbra, hnret, hng⟩ := stepInstrVal_ne_bra_ret hs
 +        have hbase_step := stepInstrVal_base hs
-+        refine .instr_pure hnbra (stepInstrVal_ne_shfl hs) hng (base_stepGuardedSimple hbase_step) ?_
++        refine .instr_pure hnbra (stepInstrVal_ne_shfl hs) (stepInstrVal_ne_bar hs) (stepInstrVal_ne_stsh hs) (stepInstrVal_ne_ldsh hs) hng (base_stepGuardedSimple hbase_step) ?_
 +        intro th th' sh sh' hr hbase hstat hreads hge
 +        have hstatus_ne : th'.status ≠ .exited := by
 +          have hseq := execG_status_eq (fun _ _ he => exec_status_eq_of_ne_ret hnret he) hge
@@ -1707,8 +2338,8 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
  end PtxSem.Symbolic.Reconstruct.StmtCert
 diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 --- a/lean/Reconstruct/WarpBfly.lean	1970-01-01 00:00:00.000000000 +0000
-+++ b/lean/Reconstruct/WarpBfly.lean	2026-12-20 14:06:15.630466708 +0000
-@@ -0,0 +1,320 @@
++++ b/lean/Reconstruct/WarpBfly.lean	2026-12-20 18:11:22.807215480 +0000
+@@ -0,0 +1,329 @@
 +import Reconstruct.PureCert
 +
 +/-! # Butterfly warp shuffles in the grid value theorem (fork addition)
@@ -1732,7 +2363,9 @@ diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 +
 +/-! ## 1. Where shuffles stand in a statement -/
 +
-+def isShfl (g : GInstr) : Bool := g.instr matches .shfl ..
++/-- A warp collective that the shuffle builders track: a shuffle, or `bar` (a CTA barrier, which
++the warp also performs together). -/
++def isShfl (g : GInstr) : Bool := g.instr matches .shfl .. | .bar ..
 +
 +def shflFree : Stmt → Bool
 +  | .instr g => !isShfl g
@@ -1875,6 +2508,10 @@ diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 +                rcases execG_next_full hge with ⟨_, th'', he, _⟩ | ⟨hgf, _, _⟩
 +                · rw [hgi] at he; exact exec_shfl_ne_next' he
 +                · rw [hg] at hgf; cases hgf
++              | bar sy a b =>
++                rcases execG_next_full hge with ⟨_, th'', he, _⟩ | ⟨hgf, _, _⟩
++                · rw [hgi] at he; simp [exec] at he
++                · rw [hg] at hgf; cases hgf
 +              | _ => rw [hgi] at hsh; cases hsh
 +            · exact hsh
 +          refine ⟨hk, by simp [contShfls, shfls, hns], fun hex => ?_⟩
@@ -2007,13 +2644,16 @@ diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 +        r₁.DescribesVal envV M₀ rf := by
 +  generalize hS : Stmt.instr g = S at hs
 +  induction hs with
-+  | instr_pure hnbra hnshfl _ _ _ =>
++  | instr_pure hnbra hnshfl _ _ _ _ _ =>
 +    cases hS; exact absurd hg (hnshfl _ _ _ _ _ _ _)
 +  | instr_shfl hgi hguard hsrc =>
 +    cases hS
 +    rw [hg] at hgi
 +    cases hgi
 +    exact ⟨rfl, rfl, rfl, hsrc, fun _ h => h⟩
++  | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
 +  | instr_st hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
@@ -2031,8 +2671,8 @@ diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 +end PtxSem.Symbolic.Reconstruct.WarpBfly
 diff -ruN a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
 --- a/lean/Reconstruct/WarpBfly2.lean	1970-01-01 00:00:00.000000000 +0000
-+++ b/lean/Reconstruct/WarpBfly2.lean	2026-12-20 14:06:15.650190388 +0000
-@@ -0,0 +1,595 @@
++++ b/lean/Reconstruct/WarpBfly2.lean	2026-12-20 18:11:22.813232432 +0000
+@@ -0,0 +1,599 @@
 +import Reconstruct.WarpBfly
 +import Reconstruct.FootprintCert
 +
@@ -2367,8 +3007,8 @@ diff -ruN a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
 +    (hbody : SymStmt L tid envV M₀ R_env r_init body r_final W_all e)
 +    {σ : SymRegs × (SymGlobalWrite → Prop)} {st : SThread 𝕜}
 +    (hinv : (hbody.toThreadSim hinit).inv σ st)
-+    {g : GInstr} {kᵢ : List Stmt} {d : Reg B32} {a : Operand B32} {k z : Int}
-+    (hc : st.cont = .instr g :: kᵢ) (hgi : g.instr = .shfl .bfly d none a (.imm k) (.imm 31) (.imm z)) :
++    {g : GInstr} {kᵢ : List Stmt} {d : Reg B32} {a : Operand B32} {mode : ShflMode} {b c m : Operand B32}
++    (hc : st.cont = .instr g :: kᵢ) (hgi : g.instr = .shfl mode d none a b c m) :
 +    ∀ u, envV (.warpValue g.site 1 0) = some u → Val.Agree .w32 u (st.th.eval a) ∧ u.IntFits .w32 := by
 +  obtain ⟨ws_rem, hr, hbase, _, hcont, _, _⟩ := hinv
 +  rw [hc] at hcont
@@ -2389,8 +3029,8 @@ diff -ruN a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
 +    (hbody : SymStmt L tid envV M₀ R_env r_init body r_final W_all e)
 +    {σ : SymRegs × (SymGlobalWrite → Prop)} {st : SThread 𝕜}
 +    (hinv : (hbody.toThreadSim hinit).inv σ st)
-+    {g : GInstr} {kᵢ : List Stmt} {d : Reg B32} {a : Operand B32} {k z : Int}
-+    (hc : st.cont = .instr g :: kᵢ) (hgi : g.instr = .shfl .bfly d none a (.imm k) (.imm 31) (.imm z))
++    {g : GInstr} {kᵢ : List Stmt} {d : Reg B32} {a : Operand B32} {mode : ShflMode} {b c m : Operand B32}
++    (hc : st.cont = .instr g :: kᵢ) (hgi : g.instr = .shfl mode d none a b c m)
 +    {th' : Thread 𝕜} {v : Val 𝕜}
 +    (hregs : th'.regs = st.th.regs.set d v) (hstat : th'.status = .running)
 +    (hsb : th'.sharedBase = st.th.sharedBase)
@@ -2505,6 +3145,10 @@ diff -ruN a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
 +  localInv loc := loc.inflight = []
 +  init_local := rfl
 +  thread_local := fun s i σ t' sh' _ hcta hloc hstep => thread_noAsync hcta hloc hstep
++  thread_sh := fun s σ i _ hcta _ _ gi k hc t d a _ _ _ _ hgi => by
++    have hcoll := (hcta.1 i).2.1
++    rw [hc] at hcoll
++    simp [collOK, hgi, StepVal.instrIsNoCollAsync, isBflyFull] at hcoll
 +  bar_local := fun _ _ hloc _ => hloc
 +  cluster_local := fun _ hloc _ => hloc
 +  ctaInv := WarpInv body
@@ -2626,5 +3270,1256 @@ diff -ruN a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
 +      · have hjw : j.val / 32 ≠ t₀ / 32 := fun h => hiw (hij.trans h)
 +        rw [hout i hiw, hout j hjw]
 +        exact heq i j hij
++
++end PtxSem.Symbolic.Reconstruct.WarpBfly
+diff -ruN a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
+--- a/lean/Reconstruct/WarpShared.lean	1970-01-01 00:00:00.000000000 +0000
++++ b/lean/Reconstruct/WarpShared.lean	2026-12-20 18:11:22.818786343 +0000
+@@ -0,0 +1,1247 @@
++import Reconstruct.WarpBfly2
++import Reconstruct.ShMem
++
++/-! # Warp collectives with shared memory and barriers (fork addition)
++
++`CTAAuxSound.ofShared` discharges the CTA obligation for kernels whose warp collectives are
++unguarded full-warp butterfly shuffles, full-warp broadcasts from lane 0 (`shfl.sync.idx` with
++lane 0 and clamp 31) and `bar.sync`, on the kernel's top-level sequence, and whose shared-memory
++accesses are 32-bit `ld.shared` and `st.shared`. The CTA-local invariant is `ShMem.ShDes D`: every
++shared cell holds the value `D` designates for it. A store keeps it when the stored value is the
++designated one (`hst`), and a load then reads the designated value (`hld`). This needs each cell to
++have one designated value for the whole run: a kernel that reuses a cell for a second value after a
++barrier is not covered. A barrier changes no data; it is a warp collective whose step sets the
++lanes to wait, and `bar_resume` (`ThreadSim`) covers the release. -/
++
++set_option linter.unusedSectionVars false
++set_option linter.unusedSimpArgs false
++set_option linter.unusedVariables false
++
++namespace PtxSem.Symbolic.Reconstruct.WarpBfly
++
++open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
++open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.FootprintCert
++open PtxSem.Symbolic.Reconstruct.ShMem
++
++/-- No write to shared memory by a thread step. -/
++def shWriteFree : Instr → Bool
++  | .st .shared .. | .stv .shared .. | .atom .shared .. | .stBulk .. => false
++  | _ => true
++
++
++variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
++  [Spec.Transcendental 𝕜]
++
++/-! ## 1. Shared memory is written only by shared stores -/
++
++theorem write_sh_eq {sh sh' : CTAShared 𝕜} {sp : Space} {q : Nat} {w : Width} {x : Val 𝕜}
++    (hsp : sp ≠ .shared) (h : sh.write sp q w x = some sh') : sh'.shared = sh.shared := by
++  cases sp <;> simp [CTAShared.write] at h hsp <;> (cases h; rfl)
++
++theorem spaceAt_ne_shared' {L : Launch 𝕜} {sp : Space} (hsp : sp ≠ .shared) (p n : Nat) :
++    L.spaceAt sp p n ≠ .shared := by
++  cases sp <;> simp [Launch.spaceAt] at * <;> split <;> simp
++
++theorem foldlM_write_sh_eq {sp : Space} (hsp : sp ≠ .shared) {q sz : Nat} {w : Width} :
++    ∀ {xs : List (Nat × Val 𝕜)} {sh sh' : CTAShared 𝕜},
++      xs.foldlM (fun sh x => sh.write sp (q + x.1 * sz) w x.2) sh = some sh' → sh'.shared = sh.shared
++  | [], sh, sh', h => by simp at h; cases h; rfl
++  | p :: rest, sh, sh', h => by
++    simp only [List.foldlM_cons, bind, Option.bind] at h
++    cases h1 : sh.write sp (q + p.1 * sz) w p.2 with
++    | none => rw [h1] at h; cases h
++    | some s1 => rw [h1] at h; exact (foldlM_write_sh_eq hsp h).trans (write_sh_eq hsp h1)
++
++set_option hygiene false in
++macro "shst" : tactic => `(tactic| (
++  simp only [exec, withSome] at h
++  (repeat' split at h) <;> (try (cases h; done))
++  all_goals (injection h with _ hsh; subst hsh)
++  all_goals (first
++    | (refine write_sh_eq (spaceAt_ne_shared' ?_ _ _) ‹_›; decide)
++    | (refine foldlM_write_sh_eq (spaceAt_ne_shared' ?_ _ _) ‹_›; decide))))
++
++set_option hygiene false in
++macro "shframe" : tactic => `(tactic| (
++  simp only [exec, withInt, withIntOr, withAddr, withSome, withCell] at h
++  (repeat' split at h) <;> (try (cases h; done))
++  all_goals (injection h with _ hsh; subst hsh)
++  all_goals (try subst_vars)
++  all_goals (try rfl)
++  all_goals (try (rename_i hq; subst hq; rfl))
++  all_goals (simp_all [Launch.spaceAt, CTAShared.write])))
++
++set_option maxHeartbeats 1600000 in
++theorem exec_shared_frame {L : Launch 𝕜} {tid : Nat} {i : Instr} {th th' : Thread 𝕜}
++    {sh sh' : CTAShared 𝕜}
++    (hng : shWriteFree i = true)
++    (h : exec L tid i th sh = .next th' sh') :
++    sh'.shared = sh.shared := by
++  cases i
++  case st sp t w a v => cases sp <;> simp [shWriteFree] at hng <;> shst
++  case stv sp t w a v => cases sp <;> simp [shWriteFree] at hng <;> shst
++  case atom sp op t d a vs u => cases sp <;> simp [shWriteFree] at hng <;> shst
++  case stBulk => simp [shWriteFree] at hng
++  all_goals shframe
++
++
++/-! ## 2. A barrier groups the whole warp -/
++
++theorem ebind_ok {α β : Type} {x : Except String α} {f : α → Except String β} {b : β}
++    (h : (x >>= f) = Except.ok b) : ∃ a, x = Except.ok a ∧ f a = Except.ok b := by
++  cases x with
++  | error e => cases h
++  | ok a => exact ⟨a, rfl, h⟩
++
++theorem eif_throw_ok {α : Type} {c : Prop} [Decidable c] {msg : String}
++    {k : Unit → Except String α} {b : α}
++    (h : (if c then (do let __r ← throw msg; k __r) else k ()) = Except.ok b) :
++    ¬c ∧ k () = Except.ok b := by
++  by_cases hc : c
++  · simp [hc, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
++  · simp only [hc, ↓reduceIte] at h; exact ⟨hc, h⟩
++
++theorem mapM_opt_mem {f : Nat → Option (Nat × Waiting 𝕜)} (hf : ∀ t p, f t = some p → p.1 = t) :
++    ∀ (l : List Nat) (res : List (Nat × Waiting 𝕜)), l.mapM f = some res → ∀ t ∈ l, ∃ w, (t, w) ∈ res
++  | [], _, _, t, ht => by cases ht
++  | t' :: rest, res, h, t, ht => by
++    simp only [List.mapM_cons, bind, Option.bind] at h
++    cases h1 : f t' with
++    | none => rw [h1] at h; cases h
++    | some p =>
++      rw [h1] at h
++      cases hrest : rest.mapM f with
++      | none => rw [hrest] at h; cases h
++      | some rs =>
++        rw [hrest] at h; simp only [pure, Option.some.injEq] at h; subst h
++        rcases List.mem_cons.mp ht with rfl | ht'
++        · refine ⟨p.2, ?_⟩
++          have := hf _ _ h1
++          rw [← this]; exact List.mem_cons_self
++        · obtain ⟨w, hw⟩ := mapM_opt_mem hf rest rs hrest t ht'
++          exact ⟨w, List.mem_cons_of_mem _ hw⟩
++
++theorem group_bar_full {ls : Nat → LaneState 𝕜} {t₀ : Nat} {w₀ : Waiting 𝕜}
++    {ws : List (Nat × Waiting 𝕜)} {sy : Bool} {a : Operand B32} {b : Option (Operand B32)}
++    (h : group ls t₀ = .ok (some ws))
++    (hl0 : ls t₀ = .waiting w₀)
++    (hbar : w₀.instr = .bar sy a b) :
++    ∀ l < 32, ls (t₀ / 32 * 32 + l) ≠ .absent → ls (t₀ / 32 * 32 + l) ≠ .exited →
++      ∃ w, (t₀ / 32 * 32 + l, w) ∈ ws := by
++  intro l hl hab hex
++  unfold group at h
++  rw [hl0] at h; dsimp only at h
++  have hcol : w₀.instr.collective? = some true := by rw [hbar]; rfl
++  rw [hcol] at h; dsimp only at h
++  simp only [hbar, ↓reduceIte] at h
++  obtain ⟨lanes, hl', h⟩ := ebind_ok h
++  simp only [pure, Except.pure, Except.ok.injEq] at hl'
++  obtain ⟨_, h⟩ := eif_throw_ok h
++  simp only [pure, Except.pure, Except.ok.injEq] at h
++  refine mapM_opt_mem ?_ lanes ws h _ ?_
++  · intro t p hp
++    split at hp
++    · split_ifs at hp; cases hp; rfl
++    · cases hp
++  · subst hl'
++    simp only [List.mem_filter, List.mem_map, List.mem_range]
++    refine ⟨⟨⟨l, hl, rfl⟩, ?_⟩, ?_⟩
++    · cases hq : ls (t₀ / 32 * 32 + l) <;> simp_all
++    · cases hq : ls (t₀ / 32 * 32 + l) <;> simp_all
++
++
++/-! ## 3. Which instructions a kernel may use -/
++
++/-- An unguarded full-warp broadcast from lane 0: `shfl.sync.idx.b32 d, a, 0, 31, m` with a full
++member mask and no predicate output. -/
++def isIdx0Full (g : GInstr) : Bool :=
++  match g.guard, g.instr with
++  | none, .shfl .idx _ none _ (.imm b) (.imm 31) (.imm z) => decide (b = 0) && decide (z % 2 ^ 32 = 2 ^ 32 - 1)
++  | _, _ => false
++
++/-- An unguarded `bar.sync`. -/
++def isBarS (g : GInstr) : Bool :=
++  match g.guard, g.instr with
++  | none, .bar true _ _ => true
++  | _, _ => false
++
++/-- A 32-bit `ld.shared` into a 32-bit register. -/
++def isLdSh32 (g : GInstr) : Bool :=
++  match g.instr with
++  | .ld .shared t .w32 _ _ => t.width == .w32
++  | _ => false
++
++/-- A 32-bit `st.shared` from a 32-bit register. -/
++def isStSh32 (g : GInstr) : Bool :=
++  match g.instr with
++  | .st .shared t .w32 _ _ => t.width == .w32
++  | _ => false
++
++/-- The instructions `CTAAuxSound.ofShared` allows. -/
++def okI (g : GInstr) : Bool :=
++  (instrIsNoCollAsync g.instr && shWriteFree g.instr) || isStSh32 g || isLdSh32 g ||
++    isBflyFull g || isIdx0Full g || isBarS g
++
++def collOK2 : Stmt → Bool
++  | .instr g => okI g
++  | .seq a b => collOK2 a && collOK2 b
++  | .ite _ a b => collOK2 a && collOK2 b
++  | .doWhile b _ => collOK2 b
++  | .skip => true
++
++theorem isIdx0Full_spec {g : GInstr} (h : isIdx0Full g = true) :
++    g.guard = none ∧ ∃ (d : Reg B32) (a : Operand B32) (z : Int),
++      g.instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) ∧ z % 2 ^ 32 = 2 ^ 32 - 1 := by
++  unfold isIdx0Full at h
++  split at h
++  · rename_i d a b z hg hi
++    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
++    obtain ⟨rfl, hz⟩ := h
++    exact ⟨hg, d, a, z, hi, hz⟩
++  · cases h
++
++theorem isBarS_spec {g : GInstr} (h : isBarS g = true) :
++    g.guard = none ∧ ∃ (a : Operand B32) (b : Option (Operand B32)), g.instr = .bar true a b := by
++  unfold isBarS at h
++  split at h
++  · rename_i a b hg hi; exact ⟨hg, a, b, hi⟩
++  · cases h
++
++theorem isLdSh32_spec {g : GInstr} (h : isLdSh32 g = true) :
++    ∃ (t : ITy) (d : Reg B32) (a : Address Space.shared.addrTy),
++      g.instr = .ld .shared t .w32 d a ∧ t.width = .w32 := by
++  unfold isLdSh32 at h
++  split at h
++  · rename_i t d a hi; exact ⟨t, d, a, hi, by simpa using h⟩
++  · cases h
++
++theorem isStSh32_spec {g : GInstr} (h : isStSh32 g = true) :
++    ∃ (t : ITy) (a : Address Space.shared.addrTy) (v : Operand B32),
++      g.instr = .st .shared t .w32 a v ∧ t.width = .w32 := by
++  unfold isStSh32 at h
++  split at h
++  · rename_i t a v hi; exact ⟨t, a, v, hi, by simpa using h⟩
++  · cases h
++
++/-- A collective that `okI` allows is one of the three kinds. -/
++theorem okI_coll {g : GInstr} (h : okI g = true) (hcol : g.instr.collective?.isSome = true) :
++    isBflyFull g = true ∨ isIdx0Full g = true ∨ isBarS g = true := by
++  simp only [okI, Bool.or_eq_true, Bool.and_eq_true] at h
++  rcases h with ((((⟨hn, _⟩ | hs) | hl) | hb) | hi) | hr
++  · rw [collective?_none_of_isNoCollAsync hn] at hcol; cases hcol
++  · obtain ⟨t, a, v, hi, _⟩ := isStSh32_spec hs; rw [hi] at hcol; cases hcol
++  · obtain ⟨t, d, a, hi, _⟩ := isLdSh32_spec hl; rw [hi] at hcol; cases hcol
++  · exact Or.inl hb
++  · exact Or.inr (Or.inl hi)
++  · exact Or.inr (Or.inr hr)
++
++theorem collective_of_isShfl' {g : GInstr} (h : isShfl g = true) : g.instr.collective?.isSome = true := by
++  simp only [isShfl] at h
++  cases hg : g.instr <;> simp_all [Instr.collective?]
++
++theorem okI_guard {g : GInstr} (h : okI g = true) (hs : isShfl g = true) : g.guard = none := by
++  rcases okI_coll h (collective_of_isShfl' hs) with hb | hi | hr
++  · exact (isBflyFull_spec hb).1
++  · exact (isIdx0Full_spec hi).1
++  · exact (isBarS_spec hr).1
++
++theorem okI_head {s : Stmt} {k : List Stmt} {g : GInstr} (hc : (Stmt.instr g :: k).all collOK2 = true) :
++    okI g = true := by
++  simp only [List.all_cons, collOK2, Bool.and_eq_true] at hc; exact hc.1
++
++/-! ## 4. The CTA-wide invariant -/
++
++def WarpInv2 (body : Stmt) {n : Nat} (ths : Fin n → SThread 𝕜) : Prop :=
++  (∀ i, contOK (ths i).cont = true ∧ (ths i).cont.all collOK2 = true ∧
++    (contShfls (ths i).cont) <:+ shfls body ∧
++    ((ths i).th.status = .exited → contShfls (ths i).cont = [])) ∧
++  (∀ i j : Fin n, i.val / 32 = j.val / 32 → contShfls (ths i).cont = contShfls (ths j).cont)
++
++theorem sexec_keeps_coll2 {L : Launch 𝕜} {tid : Nat} {st st' : SThread 𝕜} {sh sh' : CTAShared 𝕜}
++    (hc : st.cont.all collOK2 = true)
++    (h : sexec L tid st sh = some (.next st' sh')) : st'.cont.all collOK2 = true := by
++  obtain ⟨th, cont⟩ := st
++  simp only at hc
++  cases cont with
++  | nil => simp [sexec] at h
++  | cons s k =>
++    simp only [List.all_cons, Bool.and_eq_true] at hc
++    obtain ⟨hs, hk⟩ := hc
++    cases s with
++    | skip =>
++      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at h
++      obtain ⟨rfl, rfl⟩ := h; exact hk
++    | seq a b =>
++      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at h
++      obtain ⟨rfl, rfl⟩ := h
++      simp only [collOK2, Bool.and_eq_true] at hs
++      simp [hs.1, hs.2, hk]
++    | ite c a b =>
++      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at h
++      obtain ⟨rfl, rfl⟩ := h
++      simp only [collOK2, Bool.and_eq_true] at hs
++      split <;> simp [hs.1, hs.2, hk]
++    | doWhile b c =>
++      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at h
++      obtain ⟨rfl, rfl⟩ := h
++      simp only [collOK2] at hs
++      simp [collOK2, hs, hk]
++    | instr g =>
++      simp only [sexec] at h
++      split at h
++      · cases h
++      · split at h
++        · simp only [Option.some.injEq, SOutcome.next.injEq] at h
++          obtain ⟨rfl, rfl⟩ := h; exact hk
++        · cases h
++        · cases h
++
++theorem laneState_ne_exited2 {body : Stmt} {n : Nat} {s : SCTAConfig 𝕜 n}
++    (hinv : WarpInv2 body s.threads) {t : Nat} (ht : t < n) (hne : contShfls (s.threads ⟨t, ht⟩).cont ≠ []) :
++    s.laneState t ≠ .exited := by
++  intro h
++  unfold SCTAConfig.laneState at h
++  rw [dif_pos ht] at h
++  dsimp only at h
++  split at h
++  · rename_i hex
++    rcases hex with hex | hemp
++    · exact hne ((hinv.1 ⟨t, ht⟩).2.2.2 hex)
++    · apply hne
++      have : (s.threads ⟨t, ht⟩).cont = [] := by
++        cases hc : (s.threads ⟨t, ht⟩).cont with
++        | nil => rfl
++        | cons _ _ => rw [hc] at hemp; cases hemp
++      rw [this]; rfl
++  · split at h
++    · split at h <;> cases h
++    · cases h
++
++theorem pairEarly_none2 {body : Stmt} {n : Nat} {L : Launch 𝕜} {s : SCTAConfig 𝕜 n} {t₀ : Nat}
++    {ws : List (Nat × Waiting 𝕜)} {sh : CTAShared 𝕜}
++    (hinv : WarpInv2 body s.threads) (hgrp : group s.laneState t₀ = .ok (some ws)) :
++    Semantics.pairEarly L ws sh = none := by
++  cases ws with
++  | nil => rfl
++  | cons q ws' =>
++    have hq := group_mem_waiting hgrp q (by simp)
++    obtain ⟨ht, g', k', hc', _, hcol', hw'⟩ := laneState_waiting hq
++    have hcoll := (hinv.1 ⟨q.1, ht⟩).2.1
++    rw [hc'] at hcoll
++    unfold Semantics.pairEarly
++    rcases okI_coll (okI_head (s := .skip) hcoll) hcol' with hb | hi | hr
++    · obtain ⟨_, d, a, k, z, hgi, _⟩ := isBflyFull_spec hb; simp [pairAt, hw', hgi]
++    · obtain ⟨_, d, a, z, hgi, _⟩ := isIdx0Full_spec hi; simp [pairAt, hw', hgi]
++    · obtain ⟨_, a, b, hgi⟩ := isBarS_spec hr; simp [pairAt, hw', hgi]
++
++/-- A thread step keeps no async copy in flight and changes shared memory only by a shared store. -/
++theorem thread_step2 {body : Stmt} {n : Nat} {L : Launch 𝕜} {s : SCTAConfig 𝕜 n} {i : Fin n}
++    {t' : SThread 𝕜} {sh' : CTAShared 𝕜}
++    (hcta : WarpInv2 body s.threads)
++    (hstep : s.step? L i = some (.next t' sh')) :
++    sh'.inflight = s.sh.inflight ∧
++      (sh'.shared = s.sh.shared ∨
++        ∃ (g : GInstr) (k : List Stmt) (t : ITy) (a : Address Space.shared.addrTy) (v : Operand B32)
++          (th' : Thread 𝕜),
++          (s.threads i).cont = .instr g :: k ∧ g.instr = .st .shared t .w32 a v ∧ t.width = .w32 ∧
++          exec L i.val (.st .shared t .w32 a v) (s.threads i).th s.sh = .next th' sh') := by
++  simp only [SCTAConfig.step?] at hstep
++  split_ifs at hstep with hrun
++  have hcoll := (hcta.1 i).2.1
++  cases hc : (s.threads i).cont with
++  | nil => simp [sexec, hc] at hstep
++  | cons st k =>
++    rw [hc] at hcoll
++    cases st with
++    | instr g =>
++      have hok := okI_head (s := .skip) hcoll
++      simp only [sexec, hc] at hstep
++      split at hstep
++      · cases hstep
++      · split at hstep
++        · rename_i th1 sh1 hge
++          simp only [Option.some.injEq, SOutcome.next.injEq] at hstep
++          obtain ⟨_, rfl⟩ := hstep
++          rcases execG_next_full hge with ⟨hgt, th'', he, _⟩ | ⟨_, _, rfl⟩
++          · simp only [okI, Bool.or_eq_true, Bool.and_eq_true] at hok
++            rcases hok with ((((⟨hn, hw⟩ | hs) | hl) | hb) | hi) | hr
++            · exact ⟨exec_inflight_eq_of_isNoCollAsync hn he, Or.inl (exec_shared_frame hw he)⟩
++            · obtain ⟨t, a, v, hgi, htw⟩ := isStSh32_spec hs
++              rw [hgi] at he
++              refine ⟨exec_inflight_eq_of_isNoCollAsync (by rfl) he, Or.inr ⟨g, k, t, a, v, th'', rfl, hgi, htw, he⟩⟩
++            · obtain ⟨t, d, a, hgi, _⟩ := isLdSh32_spec hl
++              rw [hgi] at he
++              obtain ⟨_, _, _, _, _, _, _, _, _, rfl⟩ := exec_ldsh_next he
++              exact ⟨rfl, Or.inl rfl⟩
++            · obtain ⟨hguard, d, a, kk, z, hgi, _⟩ := isBflyFull_spec hb
++              rw [hgi] at he; exact (exec_shfl_ne_next' he).elim
++            · obtain ⟨hguard, d, a, z, hgi, _⟩ := isIdx0Full_spec hi
++              rw [hgi] at he; exact (exec_shfl_ne_next' he).elim
++            · obtain ⟨hguard, a, b, hgi⟩ := isBarS_spec hr
++              rw [hgi] at he; simp [exec] at he
++          · exact ⟨rfl, Or.inl rfl⟩
++        · cases hstep
++        · cases hstep
++    | skip | seq _ _ | ite _ _ _ | doWhile _ _ =>
++      simp only [sexec, hc, Option.some.injEq, SOutcome.next.injEq] at hstep
++      obtain ⟨_, rfl⟩ := hstep
++      exact ⟨rfl, Or.inl rfl⟩
++
++
++/-! ## 5. One warp step: who takes part -/
++
++theorem isShfl_of_kind {g : GInstr} (h : isBflyFull g = true ∨ isIdx0Full g = true ∨ isBarS g = true) :
++    isShfl g = true := by
++  rcases h with hb | hi | hr
++  · exact isShfl_of_bfly hb
++  · obtain ⟨_, d, a, z, hgi, _⟩ := isIdx0Full_spec hi; simp [isShfl, hgi]
++  · obtain ⟨_, a, b, hgi⟩ := isBarS_spec hr; simp [isShfl, hgi]
++
++theorem laneState_ne_absent {n : Nat} {s : SCTAConfig 𝕜 n} {t : Nat} (ht : t < n) :
++    s.laneState t ≠ .absent := by
++  unfold SCTAConfig.laneState; rw [dif_pos ht]; dsimp only
++  split
++  · simp
++  · split
++    · split <;> simp
++    · simp
++
++/-- The lanes of one warp step under `WarpInv2`: every present lane of the warp waits at the same
++collective `g` (one of the three kinds), the group lists exactly those lanes, and at a shuffle every
++lane of the warp is present. -/
++theorem warp_info2 {body : Stmt} {n : Nat} {s : SCTAConfig 𝕜 n}
++    (hinv : WarpInv2 body s.threads) {t₀ : Nat} {ws : List (Nat × Waiting 𝕜)}
++    (hgrp : group s.laneState t₀ = .ok (some ws)) :
++    ∃ (g : GInstr), g ∈ shfls body ∧ (isBflyFull g = true ∨ isIdx0Full g = true ∨ isBarS g = true) ∧
++      (∀ t, t / 32 = t₀ / 32 → ∀ ht : t < n, ∃ kt, (s.threads ⟨t, ht⟩).cont = .instr g :: kt ∧
++         (s.threads ⟨t, ht⟩).th.status = .running ∧
++         s.laneState t = .waiting ⟨(s.threads ⟨t, ht⟩).th, g.instr, g.site⟩) ∧
++      (∀ p ∈ ws, p.1 / 32 = t₀ / 32 ∧ ∃ hp : p.1 < n, p.2 = ⟨(s.threads ⟨p.1, hp⟩).th, g.instr, g.site⟩) ∧
++      (∀ t, t / 32 = t₀ / 32 → t < n → ∃ p ∈ ws, p.1 = t) ∧
++      (isBarS g = false → ∀ t, t / 32 = t₀ / 32 → t < n) := by
++  have hw0 : ∃ w₀, s.laneState t₀ = .waiting w₀ := by
++    cases hl : s.laneState t₀ with
++    | waiting w => exact ⟨w, rfl⟩
++    | _ => rw [group_of_not_waiting _ _ (by intro w hw; rw [hl] at hw; cases hw)] at hgrp; cases hgrp
++  obtain ⟨w₀, hl0⟩ := hw0
++  obtain ⟨ht0, g, k0, hc0, hrun0, hcol0, hw₀⟩ := laneState_waiting hl0
++  have hkind_of : ∀ (t : Fin n) (g' : GInstr) (k' : List Stmt), (s.threads t).cont = .instr g' :: k' →
++      g'.instr.collective?.isSome = true →
++      (isBflyFull g' = true ∨ isIdx0Full g' = true ∨ isBarS g' = true) := by
++    intro t g' k' hc hcol
++    have hcoll := (hinv.1 t).2.1
++    rw [hc] at hcoll
++    exact okI_coll (okI_head (s := .skip) hcoll) hcol
++  have hkind := hkind_of ⟨t₀, ht0⟩ g k0 hc0 hcol0
++  have hshf_of : ∀ (t : Fin n) (g' : GInstr) (k' : List Stmt), (s.threads t).cont = .instr g' :: k' →
++      isShfl g' = true → contShfls (s.threads t).cont = g' :: contShfls k' := by
++    intro t g' k' hc hb
++    rw [hc]; simp [contShfls, shfls, hb]
++  have hsh0 := hshf_of ⟨t₀, ht0⟩ g k0 hc0 (isShfl_of_kind hkind)
++  have hgmem : g ∈ shfls body := by
++    have hsuf := (hinv.1 ⟨t₀, ht0⟩).2.2.1
++    rw [hsh0] at hsuf
++    exact hsuf.subset (List.mem_cons_self)
++  set base := t₀ / 32 * 32 with hbase
++  have hnoex : ∀ t, t / 32 = t₀ / 32 → s.laneState t ≠ .exited := by
++    intro t htw
++    by_cases ht : t < n
++    · apply laneState_ne_exited2 hinv ht
++      rw [(hinv.2 ⟨t, ht⟩ ⟨t₀, ht0⟩ (by simpa using htw)), hsh0]
++      simp
++    · unfold SCTAConfig.laneState; rw [dif_neg ht]; simp
++  have hmemw := group_mem_waiting hgrp
++  have hsame := group_mem_sameWarp hgrp
++  -- a waiting lane of the warp is at `g`
++  have hat : ∀ t w, t / 32 = t₀ / 32 → s.laneState t = .waiting w →
++      ∃ (ht : t < n) (kt : List Stmt), (s.threads ⟨t, ht⟩).cont = .instr g :: kt ∧
++        (s.threads ⟨t, ht⟩).th.status = .running ∧ w = ⟨(s.threads ⟨t, ht⟩).th, g.instr, g.site⟩ := by
++    intro t w htw hlt
++    obtain ⟨ht, g', k', hc', hrun', hcol', hw'⟩ := laneState_waiting hlt
++    have hk' := hkind_of ⟨t, ht⟩ g' k' hc' hcol'
++    have hsh' := hshf_of ⟨t, ht⟩ g' k' hc' (isShfl_of_kind hk')
++    have hcmp := hinv.2 ⟨t, ht⟩ ⟨t₀, ht0⟩ htw
++    rw [hsh', hsh0] at hcmp
++    have hgg : g' = g := (List.cons.inj hcmp).1
++    subst hgg
++    exact ⟨ht, k', hc', hrun', hw'⟩
++  -- every present lane of the warp is in the group
++  have hall : ∀ t, t / 32 = t₀ / 32 → t < n → ∃ w, (t, w) ∈ ws := by
++    intro t htw ht
++    have heq : base + t % 32 = t := by omega
++    rcases hkind with hb | hi | hr
++    · obtain ⟨_, d, a, k, z, hgi, _, _, hz⟩ := isBflyFull_spec hb
++      have hmask : w₀.mask = some (2 ^ 32 - 1) := by
++        rw [hw₀]
++        simp only [Waiting.mask, hgi, Thread.int?, Thread.eval, Width.bits, Option.map_some]
++        rw [hz]; rfl
++      have := group_shfl_fullMask hgrp hl0 (by rw [hw₀]; exact hgi) hmask testBit_full
++        (fun l hl => hnoex _ (by omega)) (t % 32) (Nat.mod_lt _ (by omega))
++      rwa [heq] at this
++    · obtain ⟨_, d, a, z, hgi, hz⟩ := isIdx0Full_spec hi
++      have hmask : w₀.mask = some (2 ^ 32 - 1) := by
++        rw [hw₀]
++        simp only [Waiting.mask, hgi, Thread.int?, Thread.eval, Width.bits, Option.map_some]
++        rw [hz]; rfl
++      have := group_shfl_fullMask hgrp hl0 (by rw [hw₀]; exact hgi) hmask testBit_full
++        (fun l hl => hnoex _ (by omega)) (t % 32) (Nat.mod_lt _ (by omega))
++      rwa [heq] at this
++    · obtain ⟨_, a, b, hgi⟩ := isBarS_spec hr
++      have := group_bar_full hgrp hl0 (by rw [hw₀]; exact hgi) (t % 32) (Nat.mod_lt _ (by omega))
++        (by rw [heq]; exact laneState_ne_absent ht) (by rw [heq]; exact hnoex t htw)
++      rwa [heq] at this
++  refine ⟨g, hgmem, hkind, ?_, ?_, ?_, ?_⟩
++  · intro t htw ht
++    obtain ⟨w, hw⟩ := hall t htw ht
++    obtain ⟨ht', kt, hc, hrun, hwe⟩ := hat t w htw (hmemw _ hw)
++    refine ⟨kt, hc, hrun, ?_⟩
++    rw [hmemw _ hw, hwe]
++  · intro p hp
++    obtain ⟨ht, kt, _, _, hwe⟩ := hat p.1 p.2 (hsame p hp) (hmemw p hp)
++    exact ⟨hsame p hp, ht, hwe⟩
++  · intro t htw ht
++    obtain ⟨w, hw⟩ := hall t htw ht
++    exact ⟨_, hw, rfl⟩
++  · intro hnb t htw
++    have heq : base + t % 32 = t := by omega
++    rcases hkind with hb | hi | hr
++    · obtain ⟨_, d, a, k, z, hgi, _, _, hz⟩ := isBflyFull_spec hb
++      have hmask : w₀.mask = some (2 ^ 32 - 1) := by
++        rw [hw₀]
++        simp only [Waiting.mask, hgi, Thread.int?, Thread.eval, Width.bits, Option.map_some]
++        rw [hz]; rfl
++      obtain ⟨w, hw⟩ := group_shfl_fullMask hgrp hl0 (by rw [hw₀]; exact hgi) hmask testBit_full
++        (fun l hl => hnoex _ (by omega)) (t % 32) (Nat.mod_lt _ (by omega))
++      rw [heq] at hw
++      exact (laneState_waiting (hmemw _ hw)).1
++    · obtain ⟨_, d, a, z, hgi, hz⟩ := isIdx0Full_spec hi
++      have hmask : w₀.mask = some (2 ^ 32 - 1) := by
++        rw [hw₀]
++        simp only [Waiting.mask, hgi, Thread.int?, Thread.eval, Width.bits, Option.map_some]
++        rw [hz]; rfl
++      obtain ⟨w, hw⟩ := group_shfl_fullMask hgrp hl0 (by rw [hw₀]; exact hgi) hmask testBit_full
++        (fun l hl => hnoex _ (by omega)) (t % 32) (Nat.mod_lt _ (by omega))
++      rw [heq] at hw
++      exact (laneState_waiting (hmemw _ hw)).1
++    · rw [hr] at hnb; cases hnb
++
++
++/-! ## 6. The warp step at each kind of collective -/
++
++theorem perform_idx0 {L : Launch 𝕜} {sh : CTAShared 𝕜} {ws : List (Nat × Waiting 𝕜)} {base : Nat}
++    (hb : base % 32 = 0) {W : Nat → Waiting 𝕜} {d : Reg B32} {a m : Operand B32}
++    (hws : ∀ p ∈ ws, p.2 = W p.1 ∧ base ≤ p.1 ∧ p.1 < base + 32)
++    (hall : ∀ l < 32, ∃ p ∈ ws, p.1 = base + l)
++    (hI : ∀ t, base ≤ t → t < base + 32 → (W t).instr = .shfl .idx d none a (.imm 0) (.imm 31) m) :
++    performCollective L ws sh = .ok (ws.map (fun p => (p.1, (W p.1).th.set d ((W base).th.eval a))), sh) := by
++  obtain ⟨p0, hp0, hp0e⟩ := hall 0 (by omega)
++  cases ws with
++  | nil => cases hp0
++  | cons q ws' =>
++    have hq := hws q (by simp)
++    unfold performCollective
++    simp only [List.head?_cons]
++    rw [hq.1, hI q.1 hq.2.1 hq.2.2]
++    dsimp only
++    rw [filterMap_eq_map_of' _ (fun x : Nat × Waiting 𝕜 => (x.1 % 32, x.2.th.eval a)) _ (by
++      intro x hx
++      have hx' := hws x hx
++      simp [hx'.1, hI x.1 hx'.2.1 hx'.2.2])]
++    have hsrc : (q :: ws').map (fun x : Nat × Waiting 𝕜 => (x.1 % 32, x.2.th.eval a)) =
++        (q :: ws').map (fun x : Nat × Waiting 𝕜 => (x.1 % 32, (W x.1).th.eval a)) := by
++      apply List.map_congr_left
++      intro x hx
++      rw [(hws x hx).1]
++    rw [hsrc]
++    have hkey : ∀ x ∈ q :: ws', base ≤ x.1 ∧ x.1 < base + 32 := fun x hx => (hws x hx).2
++    rw [mapM_ok' _ (fun p : Nat × Waiting 𝕜 => (p.1, (W p.1).th.set d ((W base).th.eval a)))]
++    · rfl
++    · intro x hx
++      have hx' := hws x hx
++      have h0 : (W x.1).th.int? (Operand.imm 0 : Operand B32) = some 0 := by
++        simp only [Thread.int?, Thread.eval]; rfl
++      have h31 : (W x.1).th.int? (Operand.imm 31 : Operand B32) = some 31 := by
++        simp only [Thread.int?, Thread.eval]; rfl
++      have hmem : base + 0 ∈ (q :: ws').map Prod.fst := by
++        obtain ⟨p, hp, hpe⟩ := hall 0 (by omega)
++        exact List.mem_map.mpr ⟨p, hp, hpe⟩
++      have hlk := lookup_lane (fun t => (W t).th.eval a) base 0 hb (by omega) ((q :: ws').map Prod.fst)
++        (fun t ht => by
++          obtain ⟨p, hp, rfl⟩ := List.mem_map.mp ht
++          exact hkey p hp) hmem
++      rw [List.map_map] at hlk
++      rw [hx'.1, hI x.1 hx'.2.1 hx'.2.2]
++      have hlk' : (List.map (fun x : Nat × Waiting 𝕜 => (x.1 % 32, (W x.1).th.eval a)) (q :: ws')).lookup 0 =
++          some ((W base).th.eval a) := by
++        simpa [Function.comp_def] using hlk
++      simp only [h0, h31, show (0 : Int).toNat = 0 from rfl, show (31 : Int).toNat = 31 from rfl,
++        show 31 / 256 % 32 = 0 by decide, show 31 % 32 = 31 by decide, show 0 % 32 = 0 by decide,
++        Nat.and_zero, Nat.zero_and, Nat.zero_or, show (31 ^^^ 0) = 31 by decide,
++        show (31 &&& 31) = 31 by decide, Nat.zero_le, decide_true, ↓reduceIte, Int.toNat_natCast,
++        Int.toNat_zero]
++      rw [hlk']
++      rfl
++
++theorem perform_bar {L : Launch 𝕜} {sh sh' : CTAShared 𝕜} {ws : List (Nat × Waiting 𝕜)}
++    {ths : List (Nat × Thread 𝕜)} {q : Nat × Waiting 𝕜} {ws' : List (Nat × Waiting 𝕜)}
++    (hws : ws = q :: ws') {a : Operand B32} {b : Option (Operand B32)}
++    (hI : q.2.instr = .bar true a b)
++    (h : performCollective L ws sh = .ok (ths, sh')) :
++    ∃ bid, ths = ws.map (fun p => (p.1, { p.2.th with status := .atBar bid })) ∧
++      sh'.shared = sh.shared ∧ sh'.inflight = sh.inflight ∧ sh'.global = sh.global := by
++  subst hws
++  unfold performCollective at h
++  simp only [List.head?_cons] at h
++  rw [hI] at h
++  dsimp only at h
++  obtain ⟨ops, _, h⟩ := ebind_ok h
++  obtain ⟨_, h⟩ := eif_throw_ok h
++  cases hbid : q.2.barId? with
++  | none => rw [hbid] at h; simp [throw, throwThe, MonadExceptOf.throw] at h
++  | some bid =>
++    rw [hbid] at h; dsimp only at h
++    obtain ⟨_, h⟩ := eif_throw_ok h
++    obtain ⟨_, h⟩ := eif_throw_ok h
++    simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
++    obtain ⟨rfl, rfl⟩ := h
++    exact ⟨bid, by simp, rfl, rfl, rfl⟩
++
++
++theorem lookup_mem_warp {n : Nat} {t₀ : Nat} {ws : List (Nat × Waiting 𝕜)} {F : Nat → Thread 𝕜}
++    (hsame : ∀ p ∈ ws, p.1 / 32 = t₀ / 32) (hall : ∀ t, t / 32 = t₀ / 32 → t < n → ∃ p ∈ ws, p.1 = t) :
++    (∀ i : Fin n, i.val / 32 = t₀ / 32 → (ws.map fun p => (p.1, F p.1)).lookup i.val = some (F i.val)) ∧
++    (∀ i : Fin n, i.val / 32 ≠ t₀ / 32 → (ws.map fun p => (p.1, F p.1)).lookup i.val = none) := by
++  constructor
++  · intro i hiw
++    rw [lookup_map_fst]
++    obtain ⟨p, hp, hpe⟩ := hall i.val hiw i.isLt
++    rw [if_pos (List.mem_map.mpr ⟨p, hp, hpe⟩)]
++  · intro i hiw
++    rw [lookup_map_fst]
++    have hnm : i.val ∉ ws.map Prod.fst := by
++      intro hm
++      obtain ⟨p, hp, hpe⟩ := List.mem_map.mp hm
++      exact hiw (hpe ▸ hsame p hp)
++    rw [if_neg hnm]
++
++/-- What one warp step does under `WarpInv2`, for each of the three kinds of collective. -/
++theorem warp_step2 {body : Stmt} {n : Nat} {L : Launch 𝕜} {s : SCTAConfig 𝕜 n}
++    (hinv : WarpInv2 body s.threads)
++    {t₀ : Nat} {ws : List (Nat × Waiting 𝕜)} {ths : List (Nat × Thread 𝕜)} {sh' : CTAShared 𝕜}
++    (hgrp : group s.laneState t₀ = .ok (some ws))
++    (hexec : execWarp L ws s.sh = .ok (ths, sh')) :
++    ∃ g : GInstr, g ∈ shfls body ∧
++      (∀ i : Fin n, i.val / 32 ≠ t₀ / 32 → ths.lookup i.val = none) ∧
++      (∀ i : Fin n, i.val / 32 = t₀ / 32 →
++        (∃ kᵢ, (s.threads i).cont = .instr g :: kᵢ) ∧ (s.threads i).th.status = .running) ∧
++      ((∃ (d : Reg B32) (a : Operand B32) (k z : Int),
++          g.instr = .shfl .bfly d none a (.imm k) (.imm 31) (.imm z) ∧ 0 ≤ k ∧ k < 32 ∧ sh' = s.sh ∧
++          ∀ i : Fin n, i.val / 32 = t₀ / 32 → ∃ j : Fin n, j.val = t₀ / 32 * 32 + (i.val % 32 ^^^ k.toNat) ∧
++            ∃ th', ths.lookup i.val = some th' ∧
++              th'.regs = (s.threads i).th.regs.set d ((s.threads j).th.eval a) ∧
++              th'.status = .running ∧ th'.sharedBase = (s.threads i).th.sharedBase) ∨
++       (∃ (d : Reg B32) (a : Operand B32) (z : Int),
++          g.instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) ∧ sh' = s.sh ∧
++          ∀ i : Fin n, i.val / 32 = t₀ / 32 → ∃ j : Fin n, j.val = t₀ / 32 * 32 ∧
++            ∃ th', ths.lookup i.val = some th' ∧
++              th'.regs = (s.threads i).th.regs.set d ((s.threads j).th.eval a) ∧
++              th'.status = .running ∧ th'.sharedBase = (s.threads i).th.sharedBase) ∨
++       (∃ (a : Operand B32) (b : Option (Operand B32)),
++          g.instr = .bar true a b ∧ sh'.shared = s.sh.shared ∧ sh'.inflight = s.sh.inflight ∧
++          sh'.global = s.sh.global ∧
++          ∀ i : Fin n, i.val / 32 = t₀ / 32 → ∃ th' bid, ths.lookup i.val = some th' ∧
++            th'.regs = (s.threads i).th.regs ∧ th'.status = .atBar bid ∧
++            th'.sharedBase = (s.threads i).th.sharedBase)) := by
++  obtain ⟨g, hgmem, hkind, hlane, hwsP, hall, hpres⟩ := warp_info2 hinv hgrp
++  have ht0 : t₀ < n := by
++    cases hl : s.laneState t₀ with
++    | waiting w => exact (laneState_waiting hl).1
++    | _ => rw [group_of_not_waiting _ _ (by intro w hw; rw [hl] at hw; cases hw)] at hgrp; cases hgrp
++  set base := t₀ / 32 * 32 with hbase
++  have hb32 : base % 32 = 0 := by omega
++  let W : Nat → Waiting 𝕜 := fun t =>
++    if h : t < n then ⟨(s.threads ⟨t, h⟩).th, g.instr, g.site⟩ else ⟨(s.threads ⟨t₀, ht0⟩).th, g.instr, g.site⟩
++  have hws : ∀ p ∈ ws, p.2 = W p.1 ∧ base ≤ p.1 ∧ p.1 < base + 32 := by
++    intro p hp
++    obtain ⟨hpw, hp1, hpe⟩ := hwsP p hp
++    refine ⟨?_, by omega, by omega⟩
++    simp only [W, dif_pos hp1]; exact hpe
++  have hsame : ∀ p ∈ ws, p.1 / 32 = t₀ / 32 := fun p hp => (hwsP p hp).1
++  have hI : ∀ t, base ≤ t → t < base + 32 → (W t).instr = g.instr := by
++    intro t _ _; simp only [W]; split <;> rfl
++  have hstate : ∀ i : Fin n, i.val / 32 = t₀ / 32 →
++      (∃ kᵢ, (s.threads i).cont = .instr g :: kᵢ) ∧ (s.threads i).th.status = .running := by
++    intro i hiw
++    obtain ⟨kt, hc, hrun, _⟩ := hlane i.val hiw i.isLt
++    exact ⟨⟨kt, hc⟩, hrun⟩
++  obtain ⟨q, ws', rfl⟩ : ∃ q ws', ws = q :: ws' := by
++    obtain ⟨p, hp, _⟩ := hall t₀ rfl ht0
++    cases ws with
++    | nil => cases hp
++    | cons q ws' => exact ⟨q, ws', rfl⟩
++  have hq := hws q (by simp)
++  have hWi : ∀ i : Fin n, W i.val = ⟨(s.threads i).th, g.instr, g.site⟩ := by
++    intro i; simp only [W, dif_pos i.isLt]
++  refine ⟨g, hgmem, ?_⟩
++  rcases hkind with hbf | hix | hbr
++  · -- butterfly
++    obtain ⟨hguard, d, a, k, z, hgi, hk0, hk, hz⟩ := isBflyFull_spec hbf
++    have hallb : ∀ l < 32, ∃ p ∈ q :: ws', p.1 = base + l := by
++      intro l hl
++      have hlt := hpres (by rw [hbf] at *; simp [isBarS, hguard, hgi]) (base + l) (by omega)
++      exact hall _ (by omega) hlt
++    have hIb : ∀ t, base ≤ t → t < base + 32 → (W t).instr = .shfl .bfly d none a (.imm k) (.imm 31) (.imm z) := by
++      intro t h1 h2; rw [hI t h1 h2, hgi]
++    have hperf := perform_bfly (L := L) (sh := s.sh) hb32 hk0 hk hws hallb hIb
++    unfold execWarp at hexec
++    simp only [List.head?_cons] at hexec
++    rw [hq.1, hIb q.1 hq.2.1 hq.2.2] at hexec
++    dsimp only at hexec
++    split_ifs at hexec with hcl hhz
++    all_goals try (simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at hexec; done)
++    rw [hperf] at hexec
++    simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hexec
++    obtain ⟨rfl, rfl⟩ := hexec
++    rw [List.map_map]
++    let F : Nat → Thread 𝕜 := fun t =>
++      { ((W t).th.set d ((W (base + ((t % 32) ^^^ k.toNat))).th.eval a)) with
++        wg := (((W t).th.set d ((W (base + ((t % 32) ^^^ k.toNat))).th.eval a)).wg.note
++          ((((q :: ws').lookup t).map (·.instr)).getD .ret)) }
++    have hthsF : List.map ((fun x : Nat × Thread 𝕜 => (x.1, { x.2 with wg := (x.2.wg.note
++          ((((q :: ws').lookup x.1).map (·.instr)).getD .ret)) })) ∘
++        fun p : Nat × Waiting 𝕜 => (p.1, (W p.1).th.set d ((W (base + ((p.1 % 32) ^^^ k.toNat))).th.eval a)))
++        (q :: ws') = (q :: ws').map fun p => (p.1, F p.1) := by
++      apply List.map_congr_left; intro p _; rfl
++    rw [hthsF]
++    obtain ⟨hin, hout⟩ := lookup_mem_warp (F := F) hsame hall
++    refine ⟨hout, hstate, Or.inl ⟨d, a, k, z, hgi, hk0, hk, rfl, fun i hiw => ?_⟩⟩
++    have hkn : k.toNat < 2 ^ 5 := by simp only [Nat.reducePow]; omega
++    have hxor : i.val % 32 ^^^ k.toNat < 32 :=
++      Nat.xor_lt_two_pow (n := 5) (by simpa using Nat.mod_lt i.val (by omega : 32 > 0)) hkn
++    have hjt := hpres (by simp [isBarS, hguard, hgi]) (base + (i.val % 32 ^^^ k.toNat)) (by
++      have hx := hxor
++      generalize i.val % 32 ^^^ k.toNat = x at hx ⊢
++      omega)
++    refine ⟨⟨_, hjt⟩, rfl, F i.val, hin i hiw, ?_, ?_, ?_⟩
++    · simp only [F, W, dif_pos i.isLt, dif_pos hjt, Thread.set]
++    · simp only [F, W, dif_pos i.isLt, Thread.set]; exact (hstate i hiw).2
++    · simp only [F, W, dif_pos i.isLt, Thread.set]
++  · -- broadcast from lane 0
++    obtain ⟨hguard, d, a, z, hgi, hz⟩ := isIdx0Full_spec hix
++    have hallb : ∀ l < 32, ∃ p ∈ q :: ws', p.1 = base + l := by
++      intro l hl
++      have hlt := hpres (by simp [isBarS, hguard, hgi]) (base + l) (by omega)
++      exact hall _ (by omega) hlt
++    have hIb : ∀ t, base ≤ t → t < base + 32 → (W t).instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) := by
++      intro t h1 h2; rw [hI t h1 h2, hgi]
++    have hperf := perform_idx0 (L := L) (sh := s.sh) hb32 hws hallb hIb
++    unfold execWarp at hexec
++    simp only [List.head?_cons] at hexec
++    rw [hq.1, hIb q.1 hq.2.1 hq.2.2] at hexec
++    dsimp only at hexec
++    split_ifs at hexec with hcl hhz
++    all_goals try (simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at hexec; done)
++    rw [hperf] at hexec
++    simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hexec
++    obtain ⟨rfl, rfl⟩ := hexec
++    rw [List.map_map]
++    let F : Nat → Thread 𝕜 := fun t =>
++      { ((W t).th.set d ((W base).th.eval a)) with
++        wg := (((W t).th.set d ((W base).th.eval a)).wg.note
++          ((((q :: ws').lookup t).map (·.instr)).getD .ret)) }
++    have hthsF : List.map ((fun x : Nat × Thread 𝕜 => (x.1, { x.2 with wg := (x.2.wg.note
++          ((((q :: ws').lookup x.1).map (·.instr)).getD .ret)) })) ∘
++        fun p : Nat × Waiting 𝕜 => (p.1, (W p.1).th.set d ((W base).th.eval a)))
++        (q :: ws') = (q :: ws').map fun p => (p.1, F p.1) := by
++      apply List.map_congr_left; intro p _; rfl
++    rw [hthsF]
++    obtain ⟨hin, hout⟩ := lookup_mem_warp (F := F) hsame hall
++    refine ⟨hout, hstate, Or.inr (Or.inl ⟨d, a, z, hgi, rfl, fun i hiw => ?_⟩)⟩
++    have hjt : base < n := by
++      have := hpres (by simp [isBarS, hguard, hgi]) base (by omega)
++      exact this
++    refine ⟨⟨_, hjt⟩, rfl, F i.val, hin i hiw, ?_, ?_, ?_⟩
++    · simp only [F, W, dif_pos i.isLt, dif_pos hjt, Thread.set]
++    · simp only [F, W, dif_pos i.isLt, Thread.set]; exact (hstate i hiw).2
++    · simp only [F, W, dif_pos i.isLt, Thread.set]
++  · -- barrier
++    obtain ⟨hguard, a, b, hgi⟩ := isBarS_spec hbr
++    have hIq : q.2.instr = .bar true a b := by rw [hq.1, hI q.1 hq.2.1 hq.2.2, hgi]
++    unfold execWarp at hexec
++    simp only [List.head?_cons] at hexec
++    rw [hIq] at hexec
++    dsimp only at hexec
++    split_ifs at hexec with hcl hhz
++    all_goals try (simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at hexec; done)
++    cases hpc : performCollective L (q :: ws') s.sh with
++    | error e => rw [hpc] at hexec; simp [bind, Except.bind] at hexec
++    | ok r =>
++      obtain ⟨ths0, sh0⟩ := r
++      rw [hpc] at hexec
++      simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hexec
++      obtain ⟨rfl, rfl⟩ := hexec
++      obtain ⟨bid, rfl, h1, h2, h3⟩ := perform_bar rfl hIq hpc
++      rw [List.map_map]
++      let F : Nat → Thread 𝕜 := fun t =>
++        { (W t).th with status := .atBar bid, wg := (W t).th.wg.note ((((q :: ws').lookup t).map (·.instr)).getD .ret) }
++      have hthsF : List.map ((fun x : Nat × Thread 𝕜 => (x.1, { x.2 with wg := (x.2.wg.note
++            ((((q :: ws').lookup x.1).map (·.instr)).getD .ret)) })) ∘
++          fun p : Nat × Waiting 𝕜 => (p.1, { p.2.th with status := .atBar bid }))
++          (q :: ws') = (q :: ws').map fun p => (p.1, F p.1) := by
++        apply List.map_congr_left; intro p hp; simp only [Function.comp, F, (hws p hp).1]
++      rw [hthsF]
++      obtain ⟨hin, hout⟩ := lookup_mem_warp (F := F) hsame hall
++      refine ⟨hout, hstate, Or.inr (Or.inr ⟨a, b, hgi, h1, h2, h3, fun i hiw => ?_⟩)⟩
++      refine ⟨F i.val, bid, hin i hiw, ?_, rfl, ?_⟩
++      · simp only [F, W, dif_pos i.isLt]
++      · simp only [F, W, dif_pos i.isLt]
++
++
++/-! ## 7. Per-lane facts from a thread's derivation -/
++
++theorem symStmt_bar_inv {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
++    {R_env : Nat → Width → Prop} {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWrite} {e : Bool}
++    {a : Operand B32} {b : Option (Operand B32)}
++    (hs : SymStmt L tid envV M₀ R_env r (.instr g) r₁ ws e) (hg : g.instr = .bar true a b) :
++    ws = [] ∧ e = false ∧ r₁.base = r.base ∧
++      ∀ rf, r.DescribesVal envV M₀ rf → r₁.DescribesVal envV M₀ rf := by
++  generalize hS : Stmt.instr g = S at hs
++  induction hs with
++  | instr_pure _ _ hnbar => cases hS; exact absurd hg (hnbar _ _ _)
++  | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_bar hgi => cases hS; exact ⟨rfl, rfl, rfl, fun _ h => h⟩
++  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
++  | instr_st hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
++  | weaken hbase hpost _ ih =>
++    obtain ⟨h1, h2, h3, h4⟩ := ih hS
++    exact ⟨h1, h2, hbase.trans h3, fun rf hrf => hpost rf (h4 rf hrf)⟩
++  | skip => cases hS
++  | seq => cases hS
++  | ite_true => cases hS
++  | ite_false => cases hS
++  | ite_merge => cases hS
++  | doWhile_base => cases hS
++  | doWhile_step => cases hS
++
++theorem symStmt_stsh_inv {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
++    {R_env : Nat → Width → Prop} {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWrite} {e : Bool}
++    {t : ITy} {a : Address Space.shared.addrTy} {v : Operand B32}
++    (hs : SymStmt L tid envV M₀ R_env r (.instr g) r₁ ws e) (hg : g.instr = .st .shared t .w32 a v) :
++    (∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
++        th.addrIn? .shared a = some p → envV (.warpValue g.site 3 1) = some (.int p)) ∧
++      (r.opnd v).evalVal envV M₀ = envV (.warpValue g.site 3 0) := by
++  generalize hS : Stmt.instr g = S at hs
++  induction hs with
++  | instr_pure _ _ _ hnstsh => cases hS; exact absurd hg (hnstsh _ _ _ _)
++  | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_stsh hgi hguard haddr hval =>
++    cases hS; rw [hg] at hgi; cases hgi; exact ⟨haddr, hval⟩
++  | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
++  | instr_st hgi hsp => cases hS; rw [hg] at hgi; cases hgi; rcases hsp with h | h <;> cases h
++  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
++  | weaken _ _ _ ih => exact ih hS
++  | skip => cases hS
++  | seq => cases hS
++  | ite_true => cases hS
++  | ite_false => cases hS
++  | ite_merge => cases hS
++  | doWhile_base => cases hS
++  | doWhile_step => cases hS
++
++theorem symStmt_ldsh_inv {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
++    {R_env : Nat → Width → Prop} {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWrite} {e : Bool}
++    {t : ITy} {d : Reg B32} {a : Address Space.shared.addrTy}
++    (hs : SymStmt L tid envV M₀ R_env r (.instr g) r₁ ws e) (hg : g.instr = .ld .shared t .w32 d a) :
++    ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
++        th.addrIn? .shared a = some p → envV (.warpValue g.site 2 1) = some (.int p) := by
++  generalize hS : Stmt.instr g = S at hs
++  induction hs with
++  | instr_pure _ _ _ _ hnldsh => cases hS; exact absurd hg (hnldsh _ _ _)
++  | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_ldsh hgi hguard haddr => cases hS; rw [hg] at hgi; cases hgi; exact haddr
++  | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
++  | instr_st hgi hsp => cases hS; rw [hg] at hgi; cases hgi
++  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
++  | weaken _ _ _ ih => exact ih hS
++  | skip => cases hS
++  | seq => cases hS
++  | ite_true => cases hS
++  | ite_false => cases hS
++  | ite_merge => cases hS
++  | doWhile_base => cases hS
++  | doWhile_step => cases hS
++
++
++theorem exec_stsh_store {L : Launch 𝕜} {tid : Nat} {t : ITy} {a : Address Space.shared.addrTy}
++    {v : Operand B32} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
++    (h : exec L tid (.st .shared t .w32 a v) th sh = .next th' sh') :
++    ∃ p q x, th.addrIn? .shared a = some p ∧ L.placeOf tid .shared p t.width.bytes = some q ∧
++      Val.chop Width.w32 t.width (th.eval v) = some x ∧ sh'.shared = sh.shared.store q t.width x := by
++  cases hp : th.addrIn? .shared a with
++  | none => simp [exec, hp] at h
++  | some p =>
++    cases hq : L.placeOf tid .shared p t.width.bytes with
++    | none => simp [exec, hp, hq, withSome] at h
++    | some q =>
++      cases hx : Val.chop Width.w32 t.width (th.eval v) with
++      | none =>
++        simp [exec, hp, hq, hx, withSome, Launch.spaceAt] at h
++        split_ifs at h
++      | some x =>
++        cases hw : sh.write .shared q t.width x with
++        | none =>
++          simp [exec, hp, hq, hx, hw, withSome, Launch.spaceAt] at h
++          split_ifs at h
++        | some sh2 =>
++          simp [exec, hp, hq, hx, hw, withSome, Launch.spaceAt] at h
++          split_ifs at h
++          obtain ⟨rfl, rfl⟩ := h
++          refine ⟨p, q, x, rfl, hq, rfl, ?_⟩
++          simp only [CTAShared.write, CTAShared.store, Option.some.injEq] at hw
++          subst hw; rfl
++
++theorem okI_ldsh {gi : GInstr} (hok : okI gi = true) {t : ITy} {d : Reg B32} {a : Address Space.shared.addrTy}
++    (hgi : gi.instr = .ld .shared t .w32 d a) : t.width = .w32 := by
++  simp only [okI, Bool.or_eq_true, Bool.and_eq_true] at hok
++  rcases hok with ((((⟨hn, _⟩ | hs) | hl) | hb) | hi) | hr
++  · rw [hgi] at hn; simp [instrIsNoCollAsync] at hn
++  · obtain ⟨_, _, _, h, _⟩ := isStSh32_spec hs; rw [hgi] at h; cases h
++  · obtain ⟨t', _, _, h, ht⟩ := isLdSh32_spec hl; rw [hgi] at h; cases h; exact ht
++  · obtain ⟨_, _, _, _, _, h, _⟩ := isBflyFull_spec hb; rw [hgi] at h; cases h
++  · obtain ⟨_, _, _, _, h, _⟩ := isIdx0Full_spec hi; rw [hgi] at h; cases h
++  · obtain ⟨_, _, _, h⟩ := isBarS_spec hr; rw [hgi] at h; cases h
++
++section Lane2
++
++variable {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
++  {R_env : Nat → Width → Prop} {r_init r_final : SymRegs} {body : Stmt}
++  {W_all : List SymGlobalWrite} {e : Bool}
++
++/-- After the warp step at a barrier, a lane satisfies its thread invariant one statement further on. -/
++theorem lane_after_bar
++    (hinit : ∀ rf : RegFile 𝕜,
++      r_init.DescribesVal envV M₀ rf ∧
++      r_init.BaseReadsVal envV M₀ { pc := 0, regs := rf, status := .running, sharedBase := L.sharedBase tid })
++    (hbody : SymStmt L tid envV M₀ R_env r_init body r_final W_all e)
++    {σ : SymRegs × (SymGlobalWrite → Prop)} {st : SThread 𝕜}
++    (hinv : (hbody.toThreadSim hinit).inv σ st)
++    {g : GInstr} {kᵢ : List Stmt} {a : Operand B32} {b : Option (Operand B32)}
++    (hc : st.cont = .instr g :: kᵢ) (hgi : g.instr = .bar true a b)
++    {th' : Thread 𝕜} (hregs : th'.regs = st.th.regs) (hstat : th'.status ≠ .exited)
++    (hsb : th'.sharedBase = st.th.sharedBase) :
++    ∃ σ', (hbody.toThreadSim hinit).inv σ' { th := th', cont := kᵢ } ∧ ∀ sw, σ'.2 sw ↔ σ.2 sw := by
++  obtain ⟨ws_rem, hr, hbase, _, hcont, hsub, hcov⟩ := hinv
++  rw [hc] at hcont
++  cases hcont with
++  | @cons _ r₁ _ _ _ ws₁ ws₂ _ _ hs hk =>
++    obtain ⟨hws1, _, hb1, hpost⟩ := symStmt_bar_inv hs hgi
++    subst hws1
++    refine ⟨(r₁, σ.2), ⟨ws₂, ?_, ?_, ?_, hk, ?_, ?_⟩, fun _ => Iff.rfl⟩
++    · apply hpost; rw [hregs]; exact hr
++    · exact baseReadsVal_congr hbase hb1 hsb
++    · intro hex; exact absurd hex hstat
++    · intro sw hsw; exact hsub sw (by simpa using hsw)
++    · intro sw hsw a' hrun
++      rcases hcov sw hsw a' hrun with h | h
++      · exact Or.inl h
++      · exact Or.inr (by simpa using h)
++
++/-- A shared store by a lane keeps `ShDes D` when the kernel designates the stored value. -/
++theorem lane_store
++    (hinit : ∀ rf : RegFile 𝕜,
++      r_init.DescribesVal envV M₀ rf ∧
++      r_init.BaseReadsVal envV M₀ { pc := 0, regs := rf, status := .running, sharedBase := L.sharedBase tid })
++    (hbody : SymStmt L tid envV M₀ R_env r_init body r_final W_all e)
++    {σ : SymRegs × (SymGlobalWrite → Prop)} {st : SThread 𝕜}
++    (hinv : (hbody.toThreadSim hinit).inv σ st)
++    {g : GInstr} {kᵢ : List Stmt} {t : ITy} {a : Address Space.shared.addrTy} {v : Operand B32}
++    (hc : st.cont = .instr g :: kᵢ) (hgi : g.instr = .st .shared t .w32 a v) (htw : t.width = .w32)
++    {D : Nat → Option (Val 𝕜)}
++    (hst : ∀ p q : Nat, envV (.warpValue g.site 3 1) = some (.int p) → L.placeOf tid .shared p 4 = some q →
++      D q = envV (.warpValue g.site 3 0))
++    {sh sh' : CTAShared 𝕜} {th' : Thread 𝕜} (hD : ShDes D sh.shared)
++    (he : exec L tid (.st .shared t .w32 a v) st.th sh = .next th' sh') :
++    ShDes D sh'.shared := by
++  obtain ⟨ws_rem, hr, hbase, _, hcont, _, _⟩ := hinv
++  rw [hc] at hcont
++  cases hcont with
++  | cons _ hs _ =>
++    obtain ⟨haddr, hval⟩ := symStmt_stsh_inv hs hgi
++    obtain ⟨p, q, x, hp, hq, hx, hsh'⟩ := exec_stsh_store he
++    rw [htw, Val.chop_self] at hx
++    cases hx
++    rw [hsh', htw]
++    apply shDes_store hD
++    intro u hu
++    have hD' := hst p q (haddr _ p hr hbase hp) (by rw [htw] at hq; exact hq)
++    rw [hD', ← hval] at hu
++    exact (SymRegs.DescribesVal.opnd hr hbase v).direct u hu
++
++/-- Under `ShDes D`, a lane's shared load reads the value the kernel designates for its cell. -/
++theorem lane_load
++    (hinit : ∀ rf : RegFile 𝕜,
++      r_init.DescribesVal envV M₀ rf ∧
++      r_init.BaseReadsVal envV M₀ { pc := 0, regs := rf, status := .running, sharedBase := L.sharedBase tid })
++    (hbody : SymStmt L tid envV M₀ R_env r_init body r_final W_all e)
++    {σ : SymRegs × (SymGlobalWrite → Prop)} {st : SThread 𝕜}
++    (hinv : (hbody.toThreadSim hinit).inv σ st)
++    {gi : GInstr} {kᵢ : List Stmt} (hc : st.cont = .instr gi :: kᵢ) (hok : okI gi = true)
++    {D : Nat → Option (Val 𝕜)}
++    (hld : ∀ (t : ITy) (d : Reg B32) (a : Address Space.shared.addrTy) (p q : Nat),
++      gi.instr = .ld .shared t .w32 d a →
++      envV (.warpValue gi.site 2 1) = some (.int p) → L.placeOf tid .shared p 4 = some q →
++      D q = envV (.warpValue gi.site 2 0))
++    {sh : CTAShared 𝕜} (hD : ShDes D sh.shared) :
++    ShLoadAt L tid envV gi st.th sh := by
++  intro t d a p q v v' hgi hp hq hload hw u hu
++  obtain ⟨ws_rem, hr, hbase, _, hcont, _, _⟩ := hinv
++  rw [hc] at hcont
++  cases hcont with
++  | cons _ hs _ =>
++    have haddr := symStmt_ldsh_inv hs hgi
++    have htw := okI_ldsh hok hgi
++    rw [htw] at hq hload
++    have hrd := load_of_shDes hD hload
++    have hcell := (hD q _ hrd).2
++    simp only [ITy.widen, htw, ↓reduceIte, Option.some.injEq] at hw
++    subst hw
++    have hDq := hld t d a p q hgi (haddr _ p hr hbase hp) hq
++    rw [← hDq] at hu
++    exact hcell u hu
++
++end Lane2
++
++
++/-! ## 8. The CTA-level obligation -/
++
++/-- `CTAAuxSound` for a kernel whose warp collectives are unguarded full-warp butterfly shuffles,
++full-warp broadcasts from lane 0 and `bar.sync`, on its top-level sequence (no `ret` before one),
++whose shared-memory accesses are 32-bit `ld.shared` / `st.shared`, with no async copies. `D` gives
++each shared cell its value for the whole run: every store writes the designated value of its cell
++(`hst`) and every load reads its cell's (`hld`); `hpart` and `hidx` give each lane's incoming
++shuffle value its source lane's outgoing one. -/
++def CTAAuxSound.ofShared {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
++    {R_env : Fin n → Nat → Width → Prop} {W_all : Fin n → List SymGlobalWrite} {body : Stmt}
++    {r_init r_final : Fin n → SymRegs} {e : Fin n → Bool}
++    (hinit : ∀ (i : Fin n) (rf : RegFile 𝕜),
++      (r_init i).DescribesVal (envV i) M₀ rf ∧
++      (r_init i).BaseReadsVal (envV i) M₀
++        { pc := 0, regs := rf, status := .running, sharedBase := L.sharedBase i.val })
++    (hbody : ∀ i : Fin n, SymStmt L i.val (envV i) M₀ (R_env i) (r_init i) body (r_final i) (W_all i) (e i))
++    (D : Nat → Option (Val 𝕜))
++    (hspine : contOK [body] = true) (hcollb : collOK2 body = true)
++    (hpart : ∀ g ∈ shfls body, ∀ (d : Reg B32) (a : Operand B32) (k : Int) (m : Operand B32),
++      g.instr = .shfl .bfly d none a (.imm k) (.imm 31) m →
++      ∀ i j : Fin n, j.val = i.val / 32 * 32 + (i.val % 32 ^^^ k.toNat) →
++        envV i (.warpValue g.site 0 0) = envV j (.warpValue g.site 1 0))
++    (hidx : ∀ g ∈ shfls body, ∀ (d : Reg B32) (a : Operand B32) (m : Operand B32),
++      g.instr = .shfl .idx d none a (.imm 0) (.imm 31) m →
++      ∀ i j : Fin n, j.val = i.val / 32 * 32 →
++        envV i (.warpValue g.site 0 0) = envV j (.warpValue g.site 1 0))
++    (hst : ∀ (i : Fin n) (g : GInstr) (t : ITy) (a : Address Space.shared.addrTy) (v : Operand B32)
++      (p q : Nat), g.instr = .st .shared t .w32 a v →
++      envV i (.warpValue g.site 3 1) = some (.int p) → L.placeOf i.val .shared p 4 = some q →
++      D q = envV i (.warpValue g.site 3 0))
++    (hld : ∀ (i : Fin n) (g : GInstr) (t : ITy) (d : Reg B32) (a : Address Space.shared.addrTy)
++      (p q : Nat), g.instr = .ld .shared t .w32 d a →
++      envV i (.warpValue g.site 2 1) = some (.int p) → L.placeOf i.val .shared p 4 = some q →
++      D q = envV i (.warpValue g.site 2 0)) :
++    CTAAuxSound L envV M₀ R_env W_all body (fun i => (hbody i).toThreadSim (hinit i)) where
++  localInv loc := loc.inflight = [] ∧ ShDes D loc.shared
++  init_local := ⟨rfl, shDes_empty D⟩
++  thread_local := fun s i σ t' sh' hinv hcta hloc hstep => by
++    obtain ⟨hinf, hsh⟩ := thread_step2 hcta hstep
++    refine ⟨hinf.trans hloc.1, ?_⟩
++    rcases hsh with h | ⟨g, k, t, a, v, th', hc, hgi, htw, he⟩
++    · show ShDes D sh'.shared
++      rw [h]; exact hloc.2
++    · exact lane_store (hinit i) (hbody i) hinv hc hgi htw
++        (fun p q h1 h2 => hst i g t a v p q hgi h1 h2) hloc.2 he
++  thread_sh := fun s σ i hinvs hcta hloc _ gi k hc => by
++    have hcoll := (hcta.1 i).2.1
++    rw [hc] at hcoll
++    exact lane_load (hinit i) (hbody i) (hinvs i) hc (okI_head (s := .skip) hcoll)
++      (fun t d a p q hgi h1 h2 => hld i gi t d a p q hgi h1 h2) hloc.2
++  bar_local := fun _ _ hloc _ => hloc
++  cluster_local := fun _ hloc _ => hloc
++  ctaInv := WarpInv2 body
++  warp_sound := fun s σ t₀ ws ths sh' hloc hinv hcta hgrp _ hexec => by
++    obtain ⟨g, hgmem, hout, hstate, hk⟩ := warp_step2 hcta hgrp hexec
++    have hkeep : ∀ i : Fin n, i.val / 32 ≠ t₀ / 32 →
++        ∃ σi : SymRegs × (SymGlobalWrite → Prop),
++          ((hbody i).toThreadSim (hinit i)).inv σi (match ths.lookup i.val with
++            | some th => { th := th, cont := (s.threads i).cont.tail }
++            | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
++      intro i hiw; rw [hout i hiw]; exact ⟨σ i, hinv i, fun _ => Iff.rfl⟩
++    rcases hk with ⟨d, a, k, z, hgi, hk0, hk, hsh, hin⟩ | ⟨d, a, z, hgi, hsh, hin⟩ |
++        ⟨a, b, hgi, h1, h2, h3, hin⟩
++    · subst hsh
++      refine ⟨rfl, hloc, ?_⟩
++      have hlane : ∀ i : Fin n, ∃ σi : SymRegs × (SymGlobalWrite → Prop),
++          ((hbody i).toThreadSim (hinit i)).inv σi (match ths.lookup i.val with
++            | some th => { th := th, cont := (s.threads i).cont.tail }
++            | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
++        intro i
++        by_cases hiw : i.val / 32 = t₀ / 32
++        · obtain ⟨j, hj, th', hlk, hregs, hstat, hsb⟩ := hin i hiw
++          obtain ⟨⟨kᵢ, hc⟩, _⟩ := hstate i hiw
++          rw [hlk]
++          simp only [hc, List.tail_cons]
++          have hkn : k.toNat < 2 ^ 5 := by simp only [Nat.reducePow]; omega
++          have hxor : i.val % 32 ^^^ k.toNat < 32 :=
++            Nat.xor_lt_two_pow (n := 5) (by simpa using Nat.mod_lt i.val (by omega : 32 > 0)) hkn
++          have hjw : j.val / 32 = t₀ / 32 := by
++            rw [hj]; have hx := hxor
++            generalize i.val % 32 ^^^ k.toNat = x at hx ⊢; omega
++          obtain ⟨⟨kj, hcj⟩, _⟩ := hstate j hjw
++          have hsrc := lane_src (hinit j) (hbody j) (hinv j) hcj hgi
++          have hpe := hpart g hgmem d a k (.imm z) hgi i j (by rw [hj]; omega)
++          exact lane_after_shfl (hinit i) (hbody i) (hinv i) hc hgi hregs hstat hsb
++            (fun u hu => by rw [hpe] at hu; exact hsrc u hu)
++        · exact hkeep i hiw
++      choose σ' hσ' using hlane
++      exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
++    · subst hsh
++      refine ⟨rfl, hloc, ?_⟩
++      have hlane : ∀ i : Fin n, ∃ σi : SymRegs × (SymGlobalWrite → Prop),
++          ((hbody i).toThreadSim (hinit i)).inv σi (match ths.lookup i.val with
++            | some th => { th := th, cont := (s.threads i).cont.tail }
++            | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
++        intro i
++        by_cases hiw : i.val / 32 = t₀ / 32
++        · obtain ⟨j, hj, th', hlk, hregs, hstat, hsb⟩ := hin i hiw
++          obtain ⟨⟨kᵢ, hc⟩, _⟩ := hstate i hiw
++          rw [hlk]
++          simp only [hc, List.tail_cons]
++          have hjw : j.val / 32 = t₀ / 32 := by rw [hj]; omega
++          obtain ⟨⟨kj, hcj⟩, _⟩ := hstate j hjw
++          have hsrc := lane_src (hinit j) (hbody j) (hinv j) hcj hgi
++          have hpe := hidx g hgmem d a (.imm z) hgi i j (by rw [hj, hiw])
++          exact lane_after_shfl (hinit i) (hbody i) (hinv i) hc hgi hregs hstat hsb
++            (fun u hu => by rw [hpe] at hu; exact hsrc u hu)
++        · exact hkeep i hiw
++      choose σ' hσ' using hlane
++      exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
++    · refine ⟨h3, ⟨h2.trans hloc.1, by show ShDes D sh'.shared; rw [h1]; exact hloc.2⟩, ?_⟩
++      have hlane : ∀ i : Fin n, ∃ σi : SymRegs × (SymGlobalWrite → Prop),
++          ((hbody i).toThreadSim (hinit i)).inv σi (match ths.lookup i.val with
++            | some th => { th := th, cont := (s.threads i).cont.tail }
++            | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
++        intro i
++        by_cases hiw : i.val / 32 = t₀ / 32
++        · obtain ⟨th', bid, hlk, hregs, hstat, hsb⟩ := hin i hiw
++          obtain ⟨⟨kᵢ, hc⟩, _⟩ := hstate i hiw
++          rw [hlk]
++          simp only [hc, List.tail_cons]
++          exact lane_after_bar (hinit i) (hbody i) (hinv i) hc hgi hregs (by rw [hstat]; simp) hsb
++        · exact hkeep i hiw
++      choose σ' hσ' using hlane
++      exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
++  pair_sound := fun s σ t₀ ws sh' _ _ hcta hgrp hpair => by
++    rw [pairEarly_none2 hcta hgrp] at hpair; cases hpair
++  async_sound := fun _ _ j op _ _ hloc _ hin _ _ => by
++    rw [hloc.1] at hin; simp at hin
++  clc_local := fun _ _ _ _ _ _ _ hloc hin _ => by
++    rw [hloc.1] at hin; simp at hin
++  init_cta := fun ths hth => by
++    refine ⟨fun i => ?_, fun i j _ => by rw [(hth i).1, (hth j).1]⟩
++    rw [(hth i).1]
++    refine ⟨hspine, by simp [hcollb], by simp [contShfls], fun hex => by rw [(hth i).2] at hex; cases hex⟩
++  thread_cta := fun s i σ t' sh' _ hcta hstep => by
++    obtain ⟨hall, heq⟩ := hcta
++    simp only [SCTAConfig.step?] at hstep
++    split_ifs at hstep with hrun
++    have hunguarded : ∀ g k, (s.threads i).cont = .instr g :: k → isShfl g = true → g.guard = none := by
++      intro g k hc hsh
++      have hcoll := (hall i).2.1
++      rw [hc] at hcoll
++      exact okI_guard (okI_head (s := .skip) hcoll) hsh
++    obtain ⟨hok', hsh', hex'⟩ := sexec_keeps (hall i).1 hunguarded hrun hstep
++    have hcoll' := sexec_keeps_coll2 (hall i).2.1 hstep
++    have key : ∀ j, contShfls ((upd s.threads i t') j).cont = contShfls (s.threads j).cont := by
++      intro j
++      by_cases hj : j = i
++      · subst hj; simp only [upd, ↓reduceIte]; exact hsh'
++      · simp only [upd, hj, ↓reduceIte]
++    refine ⟨fun j => ?_, fun j1 j2 hw => by rw [key j1, key j2]; exact heq j1 j2 hw⟩
++    by_cases hj : j = i
++    · subst hj
++      simp only [upd, ↓reduceIte]
++      exact ⟨hok', hcoll', hsh' ▸ (hall j).2.2.1, hex'⟩
++    · simp only [upd, hj, ↓reduceIte]; exact hall j
++  bar_cta := fun s key hcta _ => by
++    obtain ⟨hall, heq⟩ := hcta
++    have hc : ∀ j, ((s.releaseBar L key).threads j).cont = (s.threads j).cont := by
++      intro j; simp only [SCTAConfig.releaseBar]; split <;> rfl
++    refine ⟨fun j => ?_, fun j1 j2 hw => by rw [hc j1, hc j2]; exact heq j1 j2 hw⟩
++    rw [hc j]
++    refine ⟨(hall j).1, (hall j).2.1, (hall j).2.2.1, fun hex => ?_⟩
++    simp only [SCTAConfig.releaseBar] at hex
++    split at hex
++    · simp [SCTAConfig.setStatus] at hex
++    · exact (hall j).2.2.2 hex
++  async_cta := fun s rs hcta => by
++    obtain ⟨hall, heq⟩ := hcta
++    have hc : ∀ j, (s.setRegs rs j).cont = (s.threads j).cont ∧
++        (s.setRegs rs j).th.status = (s.threads j).th.status := by
++      intro j; simp only [SCTAConfig.setRegs]; split <;> exact ⟨rfl, rfl⟩
++    refine ⟨fun j => ?_, fun j1 j2 hw => by rw [(hc j1).1, (hc j2).1]; exact heq j1 j2 hw⟩
++    rw [(hc j).1, (hc j).2]; exact hall j
++  pair_cta := fun s t₀ ws sh' hcta hgrp hpair => by
++    rw [pairEarly_none2 hcta hgrp] at hpair; cases hpair
++  warp_cta := fun s σ t₀ ws ths sh' _ hcta hgrp _ hexec => by
++    obtain ⟨g, hgmem, hout, hstate, hk⟩ := warp_step2 hcta hgrp hexec
++    have hcta' := hcta
++    obtain ⟨hall, heq⟩ := hcta'
++    have hpost : ∀ i : Fin n, i.val / 32 = t₀ / 32 → ∃ kᵢ th',
++        (s.threads i).cont = .instr g :: kᵢ ∧ ths.lookup i.val = some th' ∧ th'.status ≠ .exited := by
++      intro i hiw
++      obtain ⟨⟨kᵢ, hc⟩, _⟩ := hstate i hiw
++      rcases hk with ⟨d, a, k, z, hgi, _, _, _, hin⟩ | ⟨d, a, z, hgi, _, hin⟩ | ⟨a, b, hgi, _, _, _, hin⟩
++      · obtain ⟨_, _, th', hlk, _, hstat, _⟩ := hin i hiw
++        exact ⟨kᵢ, th', hc, hlk, by rw [hstat]; simp⟩
++      · obtain ⟨_, _, th', hlk, _, hstat, _⟩ := hin i hiw
++        exact ⟨kᵢ, th', hc, hlk, by rw [hstat]; simp⟩
++      · obtain ⟨th', bid, hlk, _, hstat, _⟩ := hin i hiw
++        exact ⟨kᵢ, th', hc, hlk, by rw [hstat]; simp⟩
++    have hg : isShfl g = true := by
++      rcases hk with ⟨d, a, k, z, hgi, _⟩ | ⟨d, a, z, hgi, _⟩ | ⟨a, b, hgi, _⟩ <;> simp [isShfl, hgi]
++    have hshl : ∀ i : Fin n, i.val / 32 = t₀ / 32 →
++        contShfls (match ths.lookup i.val with
++          | some th => ({ th := th, cont := (s.threads i).cont.tail } : SThread 𝕜)
++          | none => s.threads i).cont = (contShfls (s.threads i).cont).tail := by
++      intro i hiw
++      obtain ⟨kᵢ, th', hc, hlk, _⟩ := hpost i hiw
++      rw [hlk]; simp [hc, contShfls, shfls, hg]
++    refine ⟨fun i => ?_, fun i j hij => ?_⟩
++    · dsimp only
++      by_cases hiw : i.val / 32 = t₀ / 32
++      · obtain ⟨kᵢ, th', hc, hlk, hstat⟩ := hpost i hiw
++        have h1 := hall i
++        rw [hc] at h1
++        obtain ⟨hok, hco, hsuf, _⟩ := h1
++        rw [hlk]
++        simp only [hc, List.tail_cons]
++        simp only [contOK, Bool.and_eq_true] at hok
++        simp only [List.all_cons, Bool.and_eq_true] at hco
++        refine ⟨hok.2, hco.2, ?_, fun hex => absurd hex hstat⟩
++        simp only [contShfls, shfls, hg, ↓reduceIte, List.singleton_append] at hsuf
++        exact (List.suffix_cons _ _).trans hsuf
++      · rw [hout i hiw]; exact hall i
++    · dsimp only
++      by_cases hiw : i.val / 32 = t₀ / 32
++      · have hjw : j.val / 32 = t₀ / 32 := hij ▸ hiw
++        exact (hshl i hiw).trans ((congrArg List.tail (heq i j hij)).trans (hshl j hjw).symm)
++      · have hjw : j.val / 32 ≠ t₀ / 32 := fun h => hiw (hij.trans h)
++        rw [hout i hiw, hout j hjw]
++        exact heq i j hij
++
 +
 +end PtxSem.Symbolic.Reconstruct.WarpBfly

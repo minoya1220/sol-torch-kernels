@@ -38,6 +38,11 @@ theorem pathExecD_grid_finalMem
     (henv : ∀ c i, EnvExtends L E.ntid c i (envV c i))
     (hshfl : ∀ c i site T, D.shfls.lookup site = some T →
       T.evalVal (envV c i) M₀ = envV c i (.warpValue site 1 0))
+    (hldsh : ∀ c i site A, D.ldsh.lookup site = some A →
+      A.evalVal (envV c i) M₀ = envV c i (.warpValue site 2 1))
+    (hstsh : ∀ c i site A V, D.stsh.lookup site = some (A, V) →
+      A.evalVal (envV c i) M₀ = envV c i (.warpValue site 3 1) ∧
+        V.evalVal (envV c i) M₀ = envV c i (.warpValue site 3 0))
     (hpart : ∀ c, ∀ g ∈ shfls body, ∀ (d : Reg B32) (a : Operand B32) (k : Int) (m : Operand B32),
       g.instr = .shfl .bfly d none a (.imm k) (.imm 31) m →
       ∀ i j : Fin E.ntid, j.val = i.val / 32 * 32 + (i.val % 32 ^^^ k.toNat) →
@@ -73,7 +78,7 @@ theorem pathExecD_grid_finalMem
       g_f.global.rd a = M₀.rd a) := by
   have sd : ∀ c i, SymStmt (L.cta c.val) i.val (envV c i) M₀ (readsFootprint (envV c i) M₀ (res c i).reads)
       initPureRegs0.toSymRegs body (res c i).regs.toSymRegs (res c i).writes (res c i).mayExit :=
-    fun c i => pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i (henv c i) (hshfl c i) (hce c i)
+    fun c i => pathExecD_sound hps hL hcluster hbx hby hbz hbsize c i (henv c i) (hshfl c i) (hldsh c i) (hstsh c i) (hce c i)
       (hdec c i) (hcert c i) (hfitM0 c i) (hstv c i) (hite c i)
   have hinit : ∀ c i (rf : RegFile 𝕜),
       initPureRegs0.toSymRegs.DescribesVal (envV c i) M₀ rf ∧
