@@ -1,6 +1,6 @@
 # Formal verification of elementwise kernels with TensorLean
 
-105 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
+120 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
 for every launch shape that meets the preconditions below, to write each output element from exactly
 its own input elements, in every row and window including the partial last one, with nothing else in
 memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), 25 ops compiled for fp32
@@ -11,7 +11,7 @@ sub, mul, div, maximum, minimum) compiled twice more: with the second input broa
 are also proved with either input broadcast in bf16 and in fp16 (16 kernels). add, sub, mul, div,
 maximum and minimum are also proved in the vector-width-1 build that the builder launches when a row
 has one element, in fp32, bf16 and fp16 (18 kernels; in bf16 and fp16 maximum and minimum are proved
-only in this build). How far the stored value is checked against the PyTorch op differs. For bf16 and
+only in this build), and the 15 fp32 one-input ops are proved in their vector-width-1 build too. How far the stored value is checked against the PyTorch op differs. For bf16 and
 fp16:
 
 | Ops | Value |
@@ -39,6 +39,8 @@ For fp32:
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference |
 | add, sub, mul, div, vector width 1 | equals the reference op exactly (`W1Specs`, `rfl`) |
 | maximum, minimum, vector width 1 | indexing and memory proved; value as the select read off the kernel |
+| neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt, vector width 1 | equals the reference op exactly (`W1Specs`, `rfl`) |
+| rsqrt, exp2, hardsigmoid, hardswish, relu, leaky_relu, vector width 1 | indexing and memory only: value not checked against the reference; `W1Specs` checks it is the same term the width-4 kernel stores |
 
 The reference computations are written by hand in `sol/Sol/UnSpecs.lean`, `sol/Sol/EwSpecs.lean`,
 `sol/Sol/SpecsF16.lean` and `sol/Sol/F32Specs.lean`
@@ -109,11 +111,12 @@ region `[b, b + 2 (T/W) stride_b + 2)` must end 8 bytes before the output or sta
 
 The vector-width-1 kernels (`Sol.W1<Op>F32.every_element`, instances of `Sol.V1.v1_f32_every_element`
 in `sol/Sol/V1Theorem.lean`, and `Sol.W1<Op>[F16].every_element`, instances of
-`Sol.V1H.v1_b16_every_element` in `sol/Sol/V1HTheorem.lean`) are what the builder compiles when the row
+`Sol.V1H.v1_b16_every_element` in `sol/Sol/V1HTheorem.lean`; for one fp32 input,
+`Sol.W1<Op>F32.every_element` from `Sol.V1U.v1u_f32_every_element` in `sol/Sol/V1UTheorem.lean`) are what the builder compiles when the row
 has one element. Each thread `t` computes element `r = t % W` of row `q = t / W` if `r < n`. The
 theorem holds for any `n ≤ W`: element `k` of row `q` ends at `o + 4 q so + 4 k` (fp32) or
 `o + 2 q so + 2 k` (16-bit), equal to the op's value function on the input elements at the same
-offsets. Their preconditions (`V1Launch`, `V1HLaunch`) ask only that the output be aligned to its
+offsets. Their preconditions (`V1Launch`, `V1HLaunch`, `V1ULaunch`) ask only that the output be aligned to its
 elements, besides the usual bounds and separation, with regions `[ptr, ptr + size (T/W) stride +
 size W)`.
 
@@ -263,11 +266,12 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    `B16B` term under `envA` (`rfl`). `gen/gen_b16bcast.py` and `gen/gen_b16bcasta.py` emit the
    instances.
 
-13. Vector-width-1 kernels: `Sol/V1*.lean` (fp32) and `Sol/V1H*.lean` (16-bit). Three paths (no row,
+13. Vector-width-1 kernels: `Sol/V1*.lean` (fp32), `Sol/V1H*.lean` (16-bit) and `Sol/V1U*.lean` (one fp32
+   input; its terms are `rfl` to the two-input `V1` terms, from which its address lemmas carry over). Three paths (no row,
    element in the row, element past the row's end). The row and window terms are the contiguous
    kernels' (`rfl` to `F32` or `AddSym` terms); each address is `base + size (q stride + r)`, from a
    sign-extended row offset plus the zero-extended window index, with its own lemma (`V1Eval.addr`).
-   `gen/gen_v1f32bin.py` and `gen/gen_v1b16bin.py` emit the instances.
+   `gen/gen_v1f32bin.py`, `gen/gen_v1b16bin.py` and `gen/gen_v1f32un.py` emit the instances.
 
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
@@ -291,7 +295,9 @@ same three mutations of the first-input broadcast kernels, and `Sol/B16BCalib.le
 `Sol/B16ACalib.lean` make them on the bf16 broadcast kernels (two output cells swapped in the store, the
 first tail element reading the next broadcast element, sub paired with add's value functions).
 `Sol/W1Calib.lean` does it for the vector-width-1 proofs on fp32 and bf16 add (the store moved one
-element on, the first input read one element on, sub paired with add's value function). The
+element on, the first input read one element on, sub paired with add's value function), and
+`Sol/W1UCalib.lean` for the one-input fp32 proof on neg (store moved, read moved, abs paired with neg's
+value function). The
 fixed-launch proof has the
 same build calibration (`Sol/AddCalib.lean`).
 
@@ -303,7 +309,7 @@ same build calibration (`Sol/AddCalib.lean`).
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib` and `Sol.AddCalib` fail by design.
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib` and `Sol.AddCalib` fail by design.
    `Sol.W1Specs` checks the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`).
@@ -316,7 +322,7 @@ same build calibration (`Sol/AddCalib.lean`).
    input, `EW_STEPS=0,1` and `gen/gen_f32bcasta.py OP <the .ptx>`; for bf16 or fp16 broadcast,
    `gen/gen_b16bcast.py OP <the .ptx> [bf16|f16]` (`EW_STEPS=1,0`) or `gen/gen_b16bcasta.py`
    (`EW_STEPS=0,1`); for vector width 1, compile with `compile_kernel(f, dtypes, dt, (1, 1), 1, 1)` and
-   run `gen/gen_v1f32bin.py OP <the .ptx>` or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`.
+   run `gen/gen_v1f32bin.py OP <the .ptx>`, `gen/gen_v1f32un.py OP <the .ptx>` (one input, `(1,)`) or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`.
 
 `Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean`, `Sol/F32UNodes.lean` and
 `Sol/F32TNodes.lean` were generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`,
