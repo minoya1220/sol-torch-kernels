@@ -1,6 +1,6 @@
 # Formal verification of elementwise kernels with TensorLean
 
-Sixteen bf16 elementwise kernels from main 4318cb4 (vector width 8, inputs contiguous along the row,
+Seventeen bf16 elementwise kernels from main 4318cb4 (vector width 8, inputs contiguous along the row,
 sm_120a PTX) are proved, for every launch shape that meets the preconditions below, to write each
 output element from exactly its own input elements, in every row and window including the partial
 last one, with nothing else in memory touched. How far the stored value is checked against the
@@ -9,13 +9,13 @@ PyTorch op differs:
 | Ops | Value |
 |---|---|
 | neg, floor, ceil, trunc | equals the reference op exactly (a bf16 instruction that is the op) |
-| abs, round, reciprocal, sqrt | per element, torch's own fp32 steps (widen, correctly rounded fp32 op, round to bf16); in full windows two results are rounded by one `cvt.rn.bf16x2.f32`, whose agreement with two separate roundings is that instruction's semantics, not proved |
+| abs, round, reciprocal, sqrt, div | per element, torch's own fp32 steps (widen, correctly rounded fp32 op, round to bf16); in full windows two results are rounded by one `cvt.rn.bf16x2.f32`, whose agreement with two separate roundings is that instruction's semantics, not proved |
 | add, sub, mul, square | one correctly rounded bf16 operation; torch rounds through fp32, which agrees by a standard double-rounding result (Figueroa, 1995) not proved here |
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference (`.approx` instructions, or a different formula) |
 
-The reference computations are written by hand in `sol/Sol/UnSpecs.lean` from each op's definition,
-separately from what the generator reads off the kernel, and Lean checks that each kernel stores exactly them; for add, sub and mul the spec is the instruction
-itself (`Sol/EwAdd.lean` and so on).
+The reference computations are written by hand in `sol/Sol/UnSpecs.lean` and `sol/Sol/EwSpecs.lean`
+from each op's definition, separately from what the generators read off the kernels, and Lean checks
+that each kernel stores exactly them.
 
 Lean's kernel checks the proofs, and they use only Lean's standard axioms (`propext`,
 `Classical.choice`, `Quot.sound`): no `sorry`, no new axioms, no `native_decide`. The other kernels
@@ -23,12 +23,13 @@ are not verified; the table under "Coverage" says why for each elementwise op.
 
 ## What is proved
 
-`Sol.EwAdd.every_element`, `Sol.EwSub.every_element` and `Sol.EwMul.every_element`, each an
-instance of `Sol.AddSym.binop_bf16_every_element` (`sol/Sol/AddSymTheorem.lean`). Take a launch with
+`Sol.EwAdd.every_element`, `Sol.EwSub.every_element`, `Sol.EwMul.every_element` and
+`Sol.EwDiv.every_element`, each an instance of `Sol.AddSym.binop_bf16_every_element` (`sol/Sol/AddSymTheorem.lean`). Take a launch with
 `R` rows of `n` bf16 elements, `W` windows of 8 elements per row (`n ≤ 8 W`), `T = R W` working
 threads and `G` CTAs of 256 threads with `R W ≤ 256 G`. These are the values the builder passes.
 For every finished run of the kernel, in any interleaving that TensorLean's grid semantics allows,
-element `k` of row `q` (`q < R`, `k < n`) ends equal to `op.rn.bf16(a[q][k], b[q][k])`:
+element `k` of row `q` (`q < R`, `k < n`) ends equal to `ut(a[q][k], b[q][k])`, where `ut` is the
+kernel's arithmetic on two elements (for add, `add.rn.bf16`):
 
 - in a full window (`8 (k/8) + 8 ≤ n`), as one half of the 32-bit output cell at
   `out + 2 q stride_out + 4 (k/2)`, which holds the packed pair of results for the input cells at the
@@ -49,9 +50,9 @@ preconditions are the two-input ones without `b` (`UnLaunch` in `sol/Sol/UnSymSo
 at least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
 8-byte margin comes from TensorLean's memory model, where one cell can be up to 8 bytes wide.
 
-The spec terms (`vecSpec`, `tailSpec`) name only input cells at fixed addresses in the initial
-memory and the operation; a lemma per output position shows that the value the kernel stores equals
-them.
+The spec terms (`vecSpec`, `tailSpec`) apply the op's value functions to input cells at fixed
+addresses in the initial memory; a lemma per output position shows that the value the kernel stores
+equals them.
 
 ## Preconditions (`AddLaunch` in `sol/Sol/AddSymSound.lean`)
 
@@ -71,14 +72,15 @@ them.
 
 | Op | Status |
 |---|---|
-| add, sub, mul, neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt | proved, value checked as in the table at the top |
+| add, sub, mul, div, neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt | proved, value checked as in the table at the top |
 | rsqrt, exp2, hardsigmoid, hardswish | proved for indexing and memory only |
 | maximum, minimum, relu, leaky_relu | not proved: the vector path packs the results of a select on bf16 values, which TensorLean's executor rejects (checked at the failing instruction for maximum; the others use the same select) |
 | exp, log, log2, log10, expm1, tanh, sigmoid, silu, elu, softplus | not proved: the executor stops on them; for exp, log2 and tanh, at integer bit operations on float values (`shl`, `shr`, integer `add` on float bits) |
 | gelu, gelu_tanh, mish, erf, erfc | not proved: TensorLean's parser rejects `copysign.f32` |
 | log1p | not proved: the parser rejects the `.f32` modifier on a bf16 instruction (as in softmax) |
 | sin, cos, tan | not proved: the PTX calls a function with `.param` arguments, which the parser rejects |
-| div, fmod, remainder, pow, atan2, comparisons, where, clamp, addcmul, addcdiv, lerp | not attempted |
+| fmod, remainder, pow, atan2 | not run: their PTX uses `copysign.f32` (fmod, remainder) or integer bit operations on float values (pow, atan2), which stop the parser or the executor on other ops |
+| comparisons, where, clamp, addcmul, addcdiv, lerp | not attempted: bool outputs or three inputs need other templates; where and clamp also select |
 
 ## Not covered
 
@@ -86,8 +88,11 @@ them.
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
 - Other dtypes, broadcast or strided inputs, other arities: each is a different compiled kernel.
 - The elementwise ops in the table above that are not proved.
-- GEMM, attention and the reductions. They loop, and TensorLean's released executor does not handle
-  loops; the paper's loop-invariant inference is not in the release. Softmax's PTX uses
+- GEMM, attention and the reductions. They use warp shuffles, barriers and shared memory (the
+  reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention). The released executor
+  excludes every collective and async instruction (`stmtIsNoCollAsync`), and their proofs need the
+  paper's happens-before analysis, which is not in the release. They also loop, and the executor
+  does not handle loops; the paper's loop-invariant inference is not shipped either. Softmax's PTX uses
   `sub.rn.f32.bf16`, which TensorLean's parser rejects.
 - The value gaps listed in the table at the top. `rsqrt` and `exp2` use `.approx` instructions,
   which TensorLean reads as exact functions; their numeric error against torch is not covered.
@@ -110,15 +115,16 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    extends the soundness proofs to match (Lean re-checks them). `Sol/NzDiv.lean` rewrites the
    parameter `W` to that form, sound because `W ≥ 1`. The semantics are untouched.
 3. Each thread takes one of three paths: exit, full vector window, or a tail of `m < 8` guarded
-   stores. `Sol/AddSymNodes.lean` records the 10 runs' writes and reads with the operation left
-   open; `PathsOk` in `Sol/AddSymPaths.lean` states that a kernel's runs match them.
+   stores. `Sol/AddSymNodes.lean` records the 10 runs' writes and reads with the stored values left
+   as the op's functions of the input cells; `PathsOk` in `Sol/AddSymPaths.lean` states that a kernel's runs match them.
 4. `Sol/AddSymEval.lean`, `Sol/AddSymSound.lean`: the symbolic addresses evaluate to the intended
    row and window offsets for any shape; reads stay in the input rows; no two threads write
    overlapping cells; store bases don't wrap.
 5. `Sol/AddSymTheorem.lean`: the grid obligations and the generic theorems, for any kernel body and
    operation that satisfy `PathsOk`.
-6. `gen/gen_binop.py` emits one instance file per op (`Sol/EwAdd.lean` and so on): the kernel body
-   from its PTX, the operation, and `PathsOk` proved by `decide`. Nothing in the generator is trusted:
+6. `gen/gen_binop.py` runs the executor on an op's PTX, reads off its value functions `ut` (two
+   elements) and `vt` (two 32-bit pairs), and emits one instance file (`Sol/EwAdd.lean` and so on):
+   the kernel body, `ut`, `vt`, and `PathsOk` proved by `decide`. Nothing in the generator is trusted:
    a wrong PTX or operation fails the build.
 
 7. One-input kernels: `Sol/UnSymNodes.lean`, `UnSymPaths.lean`, `UnSymSound.lean`, `UnSymTheorem.lean`
@@ -144,12 +150,12 @@ calibration (`Sol/AddCalib.lean`).
 
 1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch` to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
-3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.UnNeg Sol.UnAbs ...`
-   (one module per proved op), `Sol.UnSpecs` and `Sol.AddTheorem`. Peak memory stays under 11 GB.
+3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
+   (one module per proved op), `Sol.UnSpecs`, `Sol.EwSpecs` and `Sol.AddTheorem`. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib` and `Sol.AddCalib` fail by design.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx`, then `gen/gen_binop.py OP <the .ptx>` (two inputs) or
    `gen/gen_unop.py OP <the .ptx>` (one input).
 
 `Sol/AddSymNodes.lean` and `Sol/UnSymNodes.lean` were generated by the emitters in `Sol/AddSym.lean`
-and `Sol/UnSymX.lean` from the executor's output, then given the operation as a parameter.
+and `Sol/UnSymX.lean` from the executor's output, then given the stored values as parameters.

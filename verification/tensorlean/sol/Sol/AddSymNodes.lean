@@ -1,8 +1,10 @@
 import Sol.NzDiv
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.StmtCert
 
-/-! Terms and per-path records of the add kernel's symbolic run, with the binary operation `f`
-left open (the add kernel uses `add.bf16`; sub and mul differ only there). Generated from the executor's
+/-! Terms and per-path records of the two-input elementwise kernel's symbolic run (bf16, vector width
+8). Generated from the executor's output on the add kernel by `AddSym.lean`, with each stored value
+written as the op's term function of the input cells: `ut` on two 16-bit elements, `vt` on two
+32-bit pairs. Generated from the executor's
 output by `AddSym.lean`; `AddSymPaths.lean` checks them against the executor in the Lean kernel. -/
 
 namespace Sol.AddSym.N
@@ -144,60 +146,40 @@ def n134 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n54
 def n135 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n134
 def n136 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n63
 def n137 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n136
-def n138 (f : Fn2) : SymTerm := .app2 f n135 n137
 def n139 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n134
 def n140 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n136
-def n141 (f : Fn2) : SymTerm := .app2 f n139 n140
-def n142 (f : Fn2) : SymTerm := .app2 (Fn2.pack (PackTy.b32)) (n138 f) (n141 f)
 def n143 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n75
 def n144 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n143
 def n145 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n78
 def n146 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n145
-def n147 (f : Fn2) : SymTerm := .app2 f n144 n146
 def n148 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n143
 def n149 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n145
-def n150 (f : Fn2) : SymTerm := .app2 f n148 n149
-def n151 (f : Fn2) : SymTerm := .app2 (Fn2.pack (PackTy.b32)) (n147 f) (n150 f)
 def n152 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n76
 def n153 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n152
 def n154 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n79
 def n155 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n154
-def n156 (f : Fn2) : SymTerm := .app2 f n153 n155
 def n157 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n152
 def n158 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n154
-def n159 (f : Fn2) : SymTerm := .app2 f n157 n158
-def n160 (f : Fn2) : SymTerm := .app2 (Fn2.pack (PackTy.b32)) (n156 f) (n159 f)
 def n161 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n77
 def n162 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n161
 def n163 : SymTerm := .app1 (Fn1.initCell (Width.w32)) n80
 def n164 : SymTerm := .app1 (Fn1.lo (PackTy.b32)) n163
-def n165 (f : Fn2) : SymTerm := .app2 f n162 n164
 def n166 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n161
 def n167 : SymTerm := .app1 (Fn1.hi (PackTy.b32)) n163
-def n168 (f : Fn2) : SymTerm := .app2 f n166 n167
-def n169 (f : Fn2) : SymTerm := .app2 (Fn2.pack (PackTy.b32)) (n165 f) (n168 f)
 def n170 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n54
 def n171 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n63
-def n172 (f : Fn2) : SymTerm := .app2 f n170 n171
 def n173 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n122
 def n174 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n123
-def n175 (f : Fn2) : SymTerm := .app2 f n173 n174
 def n176 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n75
 def n177 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n78
-def n178 (f : Fn2) : SymTerm := .app2 f n176 n177
 def n179 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n126
 def n180 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n127
-def n181 (f : Fn2) : SymTerm := .app2 f n179 n180
 def n182 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n76
 def n183 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n79
-def n184 (f : Fn2) : SymTerm := .app2 f n182 n183
 def n185 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n131
 def n186 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n132
-def n187 (f : Fn2) : SymTerm := .app2 f n185 n186
 def n188 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n77
 def n189 : SymTerm := .app1 (Fn1.initCell (Width.w16)) n80
-def n190 (f : Fn2) : SymTerm := .app2 f n188 n189
-def vecW (f : Fn2) : List SymGlobalWrite := [⟨n10, n69, Width.w32, (n142 f)⟩, ⟨n10, n71, Width.w32, (n151 f)⟩, ⟨n10, n72, Width.w32, (n160 f)⟩, ⟨n10, n74, Width.w32, (n169 f)⟩]
 def vecR : List SymGlobalRead := [⟨n10, n54, Width.w32⟩, ⟨n10, n75, Width.w32⟩, ⟨n10, n76, Width.w32⟩, ⟨n10, n77, Width.w32⟩, ⟨n10, n63, Width.w32⟩, ⟨n10, n78, Width.w32⟩, ⟨n10, n79, Width.w32⟩, ⟨n10, n80, Width.w32⟩]
 def vecB : List SymStvBase := [⟨n69, Width.w32, 4⟩]
 def vecG : List SymTerm := []
@@ -207,37 +189,30 @@ def tail0R : List SymGlobalRead := []
 def tail0B : List SymStvBase := []
 def tail0G : List SymTerm := []
 def tail0X : Bool := true
-def tail1W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩]
 def tail1R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩]
 def tail1B : List SymStvBase := []
 def tail1G : List SymTerm := []
 def tail1X : Bool := true
-def tail2W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩, ⟨n10, n121, Width.w16, (n175 f)⟩]
 def tail2R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩, ⟨n10, n122, Width.w16⟩, ⟨n10, n123, Width.w16⟩]
 def tail2B : List SymStvBase := []
 def tail2G : List SymTerm := []
 def tail2X : Bool := true
-def tail3W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩, ⟨n10, n121, Width.w16, (n175 f)⟩, ⟨n10, n124, Width.w16, (n178 f)⟩]
 def tail3R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩, ⟨n10, n122, Width.w16⟩, ⟨n10, n123, Width.w16⟩, ⟨n10, n75, Width.w16⟩, ⟨n10, n78, Width.w16⟩]
 def tail3B : List SymStvBase := []
 def tail3G : List SymTerm := []
 def tail3X : Bool := true
-def tail4W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩, ⟨n10, n121, Width.w16, (n175 f)⟩, ⟨n10, n124, Width.w16, (n178 f)⟩, ⟨n10, n125, Width.w16, (n181 f)⟩]
 def tail4R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩, ⟨n10, n122, Width.w16⟩, ⟨n10, n123, Width.w16⟩, ⟨n10, n75, Width.w16⟩, ⟨n10, n78, Width.w16⟩, ⟨n10, n126, Width.w16⟩, ⟨n10, n127, Width.w16⟩]
 def tail4B : List SymStvBase := []
 def tail4G : List SymTerm := []
 def tail4X : Bool := true
-def tail5W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩, ⟨n10, n121, Width.w16, (n175 f)⟩, ⟨n10, n124, Width.w16, (n178 f)⟩, ⟨n10, n125, Width.w16, (n181 f)⟩, ⟨n10, n128, Width.w16, (n184 f)⟩]
 def tail5R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩, ⟨n10, n122, Width.w16⟩, ⟨n10, n123, Width.w16⟩, ⟨n10, n75, Width.w16⟩, ⟨n10, n78, Width.w16⟩, ⟨n10, n126, Width.w16⟩, ⟨n10, n127, Width.w16⟩, ⟨n10, n76, Width.w16⟩, ⟨n10, n79, Width.w16⟩]
 def tail5B : List SymStvBase := []
 def tail5G : List SymTerm := []
 def tail5X : Bool := true
-def tail6W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩, ⟨n10, n121, Width.w16, (n175 f)⟩, ⟨n10, n124, Width.w16, (n178 f)⟩, ⟨n10, n125, Width.w16, (n181 f)⟩, ⟨n10, n128, Width.w16, (n184 f)⟩, ⟨n10, n130, Width.w16, (n187 f)⟩]
 def tail6R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩, ⟨n10, n122, Width.w16⟩, ⟨n10, n123, Width.w16⟩, ⟨n10, n75, Width.w16⟩, ⟨n10, n78, Width.w16⟩, ⟨n10, n126, Width.w16⟩, ⟨n10, n127, Width.w16⟩, ⟨n10, n76, Width.w16⟩, ⟨n10, n79, Width.w16⟩, ⟨n10, n131, Width.w16⟩, ⟨n10, n132, Width.w16⟩]
 def tail6B : List SymStvBase := []
 def tail6G : List SymTerm := []
 def tail6X : Bool := true
-def tail7W (f : Fn2) : List SymGlobalWrite := [⟨n10, n66, Width.w16, (n172 f)⟩, ⟨n10, n121, Width.w16, (n175 f)⟩, ⟨n10, n124, Width.w16, (n178 f)⟩, ⟨n10, n125, Width.w16, (n181 f)⟩, ⟨n10, n128, Width.w16, (n184 f)⟩, ⟨n10, n130, Width.w16, (n187 f)⟩, ⟨n10, n133, Width.w16, (n190 f)⟩]
 def tail7R : List SymGlobalRead := [⟨n10, n54, Width.w16⟩, ⟨n10, n63, Width.w16⟩, ⟨n10, n122, Width.w16⟩, ⟨n10, n123, Width.w16⟩, ⟨n10, n75, Width.w16⟩, ⟨n10, n78, Width.w16⟩, ⟨n10, n126, Width.w16⟩, ⟨n10, n127, Width.w16⟩, ⟨n10, n76, Width.w16⟩, ⟨n10, n79, Width.w16⟩, ⟨n10, n131, Width.w16⟩, ⟨n10, n132, Width.w16⟩, ⟨n10, n77, Width.w16⟩, ⟨n10, n80, Width.w16⟩]
 def tail7B : List SymStvBase := []
 def tail7G : List SymTerm := []
@@ -247,5 +222,14 @@ def exitR : List SymGlobalRead := []
 def exitB : List SymStvBase := []
 def exitG : List SymTerm := []
 def exitX : Bool := true
+
+def vecW (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n69, Width.w32, vt (.app1 (Fn1.initCell Width.w32) n54) (.app1 (Fn1.initCell Width.w32) n63)⟩, ⟨n10, n71, Width.w32, vt (.app1 (Fn1.initCell Width.w32) n75) (.app1 (Fn1.initCell Width.w32) n78)⟩, ⟨n10, n72, Width.w32, vt (.app1 (Fn1.initCell Width.w32) n76) (.app1 (Fn1.initCell Width.w32) n79)⟩, ⟨n10, n74, Width.w32, vt (.app1 (Fn1.initCell Width.w32) n77) (.app1 (Fn1.initCell Width.w32) n80)⟩]
+def tail1W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩]
+def tail2W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩, ⟨n10, n121, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n122) (.app1 (Fn1.initCell Width.w16) n123)⟩]
+def tail3W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩, ⟨n10, n121, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n122) (.app1 (Fn1.initCell Width.w16) n123)⟩, ⟨n10, n124, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n75) (.app1 (Fn1.initCell Width.w16) n78)⟩]
+def tail4W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩, ⟨n10, n121, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n122) (.app1 (Fn1.initCell Width.w16) n123)⟩, ⟨n10, n124, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n75) (.app1 (Fn1.initCell Width.w16) n78)⟩, ⟨n10, n125, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n126) (.app1 (Fn1.initCell Width.w16) n127)⟩]
+def tail5W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩, ⟨n10, n121, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n122) (.app1 (Fn1.initCell Width.w16) n123)⟩, ⟨n10, n124, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n75) (.app1 (Fn1.initCell Width.w16) n78)⟩, ⟨n10, n125, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n126) (.app1 (Fn1.initCell Width.w16) n127)⟩, ⟨n10, n128, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n76) (.app1 (Fn1.initCell Width.w16) n79)⟩]
+def tail6W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩, ⟨n10, n121, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n122) (.app1 (Fn1.initCell Width.w16) n123)⟩, ⟨n10, n124, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n75) (.app1 (Fn1.initCell Width.w16) n78)⟩, ⟨n10, n125, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n126) (.app1 (Fn1.initCell Width.w16) n127)⟩, ⟨n10, n128, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n76) (.app1 (Fn1.initCell Width.w16) n79)⟩, ⟨n10, n130, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n131) (.app1 (Fn1.initCell Width.w16) n132)⟩]
+def tail7W (ut vt : SymTerm → SymTerm → SymTerm) : List SymGlobalWrite := [⟨n10, n66, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n54) (.app1 (Fn1.initCell Width.w16) n63)⟩, ⟨n10, n121, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n122) (.app1 (Fn1.initCell Width.w16) n123)⟩, ⟨n10, n124, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n75) (.app1 (Fn1.initCell Width.w16) n78)⟩, ⟨n10, n125, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n126) (.app1 (Fn1.initCell Width.w16) n127)⟩, ⟨n10, n128, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n76) (.app1 (Fn1.initCell Width.w16) n79)⟩, ⟨n10, n130, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n131) (.app1 (Fn1.initCell Width.w16) n132)⟩, ⟨n10, n133, Width.w16, ut (.app1 (Fn1.initCell Width.w16) n77) (.app1 (Fn1.initCell Width.w16) n80)⟩]
 
 end Sol.AddSym.N

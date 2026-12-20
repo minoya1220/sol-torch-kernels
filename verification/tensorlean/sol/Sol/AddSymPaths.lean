@@ -74,21 +74,22 @@ theorem of_checkRun {r : Option PureExecResult} {W R B G}
       eq_of_lEq eq_of_teq h.2⟩
   · cases h
 
-/-- What the generic proof needs from one kernel `bd` whose binary operation is `f`: its 10 paths
+/-- What the generic proof needs from one kernel `bd` whose stored values are `ut` of two 16-bit input
+elements and `vt` of two 32-bit input pairs: its 10 paths
 (exit, full vector window, tails of 0 to 7 elements) give the recorded writes, reads, store bases
 and no leftover guards, and it has no cluster-collective or async instructions. Each field is
 checked by `decide` for a concrete kernel. -/
-structure PathsOk (bd : Stmt) (f : Fn2) : Prop where
+structure PathsOk (bd : Stmt) (ut vt : SymTerm → SymTerm → SymTerm) : Prop where
   exit : checkRun (runWith bd exitTbl) exitW exitR exitB exitG = true
-  vec : checkRun (runWith bd vecTbl) (vecW f) vecR vecB vecG = true
+  vec : checkRun (runWith bd vecTbl) (vecW ut vt) vecR vecB vecG = true
   tail0 : checkRun (runWith bd (tailTbl 0)) tail0W tail0R tail0B tail0G = true
-  tail1 : checkRun (runWith bd (tailTbl 1)) (tail1W f) tail1R tail1B tail1G = true
-  tail2 : checkRun (runWith bd (tailTbl 2)) (tail2W f) tail2R tail2B tail2G = true
-  tail3 : checkRun (runWith bd (tailTbl 3)) (tail3W f) tail3R tail3B tail3G = true
-  tail4 : checkRun (runWith bd (tailTbl 4)) (tail4W f) tail4R tail4B tail4G = true
-  tail5 : checkRun (runWith bd (tailTbl 5)) (tail5W f) tail5R tail5B tail5G = true
-  tail6 : checkRun (runWith bd (tailTbl 6)) (tail6W f) tail6R tail6B tail6G = true
-  tail7 : checkRun (runWith bd (tailTbl 7)) (tail7W f) tail7R tail7B tail7G = true
+  tail1 : checkRun (runWith bd (tailTbl 1)) (tail1W ut vt) tail1R tail1B tail1G = true
+  tail2 : checkRun (runWith bd (tailTbl 2)) (tail2W ut vt) tail2R tail2B tail2G = true
+  tail3 : checkRun (runWith bd (tailTbl 3)) (tail3W ut vt) tail3R tail3B tail3G = true
+  tail4 : checkRun (runWith bd (tailTbl 4)) (tail4W ut vt) tail4R tail4B tail4G = true
+  tail5 : checkRun (runWith bd (tailTbl 5)) (tail5W ut vt) tail5R tail5B tail5G = true
+  tail6 : checkRun (runWith bd (tailTbl 6)) (tail6W ut vt) tail6R tail6B tail6G = true
+  tail7 : checkRun (runWith bd (tailTbl 7)) (tail7W ut vt) tail7R tail7B tail7G = true
   nc : PtxSem.Symbolic.Reconstruct.StepVal.stmtIsNoCollAsync bd = true
 
 end Sol.AddSym

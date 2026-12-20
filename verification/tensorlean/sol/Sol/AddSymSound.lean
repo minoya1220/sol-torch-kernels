@@ -14,8 +14,8 @@ open N Sol.AddConc IntEval
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-/- The kernel's structured body and its binary operation (`add.bf16` for add). -/
-variable {bd : Stmt} {f : Fn2}
+/- The kernel's structured body and its value functions. -/
+variable {bd : Stmt} {ut vt : SymTerm → SymTerm → SymTerm}
 
 def pv (off : Nat) (w : Width) : SymTerm := .var (.param off w)
 def addB (x y : SymTerm) : SymTerm := .app2 (.ibin .add ⟨.b, .w64⟩) x y
@@ -160,8 +160,8 @@ end
 
 /-! ## Path records -/
 
-theorem chk_tail (hP : PathsOk bd f) (m : Nat) (hm : m ≤ 7) :
-    checkRun (runWith bd (tailTbl m)) ((tail7W f).take m) (tail7R.take (2 * m)) [] [] = true := by
+theorem chk_tail (hP : PathsOk bd ut vt) (m : Nat) (hm : m ≤ 7) :
+    checkRun (runWith bd (tailTbl m)) ((tail7W ut vt).take m) (tail7R.take (2 * m)) [] [] = true := by
   interval_cases m
   · exact hP.tail0
   · exact hP.tail1
@@ -172,12 +172,20 @@ theorem chk_tail (hP : PathsOk bd f) (m : Nat) (hm : m ≤ 7) :
   · exact hP.tail6
   · exact hP.tail7
 
-def vecVals (f : Fn2) : List SymTerm := [n142 f, n151 f, n160 f, n169 f]
-def tailVals (f : Fn2) : List SymTerm := [n172 f, n175 f, n178 f, n181 f, n184 f, n187 f, n190 f]
+def cell32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
+def cell16 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w16) x
 
-theorem vecW_mem {s : Sh} (h : PreW s) {sw : SymGlobalWrite} (hm : sw ∈ vecW f) :
+def vecVals (ut vt : SymTerm → SymTerm → SymTerm) : List SymTerm :=
+  [vt (cell32 n54) (cell32 n63), vt (cell32 n75) (cell32 n78), vt (cell32 n76) (cell32 n79),
+    vt (cell32 n77) (cell32 n80)]
+def tailVals (ut vt : SymTerm → SymTerm → SymTerm) : List SymTerm :=
+  [ut (cell16 n54) (cell16 n63), ut (cell16 n122) (cell16 n123), ut (cell16 n75) (cell16 n78),
+    ut (cell16 n126) (cell16 n127), ut (cell16 n76) (cell16 n79), ut (cell16 n131) (cell16 n132),
+    ut (cell16 n77) (cell16 n80)]
+
+theorem vecW_mem {s : Sh} (h : PreW s) {sw : SymGlobalWrite} (hm : sw ∈ vecW ut vt) :
     sw.guard = .const 1 ∧ sw.width = .w32 ∧ ∃ j : ℕ, j < 4 ∧
-      sw.addr.eval (envI s) = some (s.P + 16 * s.r + 4 * (j : ℤ)) ∧ sw.val = (vecVals f).getD j n10 := by
+      sw.addr.eval (envI s) = some (s.P + 16 * s.r + 4 * (j : ℤ)) ∧ sw.val = (vecVals ut vt).getD j n10 := by
   simp only [vecW, List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl | rfl | rfl
   · exact ⟨rfl, rfl, 0, by norm_num, by rw [e69 h]; ring_nf, rfl⟩
@@ -185,9 +193,9 @@ theorem vecW_mem {s : Sh} (h : PreW s) {sw : SymGlobalWrite} (hm : sw ∈ vecW f
   · exact ⟨rfl, rfl, 2, by norm_num, by rw [e72 h]; ring_nf, rfl⟩
   · exact ⟨rfl, rfl, 3, by norm_num, by rw [e74 h]; ring_nf, rfl⟩
 
-theorem tailW_mem {s : Sh} (h : PreW s) {m : Nat} {sw : SymGlobalWrite} (hm : sw ∈ (tail7W f).take m) :
+theorem tailW_mem {s : Sh} (h : PreW s) {m : Nat} {sw : SymGlobalWrite} (hm : sw ∈ (tail7W ut vt).take m) :
     sw.guard = .const 1 ∧ sw.width = .w16 ∧ ∃ j : ℕ, j < m ∧ j < 7 ∧
-      sw.addr.eval (envI s) = some (s.P + 16 * s.r + 2 * (j : ℤ)) ∧ sw.val = (tailVals f).getD j n10 := by
+      sw.addr.eval (envI s) = some (s.P + 16 * s.r + 2 * (j : ℤ)) ∧ sw.val = (tailVals ut vt).getD j n10 := by
   obtain ⟨j, hj, rfl⟩ := List.mem_take_iff_getElem.mp hm
   have hj7 : j < 7 := by simp [tail7W] at hj; omega
   have hjm : j < m := by simp at hj; omega
@@ -247,8 +255,8 @@ def tailLen (s : Sh) : Nat := (s.n - 8 * s.r).toNat
 def thTbl (s : Sh) : List (SymTerm × Bool) :=
   if s.T ≤ s.t then exitTbl else if 8 * s.r + 8 ≤ s.n then vecTbl else tailTbl (tailLen s)
 
-def thW (f : Fn2) (s : Sh) : List SymGlobalWrite :=
-  if s.T ≤ s.t then [] else if 8 * s.r + 8 ≤ s.n then vecW f else (tail7W f).take (tailLen s)
+def thW (ut vt : SymTerm → SymTerm → SymTerm) (s : Sh) : List SymGlobalWrite :=
+  if s.T ≤ s.t then [] else if 8 * s.r + 8 ≤ s.n then vecW ut vt else (tail7W ut vt).take (tailLen s)
 
 def thR (s : Sh) : List SymGlobalRead :=
   if s.T ≤ s.t then [] else if 8 * s.r + 8 ≤ s.n then vecR else tail7R.take (2 * tailLen s)
@@ -259,8 +267,8 @@ def thB (s : Sh) : List SymStvBase :=
 theorem tailLen_le {s : Sh} (h : PreT s) (hn : ¬ 8 * s.r + 8 ≤ s.n) : tailLen s ≤ 7 := by
   unfold tailLen; omega
 
-theorem thRun (hP : PathsOk bd f) {s : Sh} (h : PreT s) :
-    checkRun (runWith bd (thTbl s)) (thW f s) (thR s) (thB s) [] = true := by
+theorem thRun (hP : PathsOk bd ut vt) {s : Sh} (h : PreT s) :
+    checkRun (runWith bd (thTbl s)) (thW ut vt s) (thR s) (thB s) [] = true := by
   unfold thTbl thW thR thB
   split_ifs with h1 h2
   · exact hP.exit
@@ -269,8 +277,8 @@ theorem thRun (hP : PathsOk bd f) {s : Sh} (h : PreT s) :
 
 def thRes (bd : Stmt) (s : Sh) : PureExecResult := (runWith bd (thTbl s)).getD ⟨{}, [], [], [], [], false⟩
 
-theorem thRes_spec (hP : PathsOk bd f) {s : Sh} (h : PreT s) :
-    runWith bd (thTbl s) = some (thRes bd s) ∧ (thRes bd s).writes = thW f s ∧ (thRes bd s).reads = thR s ∧
+theorem thRes_spec (hP : PathsOk bd ut vt) {s : Sh} (h : PreT s) :
+    runWith bd (thTbl s) = some (thRes bd s) ∧ (thRes bd s).writes = thW ut vt s ∧ (thRes bd s).reads = thR s ∧
       (thRes bd s).stvBases = thB s ∧ (thRes bd s).iteGuards = [] := by
   obtain ⟨x, hx, hw, hr, hb, hg⟩ := of_checkRun (thRun hP h)
   unfold thRes; rw [hx]; exact ⟨rfl, hw, hr, hb, hg⟩
@@ -319,16 +327,16 @@ theorem thTbl_sound (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem �
 /-- Where a thread's write lands, from its path. -/
 theorem write_loc (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (c : Fin L.nctaid.size) (i : Fin E.ntid) {sw : SymGlobalWrite}
-    (hsw : sw ∈ thW f (shape a b o n W T sa sb so c i)) {x : ℕ}
+    (hsw : sw ∈ thW ut vt (shape a b o n W T sa sb so c i)) {x : ℕ}
     (hrun : sw.RunsAt (gridEnvV L E.ntid c i) M₀ x) :
     (shape a b o n W T sa sb so c i).t < T ∧
     ((8 * (shape a b o n W T sa sb so c i).r + 8 ≤ n ∧ sw.width = .w32 ∧ ∃ j : ℕ, j < 4 ∧
         (x : ℤ) = (shape a b o n W T sa sb so c i).P + 16 * (shape a b o n W T sa sb so c i).r + 4 * j ∧
-        sw.val = (vecVals f).getD j n10) ∨
+        sw.val = (vecVals ut vt).getD j n10) ∨
      (n < 8 * (shape a b o n W T sa sb so c i).r + 8 ∧ sw.width = .w16 ∧ ∃ j : ℕ,
         j < tailLen (shape a b o n W T sa sb so c i) ∧ j < 7 ∧
         (x : ℤ) = (shape a b o n W T sa sb so c i).P + 16 * (shape a b o n W T sa sb so c i).r + 2 * j ∧
-        sw.val = (tailVals f).getD j n10)) := by
+        sw.val = (tailVals ut vt).getD j n10)) := by
   have hTT : (shape a b o n W T sa sb so c i).T = T := rfl
   have hnn : (shape a b o n W T sa sb so c i).n = n := rfl
   unfold thW at hsw
@@ -351,7 +359,7 @@ local notation "SH" c:max i:max => (shape a b o n W T sa sb so c i)
 /-- Bytes of a thread's write: inside its row's first `n` elements, inside its window. -/
 theorem write_range (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (c : Fin L.nctaid.size) (i : Fin E.ntid) {sw : SymGlobalWrite}
-    (hsw : sw ∈ thW f (shape a b o n W T sa sb so c i)) {x : ℕ}
+    (hsw : sw ∈ thW ut vt (shape a b o n W T sa sb so c i)) {x : ℕ}
     (hrun : sw.RunsAt (gridEnvV L E.ntid c i) M₀ x) :
     (SH c i).t < T ∧ o + 2 * ((SH c i).q * so) + 16 * (SH c i).r ≤ x ∧ (x : ℤ) + sw.width.bytes ≤ o + 2 * ((SH c i).q * so) + 16 * (SH c i).r + 16 ∧
       (x : ℤ) + sw.width.bytes ≤ o + 2 * ((SH c i).q * so) + 2 * n ∧ sw.width.bytes ≤ 4 := by
@@ -377,10 +385,10 @@ theorem t_eq (c₁ c₂ : ℕ) (i₁ i₂ : ℕ) (hi₁ : i₁ < 256) (hi₂ : i
 /-- Two writes that overlap are the same write of the same thread. -/
 theorem write_overlap (hL : AddLaunch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
     (c₁ : Fin L.nctaid.size) (i₁ : Fin E.ntid) {sw₁ : SymGlobalWrite}
-    (h₁ : sw₁ ∈ thW f (shape a b o n W T sa sb so c₁ i₁)) {x₁ : ℕ}
+    (h₁ : sw₁ ∈ thW ut vt (shape a b o n W T sa sb so c₁ i₁)) {x₁ : ℕ}
     (hr₁ : sw₁.RunsAt (gridEnvV L E.ntid c₁ i₁) M₀ x₁)
     (c₂ : Fin L.nctaid.size) (i₂ : Fin E.ntid) {sw₂ : SymGlobalWrite}
-    (h₂ : sw₂ ∈ thW f (shape a b o n W T sa sb so c₂ i₂)) {x₂ : ℕ}
+    (h₂ : sw₂ ∈ thW ut vt (shape a b o n W T sa sb so c₂ i₂)) {x₂ : ℕ}
     (hr₂ : sw₂.RunsAt (gridEnvV L E.ntid c₂ i₂) M₀ x₂)
     (hov : x₁ < x₂ + sw₂.width.bytes ∧ x₂ < x₁ + sw₁.width.bytes) :
     c₁ = c₂ ∧ i₁ = i₂ ∧ x₁ = x₂ ∧ sw₁.width = sw₂.width ∧ sw₁.val = sw₂.val := by
