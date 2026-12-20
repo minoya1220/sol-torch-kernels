@@ -154,8 +154,11 @@ proposed fix for the owning stream keeps the per-element terms and computes only
 `exp(m_old - m_new)` accurately (float64 or correctly rounded), at new maxima and at merges. Emulated
 on a card against torch, it takes the mean error from -0.06 to +0.02 eps at 64 columns and from -0.20
 to +0.01 at 32,768 (torch: -0.003 and +0.002); the emulation of the current update matches the real
-kernel within 0.02 eps. Its speed cost was not measured. Numbers and scripts (`softmax_bias.py`,
-`online.py`, `softmax_fix.py`): `verification/gpu-checks/RESULTS.md`.
+kernel within 0.02 eps. Applied to the real kernel inside a GPU job (no branch changed), it gives
++0.02 and -0.01 eps, but a float64 `exp` in the kernel's `select` runs on every element and makes it
+6.5 to 14 times slower, so the stream needs a cheaper accurate factor (a real branch, or an fp32
+extra-precision step). Numbers and scripts (`softmax_bias.py`, `online.py`, `softmax_fix.py`,
+`softmax_fix_kernel.py`): `verification/gpu-checks/RESULTS.md`.
 
 ## What is proved
 
