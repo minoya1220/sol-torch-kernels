@@ -25,7 +25,7 @@ For fp32:
 | addcdiv | torch's fp32 steps with the default `value = 1`: the correctly rounded quotient, then the correctly rounded sum |
 | maximum, minimum, relu, leaky_relu, clamp | indexing and memory proved; the stored value is the compare-and-select shown in each instance's `ut` (for maximum: `isnan(b) ? b : (a <= b ? b : a)`), not checked against a separate reference |
 | addcmul, lerp | indexing and memory proved; the stored value is the kernel's formula (addcmul: one fused multiply-add `fma(t1, t2, input)`; lerp: torch's two-branch formula on `abs(weight) < 0.5`), not checked against a separate reference |
-| add, sub, mul, div, second input broadcast | the torch fp32 op on (first input, broadcast element); for add and mul the compiler puts the operands in the other order in vector lanes 1 to 3 (`b + a`), which is exact in IEEE arithmetic but not proved here |
+| add, sub, mul, div, second input broadcast | the torch fp32 op on (first input, broadcast element); for add and mul the compiler puts the operands in the other order in vector lanes 1 to 3 (`b + a`); `F32Comm` proves that exact add and mul commute in TensorLean's value semantics, so `F32BSpecs.add_vf_val` and `mul_vf_val` show every lane has the reference's value |
 | maximum, minimum, second input broadcast | indexing and memory proved; value as the select read off the kernel |
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference |
 
@@ -238,7 +238,7 @@ same build calibration (`Sol/AddCalib.lean`).
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`
-   and `Sol.AddCalib` fail by design. `Sol.F32BSpecs` checks the broadcast values.
+   and `Sol.AddCalib` fail by design. `Sol.F32BSpecs` checks the broadcast values (it imports `Sol.F32Comm`).
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
