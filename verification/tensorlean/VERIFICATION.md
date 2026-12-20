@@ -1,11 +1,13 @@
 # Formal verification of elementwise kernels with TensorLean
 
-59 elementwise kernels from main 4318cb4 (sm_120a PTX, inputs contiguous along the row) are proved,
+65 elementwise kernels from main 4318cb4 (sm_120a PTX) are proved,
 for every launch shape that meets the preconditions below, to write each output element from exactly
 its own input elements, in every row and window including the partial last one, with nothing else in
-memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), and 25 ops compiled for fp32
+memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), 25 ops compiled for fp32
 (vector width 4), which adds maximum, minimum, relu, leaky_relu and the three-input ops clamp,
-addcmul, addcdiv and lerp. How far the stored value is
+addcmul, addcdiv and lerp, all with inputs contiguous along the row, and 6 fp32 two-input ops (add,
+sub, mul, div, maximum, minimum) compiled with the second input broadcast along the row (row stride
+0, as in adding a per-row bias). How far the stored value is
 checked against the PyTorch op differs. For bf16 and fp16:
 
 | Ops | Value |
@@ -23,6 +25,8 @@ For fp32:
 | addcdiv | torch's fp32 steps with the default `value = 1`: the correctly rounded quotient, then the correctly rounded sum |
 | maximum, minimum, relu, leaky_relu, clamp | indexing and memory proved; the stored value is the compare-and-select shown in each instance's `ut` (for maximum: `isnan(b) ? b : (a <= b ? b : a)`), not checked against a separate reference |
 | addcmul, lerp | indexing and memory proved; the stored value is the kernel's formula (addcmul: one fused multiply-add `fma(t1, t2, input)`; lerp: torch's two-branch formula on `abs(weight) < 0.5`), not checked against a separate reference |
+| add, sub, mul, div, second input broadcast | the torch fp32 op on (first input, broadcast element); for add and mul the compiler puts the operands in the other order in vector lanes 1 to 3 (`b + a`), which is exact in IEEE arithmetic but not proved here |
+| maximum, minimum, second input broadcast | indexing and memory proved; value as the select read off the kernel |
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference |
 
 The reference computations are written by hand in `sol/Sol/UnSpecs.lean`, `sol/Sol/EwSpecs.lean`,
@@ -68,6 +72,15 @@ as two 64-bit words and the spec reads the element as the low or high half of th
 in the partial window it reads 32-bit cells. Their preconditions (`F32Launch` in
 `sol/Sol/F32Sound.lean`, `F32ULaunch` in `sol/Sol/F32USound.lean`) are the bf16 ones with 4-byte
 elements: row strides a multiple of 4 elements, row ends `ptr + 4 (T/W) stride + 16 W + 64 < 2^62`.
+The broadcast kernels (`Sol.Bc<Op>F32.every_element`, instances of `Sol.F32B.bcast_f32_every_element`
+in `sol/Sol/F32BTheorem.lean`) read one element of the second input per row, at `b + 4 q stride_b`:
+element `k` of row `q` ends equal to the op on `a[q][k]` and that element, through a per-lane value
+function `vf (k % 4)` in a full window and `ut` in the tail window. Their preconditions
+(`F32BLaunch` in `sol/Sol/F32BSound.lean`) put no alignment condition on `b` or its stride (any
+`stride_b ≥ 0`, so a `[R, 1]` bias with stride 1 is covered) and keep the bf16-style ones for `a` and
+the output; `b`'s region `[b, b + 4 (T/W) stride_b + 4)` must end 8 bytes before the output or start 8
+bytes after it.
+
 The three-input kernels (`Sol.Tern<Op>F32.every_element`, instances of
 `Sol.F32T.ternop_f32_every_element` in `sol/Sol/F32TTheorem.lean`) have the same statement with a
 third input; their preconditions (`F32TLaunch` in `sol/Sol/F32TSound.lean`) add the third input's
@@ -124,8 +137,8 @@ last).
 
 - Misaligned pointers or strides. The kernel has a path for them (it loads 16-bit halves and packs
   them); TensorLean's executor rejects packing loaded halves, so that path is outside this proof.
-- bool tensors, mixed dtypes, broadcast or strided inputs, other arities: each is a different
-  compiled kernel with other addresses.
+- bool tensors, mixed dtypes, a broadcast first input, broadcast inputs in bf16 or fp16, strided
+  inputs, more than one outer dimension: each is a different compiled kernel with other addresses.
 - The elementwise ops in the table above that are not proved.
 - GEMM, attention and the reductions. They use warp shuffles, barriers and shared memory (the
   reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention), and they loop. TensorLean's
@@ -141,6 +154,10 @@ last).
 - The vector path reads inputs as 32-bit cells split into halves (fp32: 64-bit cells split into
   halves) and the tail path as 16-bit cells (fp32: 32-bit cells); the proof does not relate the two
   views of the same bytes.
+- TensorLean values float instructions as exact real arithmetic and leaves rounding to its separate
+  error analysis. The value claims here are identities between instruction terms (the kernel stores
+  the same instruction sequence on the same inputs as the spec), so they carry over to the rounded
+  hardware results; the theorems themselves are stated in TensorLean's exact model.
 - Trust base: TensorLean's PTX semantics, as in the paper. The PTX is the CuTe DSL's output; the
   proof says nothing about the Python source or the driver's SASS.
 
@@ -187,6 +204,12 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    `(a, b)` and `(a, c)`, and `F32TEval.lean` pairs each three-input address term with the two-input
    term under one of them, by `rfl`. `gen/gen_f32tern.py` emits the instances.
 
+10. Broadcast fp32 kernels: `Sol/F32B*.lean`. The first input's and the output's terms are the
+   two-input kernel's; under `dupA s`, the shape with `a` in `b`'s place, they evaluate like the
+   two-input terms (`rfl`), so those lemmas apply with `a`'s preconditions alone. The broadcast address
+   has its own lemma. Vector lanes get one value function each, since the compiler orders commutative
+   operands differently per lane. `gen/gen_f32bcast.py` emits the instances.
+
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
 
@@ -202,7 +225,9 @@ the same for fp32: add (or neg) with two vector lanes swapped in the store, with
 shifted by 1 instead of 2, and with one tail element computed wrongly, and maximum paired with
 minimum's value function (abs with neg's for one input), all fail. `Sol/F32TCalib.lean` does the same
 for the three-input proof on addcmul (lanes swapped, window offset shifted, a tail element squaring
-one input) and on addcdiv paired with addcmul's value function. The fixed-launch proof has the
+one input) and on addcdiv paired with addcmul's value function. `Sol/F32BCalib.lean` does it for the
+broadcast proof: add with two lanes swapped in the store, add whose first tail element reads the next
+broadcast element, and broadcast sub paired with add's value functions. The fixed-launch proof has the
 same build calibration (`Sol/AddCalib.lean`).
 
 ## Rebuild
@@ -212,13 +237,14 @@ same build calibration (`Sol/AddCalib.lean`).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
-   `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib` and `Sol.AddCalib`
-   fail by design.
+   `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`
+   and `Sol.AddCalib` fail by design. `Sol.F32BSpecs` checks the broadcast values.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
    (one input); for fp32, `gen/gen_f32bin.py OP <the .ptx>`, `gen/gen_f32un.py OP <the .ptx>` or
-   `gen/gen_f32tern.py OP <the .ptx>` (three inputs).
+   `gen/gen_f32tern.py OP <the .ptx>` (three inputs); for a broadcast second input, dump with
+   `EW_DTYPE=f32 EW_STEPS=1,0` and run `gen/gen_f32bcast.py OP <the .ptx>`.
 
 `Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean`, `Sol/F32UNodes.lean` and
 `Sol/F32TNodes.lean` were generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`,
