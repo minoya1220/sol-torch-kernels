@@ -1,10 +1,11 @@
 # Formal verification of elementwise kernels with TensorLean
 
-55 elementwise kernels from main 4318cb4 (sm_120a PTX, inputs contiguous along the row) are proved,
+59 elementwise kernels from main 4318cb4 (sm_120a PTX, inputs contiguous along the row) are proved,
 for every launch shape that meets the preconditions below, to write each output element from exactly
 its own input elements, in every row and window including the partial last one, with nothing else in
-memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), and 21 ops compiled for fp32
-(vector width 4), which adds maximum, minimum, relu and leaky_relu. How far the stored value is
+memory touched: 17 ops compiled for bf16 and for fp16 (vector width 8), and 25 ops compiled for fp32
+(vector width 4), which adds maximum, minimum, relu, leaky_relu and the three-input ops clamp,
+addcmul, addcdiv and lerp. How far the stored value is
 checked against the PyTorch op differs. For bf16 and fp16:
 
 | Ops | Value |
@@ -19,7 +20,9 @@ For fp32:
 | Ops | Value |
 |---|---|
 | add, sub, mul, div, neg, abs, square, floor, ceil, trunc, round, reciprocal, sqrt | equals the reference op exactly: torch computes each as one correctly rounded fp32 operation (or the exact sign or rounding-to-integer operation), and the kernel stores exactly that instruction's result |
-| maximum, minimum, relu, leaky_relu | indexing and memory proved; the stored value is the compare-and-select shown in each instance's `ut` (for maximum: `isnan(b) ? b : (a <= b ? b : a)`), not checked against a separate reference |
+| addcdiv | torch's fp32 steps with the default `value = 1`: the correctly rounded quotient, then the correctly rounded sum |
+| maximum, minimum, relu, leaky_relu, clamp | indexing and memory proved; the stored value is the compare-and-select shown in each instance's `ut` (for maximum: `isnan(b) ? b : (a <= b ? b : a)`), not checked against a separate reference |
+| addcmul, lerp | indexing and memory proved; the stored value is the kernel's formula (addcmul: one fused multiply-add `fma(t1, t2, input)`; lerp: torch's two-branch formula on `abs(weight) < 0.5`), not checked against a separate reference |
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference |
 
 The reference computations are written by hand in `sol/Sol/UnSpecs.lean`, `sol/Sol/EwSpecs.lean`,
@@ -65,6 +68,10 @@ as two 64-bit words and the spec reads the element as the low or high half of th
 in the partial window it reads 32-bit cells. Their preconditions (`F32Launch` in
 `sol/Sol/F32Sound.lean`, `F32ULaunch` in `sol/Sol/F32USound.lean`) are the bf16 ones with 4-byte
 elements: row strides a multiple of 4 elements, row ends `ptr + 4 (T/W) stride + 16 W + 64 < 2^62`.
+The three-input kernels (`Sol.Tern<Op>F32.every_element`, instances of
+`Sol.F32T.ternop_f32_every_element` in `sol/Sol/F32TTheorem.lean`) have the same statement with a
+third input; their preconditions (`F32TLaunch` in `sol/Sol/F32TSound.lean`) add the third input's
+alignment, bounds and separation from the output.
 
 `Sol.AddSym.binop_bf16_symbolic`, the per-thread form these follow from, also proves that every byte
 at least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
@@ -109,7 +116,9 @@ last).
 | log1p | not proved: the parser rejects the `.f32` modifier on a bf16 instruction (as in softmax) |
 | sin, cos, tan | not proved: the PTX calls a function with `.param` arguments, which the parser rejects |
 | fmod, remainder, pow, atan2 | not run: their PTX uses `copysign.f32` (fmod, remainder) or integer bit operations on float values (pow, atan2), which stop the parser or the executor on other ops |
-| comparisons, where, clamp, addcmul, addcdiv, lerp | not attempted: bool outputs or three inputs need other templates; where and clamp also select |
+| clamp, addcmul, addcdiv, lerp | fp32: proved (three-input template). bf16 and fp16: not proved; in bf16, clamp stops the executor in its vector path, addcdiv and lerp stop the parser (`add.rn.f32.bf16`, `sub.rn.f32.bf16`: the `.f32` modifier), and addcmul runs in the executor but no 16-bit three-input template was built |
+| eq, ne, lt, le, gt, ge | not proved: the kernel turns each float comparison into a 0 or 1 byte with `selp`, and the executor rejects an integer chosen by a float comparison (checked for eq in fp32 and bf16) |
+| where | not proved: its first input is bool (one byte); the executor stops on the kernel in both paths (checked in fp32 and bf16) |
 
 ## Not covered
 
@@ -174,6 +183,10 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    `F32UEval.lean` pairs the one-input terms with the two-input ones by `rfl`. `gen/gen_f32bin.py` and
    `gen/gen_f32un.py` emit the instances.
 
+9. Three-input fp32 kernels: `Sol/F32T*.lean`. A three-input shape gives two two-input shapes, inputs
+   `(a, b)` and `(a, c)`, and `F32TEval.lean` pairs each three-input address term with the two-input
+   term under one of them, by `rfl`. `gen/gen_f32tern.py` emits the instances.
+
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
 
@@ -187,7 +200,9 @@ one-input proof: neg with one lane negating the wrong element, neg with the wind
 and neg paired with abs's value functions all fail. `Sol/F32Calib.lean` and `Sol/F32UCalib.lean` do
 the same for fp32: add (or neg) with two vector lanes swapped in the store, with the window offset
 shifted by 1 instead of 2, and with one tail element computed wrongly, and maximum paired with
-minimum's value function (abs with neg's for one input), all fail. The fixed-launch proof has the
+minimum's value function (abs with neg's for one input), all fail. `Sol/F32TCalib.lean` does the same
+for the three-input proof on addcmul (lanes swapped, window offset shifted, a tail element squaring
+one input) and on addcdiv paired with addcmul's value function. The fixed-launch proof has the
 same build calibration (`Sol/AddCalib.lean`).
 
 ## Rebuild
@@ -197,12 +212,15 @@ same build calibration (`Sol/AddCalib.lean`).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`. Peak memory stays under 11 GB.
-   `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib` and `Sol.AddCalib` fail by design.
+   `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib` and `Sol.AddCalib`
+   fail by design.
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
-   (one input); for fp32, `gen/gen_f32bin.py OP <the .ptx>` or `gen/gen_f32un.py OP <the .ptx>`.
+   (one input); for fp32, `gen/gen_f32bin.py OP <the .ptx>`, `gen/gen_f32un.py OP <the .ptx>` or
+   `gen/gen_f32tern.py OP <the .ptx>` (three inputs).
 
-`Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean` and `Sol/F32UNodes.lean` were
-generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`, `Sol/F32SymX.lean` and
-`Sol/F32USymX.lean` from the executor's output, then given the stored values as parameters.
+`Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean`, `Sol/F32UNodes.lean` and
+`Sol/F32TNodes.lean` were generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`,
+`Sol/F32SymX.lean`, `Sol/F32USymX.lean` and `Sol/F32TSymX.lean` from the executor's output, then given
+the stored values as parameters.

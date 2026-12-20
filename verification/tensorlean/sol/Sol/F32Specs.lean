@@ -11,6 +11,7 @@ import Sol.UnTruncF32
 import Sol.UnRoundF32
 import Sol.UnReciprocalF32
 import Sol.UnSqrtF32
+import Sol.TernAddcdivF32
 import Sol.UnSpecs
 
 /-! # Reference computations for the fp32 ops whose value is checked
@@ -21,9 +22,13 @@ neg and abs, the exact sign operation; for floor, ceil, trunc and round, roundin
 separately from what the generator reads off the kernel, and Lean checks (`rfl`) that the value each
 kernel stores for one element (`ut`) is exactly it.
 
-Not checked against a separate reference: maximum, minimum, relu and leaky_relu (the stored value is
-the compare-and-select shown in each instance's `ut`), and rsqrt, exp2 (approximate instructions),
-hardsigmoid and hardswish. -/
+addcdiv (default `value = 1`) is torch's two fp32 steps: the correctly rounded quotient, then the
+correctly rounded sum.
+
+Not checked against a separate reference: maximum, minimum, relu, leaky_relu and clamp (the stored
+value is the compare-and-select shown in each instance's `ut`), addcmul (one fused multiply-add) and
+lerp (the formula shown in its `ut`), and rsqrt, exp2 (approximate instructions), hardsigmoid and
+hardswish. -/
 
 open PtxSem.Semantics PtxSem.Symbolic
 
@@ -43,6 +48,7 @@ def truncRef (x : SymTerm) : SymTerm := .app1 (.cvtData (some .rz) m0 (.flt .f32
 def roundRef (x : SymTerm) : SymTerm := .app1 (.cvtData (some .rn) m0 (.flt .f32) (.flt .f32) .w32 .w32) x
 def reciprocalRef (x : SymTerm) : SymTerm := .app1 (.fun1 .rcp m0 .f32) x
 def sqrtRef (x : SymTerm) : SymTerm := .app1 (.fun1 .sqrt m0 .f32) x
+def addcdivRef (x y z : SymTerm) : SymTerm := .app2 (.fbin .add m0 .f32) x (.app2 (.fbin .div m0 .f32) y z)
 
 theorem add_ut : Sol.EwAddF32.ut = addRef := rfl
 theorem sub_ut : Sol.EwSubF32.ut = subRef := rfl
@@ -57,5 +63,6 @@ theorem trunc_ut : Sol.UnTruncF32.ut = truncRef := rfl
 theorem round_ut : Sol.UnRoundF32.ut = roundRef := rfl
 theorem reciprocal_ut : Sol.UnReciprocalF32.ut = reciprocalRef := rfl
 theorem sqrt_ut : Sol.UnSqrtF32.ut = sqrtRef := rfl
+theorem addcdiv_ut : Sol.TernAddcdivF32.ut = addcdivRef := rfl
 
 end Sol.F32Specs
