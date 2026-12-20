@@ -132,7 +132,7 @@ Out of reach, with the instruction or construct that stops each:
 | fp32 lerp, all three inputs strided | runs in the executor, but its vector path computes `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`; the template takes one value function |
 | more than one outer dimension, except the fp32 one-input and two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but templates were built only for fp32 one-input and two-input ops, and their proofs place output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
 | strided inputs to 16-bit three-input ops; fp32 three-input ops with some inputs strided and others contiguous | different kernels with their own address arithmetic; no template was built |
-| misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it |
+| misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it, and `Sol/PackGap.lean` proves that a rule accepting it would be false under TensorLean's current value agreement, so the fix is in TensorLean's core ("Reduction attempt", item 3) |
 | reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives, and its executor stops at loops (`Sol/LoopRule.lean` adds a loop rule). The fp32 row sum was probed: see "Reduction attempt" below for each blocking obligation and rough sizes |
 
 GPU checks cover what the proofs do not. On main and the 11 open PR tips, every op ran its dev,
@@ -441,6 +441,30 @@ What the probe shows, in order along the kernel:
    packing of loaded halves, the same construct that keeps the elementwise misaligned path out.
    Needed: a rule that tracks a half-defined register and proves the undefined half is always
    replaced before it is added.
+
+   Tried (20 December): a value rule for `pack` that accepts loaded words of any kind. It cannot be
+   proved against TensorLean as it stands, and `Sol/PackGap.lean` proves why (standard axioms only).
+   TensorLean relates a register's symbolic value to its concrete value by `Val.Agree`: equal, or an
+   integer standing for a concrete pair of integral halves. A 32-bit operand whose symbolic value is
+   the integer 0 may concretely hold a pair of 16-bit zeros (they agree), and if the other operand is
+   a float, the symbolic pack is `.pair (.int 0) x` while the register holds `.pair (.pair 0 0) x`.
+   `Val.Agree` has no case that compares two pairs half by half, so no agreement holds
+   (`pack_rule_fails`), and the executor's refusal is necessary, not just cautious. A loaded word
+   may be an integer (memory holds float bit patterns as integers too), so the corner cannot be
+   ruled out from the term.
+
+   The fix is in TensorLean's core: add a half-by-half pair case to `Val.Agree`. Measured in a
+   scratch copy (not shipped): that breaks 6 proofs in `StepSoundVal.lean`, of which 5 are routine
+   (fixed there) and 1 (`ofVal_eq`) needs a new floating-point lemma, that a code of format F whose
+   low half is zero decodes to the value its high half has in a format G whose codes are F's high
+   halves (bf16 inside fp32), which TensorLean states in a comment but does not prove; it breaks 1
+   proof in `Bridge.lean` (fixed); and in `GridBridge.lean` it makes `valAgree_eq_of_elementOf_gt_one`
+   false (a packed store would no longer force the stored value to equal the symbolic one), which
+   the memory-read bridge `load_bind_decode_of_rd_agree` uses in every grid theorem, so that bridge
+   has to carry agreement element by element instead of equality. The build stops there, so later
+   breakage was not measured. After that comes the executor case itself (the existing data-only pack
+   proof is about 250 lines). I put this at a day or more of work, beyond the time left; it is the
+   next step for the reductions and for the elementwise misaligned path.
 4. Site 337 (PTX line 388): the first `shfl.sync.bfly`. The probe reaches it on the two short paths
    (row out of range, lane past the row's windows), so it stops there even with no loop. The pure
    executor has no case for warp collectives, and the grid value theorem requires
@@ -501,7 +525,7 @@ from those semantics to value theorems, which is new metatheory, not more of the
 pattern. The proof generators in this PR can't produce it: each template reuses one soundness
 theorem, and these kernels need new soundness theorems first. A reduction end to end is a multi-week
 project for someone fluent in TensorLean's internals (the loop rule is the one piece that turned out
-small); GEMM and attention are months. More usage or
+small; the half-register pack needs a change to TensorLean's core value relation); GEMM and attention are months. More usage or
 GPU credit speeds up the per-kernel part once the theorems exist, but doesn't replace them.
 
 ## How it works
@@ -704,7 +728,8 @@ same build calibration (`Sol/AddCalib.lean`).
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
    kernel (`FAIL at site 54`, then `FAIL at site 337` twice).
    `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt", and
-   `Sol.LoopRule` the loop rule, and `Sol.NzShl` the grid-y divisor rewrite. `Sol.LoopProbe` proves nothing: it prints how far the executor gets
+   `Sol.LoopRule` the loop rule, `Sol.NzShl` the grid-y divisor rewrite, and `Sol.PackGap` the proof that the
+   loaded-word pack rule fails under TensorLean's current `Val.Agree` (item 3). `Sol.LoopProbe` proves nothing: it prints how far the executor gets
    into the window loop (see "Reduction attempt", items 1 and 2).
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
