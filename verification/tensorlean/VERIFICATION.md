@@ -410,6 +410,14 @@ What the probe shows, in order along the kernel:
    value rule for the butterfly (after five rounds every lane holds the same sum tree of the 32
    partial sums). Rough size: 3,000 to 6,000 lines, judged against `GridSoundVal.lean` (3,077 lines)
    and `StepVal.lean` (3,466 lines), which this would extend.
+   Two pieces are proved here, without `sorry` and with no axioms beyond Lean's three:
+   `Sol/ShflBfly.lean` (`bfly_perform`) shows on TensorLean's `performCollective` that when a full
+   warp waits at `shfl.sync.bfly.b32 d, a, k, 31, mask` with a constant `0 ≤ k < 32`, lane `l`
+   receives lane `l ^ k`'s `a` and nothing else changes; `Sol/ShflTree.lean` (`butterfly_eq_sum`)
+   shows that the kernel's five rounds (lane `l` adds lane `l ^ k`'s value to its own, for k = 1, 2,
+   4, 8, 16) leave every lane holding the sum of all 32 inputs, in any commutative monoid. What is
+   still missing is the step between them: the thread-level `add.f32` semantics on `Val`, and the
+   grid simulation that lets a theorem use either fact.
 5. The spec. The kernel adds in a fixed order (each lane's windows left to right, pairs within a
    window, then the butterfly tree), which differs from torch's order. A value theorem can state
    "the stored value is this sum tree of the inputs" exactly. Relating that to `torch.sum` needs a
@@ -645,6 +653,7 @@ same build calibration (`Sol/AddCalib.lean`).
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
    kernel (`FAIL at site 54`, then `FAIL at site 337` twice).
+   `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt".
 4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
    `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
    `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
