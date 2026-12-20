@@ -467,7 +467,8 @@ What the probe shows, in order along the kernel:
    has to carry agreement element by element instead of equality. The build stops there, so later
    breakage was not measured. After that comes the executor case itself (the existing data-only pack
    proof is about 250 lines). I put this at a day or more of work, beyond the time left; it is the
-   next step for the reductions and for the elementwise misaligned path.
+   next step for the reductions and for the elementwise misaligned path. Update: the fork takes another
+   route, a separate pack term; see "TensorLean fork" below.
 4. Site 337 (PTX line 388): the first `shfl.sync.bfly`. The probe reaches it on the two short paths
    (row out of range, lane past the row's windows), so it stops there even with no loop. The pure
    executor has no case for warp collectives, and the grid value theorem requires
@@ -530,6 +531,33 @@ theorem, and these kernels need new soundness theorems first. A reduction end to
 project for someone fluent in TensorLean's internals (the loop rule is the one piece that turned out
 small; the half-register pack needs a change to TensorLean's core value relation); GEMM and attention are months. More usage or
 GPU credit speeds up the per-kernel part once the theorems exist, but doesn't replace them.
+
+## TensorLean fork (started 20 December)
+
+Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, applied to `lean/` after
+`tensorlean-divsafe.patch`. It has no `sorry` and no axioms beyond Lean's three. Status so far:
+
+1. Loaded word in half of a 64-bit register ("Reduction attempt", item 3). Instead of changing
+   `Val.Agree` (the route item 3 measured), the fork adds a pack term `Fn2.packD`: integer
+   concatenation when both halves are integers, the concrete pair when neither is, and no value when
+   exactly one is, so the term never claims a value in the corner `Sol/PackGap.lean` exhibits.
+   `Reconstruct/StepPackD.lean` proves the executor step (`step_packD_val`). The executor emits it only
+   for 64-bit packs and only when asked (`ExecCfg.packD`, off by default), so every existing proof runs
+   exactly as before. With it on, the row-sum executor runs the loop body on all 8 loop entries
+   `Sol/LoopProbe.lean` finds (before: it stopped at site 183), and every other path stops at the first
+   shuffle (site 337).
+2. Warp shuffles in the grid theorem (item 4), first part. `SymStmt` gets a shuffle step
+   (`instr_shfl`): after an unguarded `shfl.sync` with no predicate output, the destination holds the
+   lane's incoming warp value (a valuation variable), and the source operand's term evaluates to the
+   lane's outgoing one. The thread simulation is proved sound with it (no thread runs a shuffle alone;
+   the warp step does). `CTAAuxSound` gets a CTA-wide invariant (`ctaInv`, `True` by default) so that a
+   kernel's warp proof can state that the lanes of each warp have passed the same shuffles. The
+   pure-step rule now excludes shuffles. Still to do: the executor's soundness under a valuation that
+   carries warp values, the warp step for butterfly shuffles, then the row sum end to end.
+
+Re-check: every module of `sol/` was rebuilt against the forked core. Every proof that passes with
+only the divsafe patch passes with the fork (443 modules rebuilt, 7 whose imports the fork does not
+touch). The modules that already failed (calibration, screens and probes) fail the same way.
 
 ## How it works
 
@@ -719,7 +747,7 @@ same build calibration (`Sol/AddCalib.lean`).
 
 ## Rebuild
 
-1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch` to `lean/`.
+1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch`, then `tensorlean-fork.patch`, to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
