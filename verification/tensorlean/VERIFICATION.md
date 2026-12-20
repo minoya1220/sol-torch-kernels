@@ -89,11 +89,14 @@ equals them.
 - Other dtypes, broadcast or strided inputs, other arities: each is a different compiled kernel.
 - The elementwise ops in the table above that are not proved.
 - GEMM, attention and the reductions. They use warp shuffles, barriers and shared memory (the
-  reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention). The released executor
-  excludes every collective and async instruction (`stmtIsNoCollAsync`), and their proofs need the
-  paper's happens-before analysis, which is not in the release. They also loop, and the executor
-  does not handle loops; the paper's loop-invariant inference is not shipped either. Softmax's PTX uses
-  `sub.rn.f32.bf16`, which TensorLean's parser rejects.
+  reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention), and they loop. TensorLean's
+  grid soundness theorem takes a per-thread simulation whose step obligation must hold for every
+  shared-memory state, so a value loaded from shared memory after a barrier can't be tied to what
+  other threads stored; shuffle results enter only as assumed launch-valuation variables. The
+  release's own shuffle-kernel proofs claim memory safety, the write frame and value tolerance under
+  such assumptions, not an end-to-end value theorem. Proving a reduction end to end would mean
+  extending that core theorem with a shared-memory invariant per barrier phase, plus a loop rule
+  in the executor; not attempted.
 - The value gaps listed in the table at the top. `rsqrt` and `exp2` use `.approx` instructions,
   which TensorLean reads as exact functions; their numeric error against torch is not covered.
 - The vector path reads inputs as 32-bit cells split into halves and the tail path as 16-bit cells;
