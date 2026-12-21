@@ -133,7 +133,7 @@ Out of reach, with the instruction or construct that stops each:
 | more than one outer dimension, except the fp32 one-input and two-input ops with two outer dimensions and an output dense across them | the kernel divides by two raw launch parameters (`div.s32` by the window count and by the first outer size); a two-parameter nonzero-divisor rewrite (`Sol/NzDiv2.lean`) covers both, but templates were built only for fp32 one-input and two-input ops, and their proofs place output row `q` at `o + 4 q so`, which needs `so1 = S0 so`; other families, three or more outer dimensions and outputs with independent outer strides have no template |
 | strided inputs to 16-bit three-input ops; fp32 three-input ops with some inputs strided and others contiguous | different kernels with their own address arithmetic; no template was built |
 | misaligned pointers or strides | the kernel's fallback path packs loaded 16-bit halves; the executor rejects it, and `Sol/PackGap.lean` proves that a rule accepting it would be false under TensorLean's current value agreement, so the fix is in TensorLean's core ("Reduction attempt", item 3) |
-| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives, and its executor stops at loops (`Sol/LoopRule.lean` adds a loop rule). The fp32 row sum is proved for one fixed launch with the TensorLean fork, for the kernel with a 32-lane team per row and for the one with a 128-lane team that combines its four warps through shared memory and a barrier, and the fp32 L2 norm, L1 norm, row mean, row maximum, row minimum, infinity norm, variance, standard deviation, variance or standard deviation with mean, `any` and `all`, and the row maximum with its index, with a 128-lane team ("TensorLean fork", items 3, 5 to 15, 18, 19 and 23); "Reduction attempt" lists what stopped it with the release |
+| reductions, GEMM, attention | loops, warp shuffles, shared memory with barriers, `mma.sync`, `ldmatrix`, `cp.async`; TensorLean's grid value theorem excludes collectives, and its executor stops at loops (`Sol/LoopRule.lean` adds a loop rule). The fp32 row sum is proved for one fixed launch with the TensorLean fork, for the kernel with a 32-lane team per row and for the one with a 128-lane team that combines its four warps through shared memory and a barrier, and the fp32 L2 norm, L1 norm, row mean, row maximum, row minimum, infinity norm, variance, standard deviation, variance or standard deviation with mean, `any` and `all`, the row maximum and minimum with their index, `argmax` and `argmin`, with a 128-lane team ("TensorLean fork", items 3, 5 to 15, 18, 19, 23 and 24); "Reduction attempt" lists what stopped it with the release |
 
 GPU checks cover what the proofs do not. On main and the 11 open PR tips, every op ran its dev,
 held-out (seed 4) and tiny cases through the harness's own checks; each op's smallest cases also ran
@@ -370,7 +370,7 @@ last).
   16-bit select, as in the contiguous kernels, and the executor rejects it.
 - The elementwise ops in the table above that are not proved.
 - GEMM, attention and the reductions (the fp32 row sum is proved for one fixed launch with the
-  TensorLean fork, for 32-lane and 128-lane teams, and the fp32 L2 norm, L1 norm, row mean, row maximum, row minimum, infinity norm, variance, standard deviation, variance or standard deviation with mean, `any`, `all` and the row maximum with its index for a 128-lane team, below; the rest are not). They use warp shuffles, barriers and shared memory (the
+  TensorLean fork, for 32-lane and 128-lane teams, and the fp32 L2 norm, L1 norm, row mean, row maximum, row minimum, infinity norm, variance, standard deviation, variance or standard deviation with mean, `any`, `all`, the row maximum and minimum with their index, `argmax` and `argmin` for a 128-lane team, below; the rest are not). They use warp shuffles, barriers and shared memory (the
   reductions), or `mma.sync`, `ldmatrix` and `cp.async` (GEMM, attention), and they loop. TensorLean's
   grid soundness theorem takes a per-thread simulation whose step obligation must hold for every
   shared-memory state, so a value loaded from shared memory after a barrier can't be tied to what
@@ -824,8 +824,20 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    at all 256 lanes. The launch theorem handles a 4-byte and an 8-byte output (`writeOk` takes a
    width). `Sol/MXCalib.lean` fails by design: the index comparison reversed in the first
    butterfly, the value comparison reversed in slot 0's step, and the index `selp`'s operands
-   swapped. Same limits as item 5. Not done: `min` with index, `argmax` and `argmin`, which use the
-   same steps.
+   swapped. Same limits as item 5.
+
+24. The 128-lane fp32 row minimum with its index, `argmax` and `argmin` (int64 index), same launch
+   and steps as item 23. `min` with index (`Sol/MNFinal.lean`, `min128_f32_fixed_launch`;
+   `Sol/MNTree.lean`, `min128_f32_tree`) is item 23's kernel with `setp.lt` for `setp.gt` and +inf
+   for -inf, with the same two outputs. `argmax` (`Sol/AGFinal.lean`, `argmax128_f32_fixed_launch`;
+   `Sol/AGTree.lean`, `argmax128_f32_tree`) and `argmin` (`Sol/AI*.lean`, `argmin128_f32_*`) store
+   only the index, at byte 65536 (stride 1, 8 bytes), so the launch theorem has one 8-byte write.
+   For these two the compiler wrote the last merge, whose value is never used, as a chain of index
+   selects (`setp.eq`, then `setp.gt` or `setp.lt`, then `setp.num` and `setp.lt.s32`, then
+   `setp.nan`); the tree theorem states that merge as `mF`, and `mF_eq` proves that `mF` picks the
+   same index as the plain merge (`mB`) whenever the five comparisons give predicate values.
+   `Sol/MNCalib.lean`, `Sol/AGCalib.lean` and `Sol/AICalib.lean` fail by design with item 23's three
+   mutations on each kernel. No fork change: the new modules use items 20 to 22 as they stand.
 
 Re-check (after item 3): every module of `sol/` was rebuilt against the fork as it then stood. Every
 proof that passes with only the divsafe patch passed with the fork (450 modules; the 7 whose imports
@@ -857,6 +869,11 @@ reduction's checks, final and tree modules and each calibration module built alo
 passes, the max-with-index modules included; every calibration module, `Sol.MXCalib` included, fails
 on its own `decide`; the parallel pass's other failures are the screens and probes that failed before
 and modules the machine ran out of memory on (Lean exit 137), each of which passes alone.
+
+Item 24 changes nothing in the fork or in existing modules, so the earlier re-check stands. Its new
+modules (`MN*`, `AG*` and `AI*`) were built one at a time against the fork: every proof passes with
+only `propext`, `Classical.choice` and `Quot.sound`, and the three calibration modules each fail on
+their own `decide`.
 
 ## How it works
 
@@ -1050,9 +1067,9 @@ same build calibration (`Sol/AddCalib.lean`).
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
-   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree` and `Sol.MXTree` for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all` and the maximum with its index (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final`, `TreeChk` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*` about 13.5 GB).
+   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree` for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final`, `TreeChk` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib` and `Sol.ALCalib`, `Sol.MXCalib` fail by design.
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib` and `Sol.AICalib` fail by design.
    `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
