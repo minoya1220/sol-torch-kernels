@@ -112,13 +112,15 @@ checked against a separate reference.
 | fp32 two inputs, one contiguous and one strided (either order) | 12 | 8 | 4: maximum, minimum |
 | fp32 two inputs, two outer dimensions, output dense across them | 6 | 4 | 2: maximum, minimum |
 | fp32 one input, two outer dimensions, output dense across them | 15 | 9 | 6 |
-| **Total** | **265** | **181** | **84** |
+| fp32 comparisons (eq, ne, lt, le, gt, ge), contiguous, bool output (TensorLean fork) | 6 | 6 | 0 |
+| bf16 and fp16 comparisons (eq, ne, lt, le, gt, ge), contiguous, bool output (TensorLean fork) | 12 | 12 | 0 |
+| **Total** | **283** | **199** | **84** |
 
 Out of reach, with the instruction or construct that stops each:
 
 | Kernels | Reason |
 |---|---|
-| eq, ne, lt, le, gt, ge | the kernel turns a float comparison into a 0 or 1 with `selp`; the executor rejects an integer chosen by a float predicate |
+| eq, ne, lt, le, gt, ge with broadcast or strided inputs | the contiguous fp32, bf16 and fp16 kernels are proved with the TensorLean fork ("TensorLean fork", items 25 and 26); the other layouts were not run |
 | where | bool first input (one byte); the executor stops on the kernel in both paths |
 | exp, log, log2, log10, expm1, tanh, sigmoid, silu, elu, softplus | the executor stops; for exp, log2 and tanh at integer bit operations on float values (`shl`, `shr`, integer `add` on float bits) |
 | gelu, gelu_tanh, mish, erf, erfc | the parser rejects `copysign.f32` |
@@ -350,7 +352,7 @@ last).
 | sin, cos, tan | not proved: the PTX calls a function with `.param` arguments, which the parser rejects |
 | fmod, remainder, pow, atan2 | not run: their PTX uses `copysign.f32` (fmod, remainder) or integer bit operations on float values (pow, atan2), which stop the parser or the executor on other ops |
 | clamp, addcmul, addcdiv, lerp | fp32: proved (three-input template, vector widths 4 and 1). bf16 and fp16: clamp and addcmul proved only in the vector-width-1 build; otherwise not proved; in bf16, clamp stops the executor in its vector path, addcdiv and lerp stop the parser (`add.rn.f32.bf16`, `sub.rn.f32.bf16`: the `.f32` modifier), and addcmul runs in the executor but no 16-bit three-input template was built |
-| eq, ne, lt, le, gt, ge | not proved: the kernel turns each float comparison into a 0 or 1 byte with `selp`, and the executor rejects an integer chosen by a float comparison (checked for eq in fp32 and bf16) |
+| eq, ne, lt, le, gt, ge | fp32, bf16 and fp16: proved with the TensorLean fork, value checked ("TensorLean fork", items 25 and 26); the release's executor rejects them, and the fork stopped at the byte permute that packs the results until item 25 |
 | where | not proved: its first input is bool (one byte); the executor stops on the kernel in both paths (checked in fp32 and bf16) |
 
 ## Not covered
@@ -839,6 +841,37 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    `Sol/MNCalib.lean`, `Sol/AGCalib.lean` and `Sol/AICalib.lean` fail by design with item 23's three
    mutations on each kernel. No fork change: the new modules use items 20 to 22 as they stand.
 
+25. Byte permutes and the fp32 comparison kernels (`eq`, `ne`, `lt`, `le`, `gt`, `ge`, contiguous inputs,
+   bool output). The kernel computes each comparison as a 0 or 1 with `selp`, and in a full window packs
+   four of them into one 32-bit word with two byte permutes (`prmt.b32`, selectors 0x3340 and 0x5410)
+   that it stores at once; the tail stores one byte per element. The release has no value-level `prmt`
+   step. The fork adds one (`step_prmt_val`) for operands whose terms are integer-valued
+   (`SymTerm.intValued`: constants, and `selp` and `prmt` of such terms, `SymTerm.intValued_eval`), in both
+   executors (`stepInstrVal`, `pureStepInstr`). With the fork as it stood after item 24, the eq kernel's
+   screen (`Sol/CmpScreen.lean`) got past the `selp` and stopped at the first `prmt`; with the new step
+   it runs end to end. `Sol/Cmp*.lean` is the fp32 two-input template (`Sol/F32*.lean`) adapted to
+   a 1-byte output: the output row starts at `o + q so`, the full window's word at `o + q so + 4 r`
+   (the kernel's `(x + 3) & -4`, `CmpEval.e67`) and tail byte `j` at `o + q so + 4 r + j`; the
+   preconditions ask the output pointer and row stride to be multiples of 4 (`CmpLaunch.o4`, `so4`).
+   `cmp_f32_symbolic` and `cmp_f32_every_element` state that each full window's word holds the four
+   comparisons of the window's inputs, element `j` in byte `j` (`vecSpec`), and each tail byte the
+   comparison of its two inputs (`tailSpec`); `pack4_val` and `byte_val` give those values as integers
+   (byte `j` is 1 where the comparison gives 1, else 0). The comparison is the kernel's own `setp`
+   (`setp.eq.f32`, `setp.neu.f32`, `setp.lt.f32`, `setp.le.f32`, `setp.gt.f32`, `setp.ge.f32`) in
+   TensorLean's semantics. `Sol/CmpOps.lean` checks the six kernels' paths (`decide`);
+   `Sol/CmpCalib.lean` fails by design (the eq kernel against `ne`'s comparison, the packed word's halves
+   swapped, a tail byte stored one place too far).
+
+26. The bf16 and fp16 comparison kernels (same six ops, contiguous inputs, bool output), no fork change.
+   The kernel reads 8 elements per window as four 32-bit words per input and stores two packed words
+   with one vector store (`st.global.v2.b32` at the kernel's `(x + 7) & -8`); the tail stores one byte per
+   element, up to 7. `Sol/Cmp16*.lean` is item 25's template with 16-bit inputs (`A = a + 2 q sa`, halves
+   of 32-bit cells) and windows of 8: output word `j < 2` at `o + q so + 8 r + 4 j` holds the comparisons
+   of elements `8 r + 4 j` to `8 r + 4 j + 3` (`cmp_b16_symbolic`, `cmp_b16_every_element`); the
+   preconditions ask the output pointer and row stride to be multiples of 8 and the input strides of 8
+   elements (`Cmp16Launch`). `Sol/Cmp16Ops.lean` checks the twelve kernels' paths, and
+   `Sol/Cmp16Calib.lean` fails by design with item 25's three mutations on the bf16 eq kernel.
+
 Re-check (after item 3): every module of `sol/` was rebuilt against the fork as it then stood. Every
 proof that passes with only the divsafe patch passed with the fork (450 modules; the 7 whose imports
 the fork does not touch pass on their own). `Sol.SsDiv` and `Sol.SsDivF16` ran out of memory inside
@@ -874,6 +907,15 @@ Item 24 changes nothing in the fork or in existing modules, so the earlier re-ch
 modules (`MN*`, `AG*` and `AI*`) were built one at a time against the fork: every proof passes with
 only `propext`, `Classical.choice` and `Quot.sound`, and the three calibration modules each fail on
 their own `decide`.
+
+Re-check (after items 25 and 26): item 25 changes the fork (the `prmt` step), so every module of
+`sol/` was rebuilt against it the same way as before: the fork itself (all 4025 jobs), a parallel
+pass over `sol/`, then each reduction's theorem, checks, final and tree modules, the shared-memory
+and comparison instances and each calibration module built alone, then a final parallel pass. Every
+proof passes; the 18 comparison kernels pass; all 20 reduction and comparison calibration modules fail
+on their own `decide`, as do the elementwise ones; the only other failures are the 8 screens and probes
+that failed before. The parallel passes ran out of memory (Lean exit 137) on 11 reduction theorems
+and 3 calibration modules, each of which gives the result above when built alone.
 
 ## How it works
 
@@ -1067,9 +1109,9 @@ same build calibration (`Sol/AddCalib.lean`).
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
-   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree` for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final`, `TreeChk` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
+   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree`, and `Sol.CmpOps` and `Sol.Cmp16Ops` for the comparisons, for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final`, `TreeChk` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib` and `Sol.AICalib` fail by design.
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib`, `Sol.AICalib`, `Sol.CmpCalib` and `Sol.Cmp16Calib` fail by design.
    `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
