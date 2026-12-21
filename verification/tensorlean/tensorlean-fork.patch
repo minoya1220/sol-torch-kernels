@@ -1,6 +1,6 @@
 diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
 --- a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-20 16:38:39.000000000 +0000
++++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-21 01:46:57.000000000 +0000
 @@ -1797,6 +1797,18 @@
          · exact Or.inr ⟨rfl, rfl, a', w', v', hmem⟩
      rwa [heq] at hinv2
@@ -392,7 +392,28 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
    /-- Guarded `.ret` instruction (`mayExit = true`). -/
    | instr_ret {r : SymRegs} {gi : GInstr}
        (hret : gi.instr = .ret) :
-@@ -2643,6 +2773,71 @@
+@@ -2541,6 +2671,20 @@
+         th.addrIn? sp a = some p → (r.addr a).evalVal envV M₀ = some (.int p)) :
+       SymStmt L tid envV M₀ R_env r (.instr gi) r
+         [⟨gInstrGuardTerm r gi, r.addr a, t.width, r.opnd v⟩] false
++  /-- Guarded byte store of a 16-bit register (fork addition): `.st sp t .w16 a v` with an 8-bit
++  `t`. The write's value is the register's low byte, `trunc8Fn` of its term. -/
++  | instr_st8 {r : SymRegs} {gi : GInstr} {sp : Space} {t : ITy}
++      {a : Address sp.addrTy} {v : Operand (.bits .w16)}
++      (hgi : gi.instr = .st sp t .w16 a v)
++      (hsp : sp = .global ∨ sp = .generic)
++      (ht : t.width = .w8)
++      (hguardDef : ∀ rf : RegFile 𝕜, r.DescribesVal envV M₀ rf →
++        ∃ b : Bool, (gInstrGuardTerm r gi).evalVal envV M₀ = some (.int (if b then 1 else 0)))
++      (haddr : ∀ (th : Thread 𝕜) (p : Nat),
++        r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
++        th.addrIn? sp a = some p → (r.addr a).evalVal envV M₀ = some (.int p)) :
++      SymStmt L tid envV M₀ R_env r (.instr gi) r
++        [⟨gInstrGuardTerm r gi, r.addr a, .w8, .app1 trunc8Fn (r.opnd v)⟩] false
+   /-- Guarded vector global/generic store `.stv sp t w a vs` (with `w = t.width`): emits one
+   symbolic global write event per vector element. -/
+   | instr_stv {r : SymRegs} {gi : GInstr} {sp : Space} {t : ITy} {w : Width}
+@@ -2643,6 +2787,71 @@
    SymCont.cons hexit (SymStmt.weaken hbase hpost hs) hk
  
  /-- Helper: `sexec` on `.instr gi :: k` returning `.next` reduces directly to `execG`. -/
@@ -464,7 +485,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  private theorem sexec_instr_next {L : Launch 𝕜} {tid : Nat} {gi : GInstr} {k : List Stmt}
      {th : Thread 𝕜} {st' : SThread 𝕜} {sh sh' : CTAShared 𝕜}
      (h : sexec L tid ⟨th, .instr gi :: k⟩ sh = some (.next st' sh')) :
-@@ -2721,6 +2916,7 @@
+@@ -2721,6 +2930,7 @@
        r₀.BaseReadsVal envV M₀ th →
        th.status = .running →
        (∀ a_r w_r, R_env a_r w_r → sh.global.load a_r w_r = M₀.load a_r w_r) →
@@ -472,7 +493,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        sexec L tid ⟨th, s :: k⟩ sh = some (.next st' sh') →
        ∃ (r' : SymRegs) (ws_rem' : List SymGlobalWrite)
          (ops : List (SymGlobalWrite × Nat × Width × Val 𝕜)),
-@@ -2735,15 +2931,58 @@
+@@ -2735,15 +2945,58 @@
            (∃ a' w' v', (sw, a', w', v') ∈ ops) ∨ sw ∈ ws_rem') := by
    induction hs with
    | skip r =>
@@ -534,7 +555,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
      obtain ⟨hr1, hne_exit⟩ := hstep_i th th1 sh sh' hr hbase hstat hreads hge
      have hglob : sh'.global = sh.global := by
-@@ -2756,7 +2995,7 @@
+@@ -2756,7 +3009,7 @@
        fun sw hsw _ _ => Or.inr hsw⟩
    | instr_ret hret =>
      rename_i r gi
@@ -543,7 +564,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
      have hsb := execG_sharedBase_eq hge
      have ⟨hregs, hglob⟩ : th1.regs = th.regs ∧ sh'.global = sh.global := by
-@@ -2769,7 +3008,7 @@
+@@ -2769,7 +3022,7 @@
        (fun _ => hexit rfl), hk, hglob, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
    | instr_st hgi hsp hweq hguardDef haddr =>
      rename_i r gi sp t w a v
@@ -552,8 +573,61 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
      have hsb := execG_sharedBase_eq hge
      have hst1 : th1.status = .running :=
-@@ -2814,7 +3053,7 @@
+@@ -2812,9 +3065,60 @@
+         rw [hb0, Option.some.injEq, Val.int.injEq] at h1
+         omega
        · exact Or.inr hmem
++  | instr_st8 hgi hsp ht hguardDef haddr =>
++    rename_i r gi sp t a v
++    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
++    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
++    have hsb := execG_sharedBase_eq hge
++    have hst1 : th1.status = .running :=
++      (execG_status_eq (fun _ _ he => by rw [hgi] at he; exact exec_st_status_eq he) hge).trans hstat
++    obtain ⟨b, hb⟩ := hguardDef th.regs hr
++    have hrg := readsVal_gInstrGuard hr gi
++    have hbeq : b = gi.guard.all (·.holds th.regs) := guard_bool_eq_of_readsVal hrg hb
++    set sw0 : SymGlobalWrite := ⟨gInstrGuardTerm r gi, r.addr a, .w8, .app1 trunc8Fn (r.opnd v)⟩
++    rcases execG_next_full hge with ⟨hgt, th'', he, hregs⟩ | ⟨hgf, hregs, rfl⟩
++    · rw [hgi] at he
++      obtain ⟨hregs'', _, p, x, ha, hmod, hchopx, hglob, _, _⟩ := exec_st_global_val hsp hr hbase he
++      rw [ht] at hmod hchopx hglob
++      have hb1 : (gInstrGuardTerm r gi).evalVal envV M₀ = some (.int 1) := by
++        rw [hbeq, hgt] at hb; exact hb
++      have hrun0 : sw0.RunsAt envV M₀ p := ⟨hb1, haddr th p hr hbase ha, hmod⟩
++      have hmatch0 : WriteMatches envV M₀ sw0 p .w8 x := by
++        refine ⟨rfl, hrun0, fun u' hu' => ?_⟩
++        change (SymTerm.app1 trunc8Fn (r.opnd v)).evalVal envV M₀ = some u' at hu'
++        simp only [SymTerm.evalVal, Option.bind_eq_bind, Option.bind_eq_some_iff] at hu'
++        obtain ⟨u, hu, hf⟩ := hu'
++        obtain ⟨hag, hfit⟩ := (hr.opnd hbase v).direct u hu
++        exact (fn1_evalVal_trunc8 M₀ u hfit hag hchopx hf).1
++      refine ⟨r₁', ws_k, [(sw0, p, .w8, x)],
++        hpost th1.regs ((hregs.trans hregs'') ▸ hr),
++        baseReadsVal_congr hbase hbase_eq hsb,
++        (fun hex => by simp [hst1] at hex),
++        hk, hglob, ?_, ?_, ?_⟩
++      · intro op hop; simp only [List.mem_singleton] at hop; subst hop
++        exact ⟨List.mem_cons_self, hmatch0⟩
++      · intro sw hsw; exact List.mem_cons_of_mem _ hsw
++      · intro sw hsw a' _
++        rcases List.mem_cons.mp hsw with rfl | hmem
++        · exact Or.inl ⟨p, .w8, x, List.mem_cons_self⟩
++        · exact Or.inr hmem
++    · have hb0 : (gInstrGuardTerm r gi).evalVal envV M₀ = some (.int 0) := by
++        rw [hbeq, hgf] at hb; exact hb
++      refine ⟨r₁', ws_k, [],
++        hpost th1.regs (hregs ▸ hr),
++        baseReadsVal_congr hbase hbase_eq hsb,
++        (fun hex => by simp [hst1] at hex),
++        hk, rfl, by simp, fun sw hsw => List.mem_cons_of_mem _ hsw, ?_⟩
++      intro sw hsw a' hrun'
++      rcases List.mem_cons.mp hsw with rfl | hmem
++      · exfalso
++        have h1 := hrun'.1
++        rw [hb0, Option.some.injEq, Val.int.injEq] at h1
++        omega
++      · exact Or.inr hmem
    | instr_stv hgi hsp hweq hguardDef haddr =>
      rename_i r gi sp t w a vs
 -    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hstep
@@ -561,7 +635,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
      have hsb := execG_sharedBase_eq hge
      have hst1 : th1.status = .running :=
-@@ -2889,7 +3128,7 @@
+@@ -2889,7 +3193,7 @@
          omega
        · exact Or.inr hmem_k
    | @seq r₀ r₁ r₂ s₁ s₂ ws₁ ws₂ e₁ e₂ hexit₁ hs₁ hs₂ _ _ =>
@@ -570,7 +644,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
      obtain ⟨rfl, rfl⟩ := hstep
      have hexit₂ : e₂ = true → ∀ sw ∈ ws_k, ∀ a, ¬ sw.RunsAt envV M₀ a :=
-@@ -2909,7 +3148,7 @@
+@@ -2909,7 +3213,7 @@
      · intro sw hsw; simpa [List.append_assoc] using hsw
      · intro sw hsw _ _; exact Or.inr (by simpa [List.append_assoc] using hsw)
    | @ite_true r₀ r₁ c s₁ s₂ ws e htrue hs₁ _ =>
@@ -579,7 +653,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
      obtain ⟨rfl, rfl⟩ := hstep
      have hc : c.holds th.regs = true := (guard_bool_eq_of_readsVal (b := true) (readsVal_guard hr c) htrue).symm
-@@ -2919,7 +3158,7 @@
+@@ -2919,7 +3223,7 @@
        SymCont.weakenHead hbase_eq hpost hexit hs₁ hk, rfl, by simp,
        fun _ h => h, fun _ h _ _ => Or.inr h⟩
    | @ite_false r₀ r₁ c s₁ s₂ ws e hfalse hs₂ _ =>
@@ -588,7 +662,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
      obtain ⟨rfl, rfl⟩ := hstep
      have hc : c.holds th.regs = false := (guard_bool_eq_of_readsVal (b := false) (readsVal_guard hr c) hfalse).symm
-@@ -2929,7 +3168,7 @@
+@@ -2929,7 +3233,7 @@
        SymCont.weakenHead hbase_eq hpost hexit hs₂ hk, rfl, by simp,
        fun _ h => h, fun _ h _ _ => Or.inr h⟩
    | @ite_merge r₀ r₁ r₂ c s₁ s₂ ws₁ ws₂ e₁ e₂ hbase₁ hbase₂ hguardDef hdis₁ hdis₂ hfast hs₁ hs₂ _ _ =>
@@ -597,7 +671,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
      obtain ⟨rfl, rfl⟩ := hstep
      obtain ⟨b, hb⟩ := hguardDef th.regs hr
-@@ -2985,7 +3224,7 @@
+@@ -2985,7 +3289,7 @@
            · exact Or.inr (List.mem_append_left _ h2)
          · exact Or.inr (List.mem_append_right _ hk_m)
    | @doWhile_base r₀ r₁ b c ws hfalse hbody _ =>
@@ -606,7 +680,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
      obtain ⟨rfl, rfl⟩ := hstep
      have hite : SymStmt L tid envV M₀ R_env r₁ (.ite c (.doWhile b c) .skip) r₁' [] false :=
-@@ -2996,7 +3235,7 @@
+@@ -2996,7 +3300,7 @@
        (fun hex => by simp [hstat] at hex),
        (by simpa using hk_next), rfl, by simp, fun _ h => h, fun _ h _ _ => Or.inr h⟩
    | @doWhile_step r₀ r₁ r₂ b c ws₁ ws₂ e htrue hbody hrest _ _ =>
@@ -615,7 +689,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
      simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at hstep
      obtain ⟨rfl, rfl⟩ := hstep
      have hite : SymStmt L tid envV M₀ R_env r₁ (.ite c (.doWhile b c) .skip) r₁' ws₂ e :=
-@@ -3009,8 +3248,8 @@
+@@ -3009,8 +3313,8 @@
        (fun sw hsw => by simpa [List.append_assoc] using hsw),
        (fun sw hsw _ _ => Or.inr (by simpa [List.append_assoc] using hsw))⟩
    | weaken hbase_w hpost_w hs_inner ih =>
@@ -626,7 +700,7 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
  
  /-- Compile any compositional `SymStmt` derivation for `body : Stmt` directly into a small-step
  `ThreadSim` ready for CTA & Grid interleaving composition (`sgrid_finished_finalMem_sound`)! -/
-@@ -3039,14 +3278,15 @@
+@@ -3039,14 +3343,15 @@
        SymCont.cons (fun _ sw h => by cases h) hbody (SymCont.nil r_final)
      simpa using hc
    init_execd _ _ h := h
@@ -646,8 +720,78 @@ diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symb
        · intro sw hsw; exact hsub sw (hrem_sub sw hsw)
 diff -ruN a/lean/PtxSem/Symbolic/MetaTheory/StepSoundVal.lean b/lean/PtxSem/Symbolic/MetaTheory/StepSoundVal.lean
 --- a/lean/PtxSem/Symbolic/MetaTheory/StepSoundVal.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/PtxSem/Symbolic/MetaTheory/StepSoundVal.lean	2026-12-20 22:05:52.000000000 +0000
-@@ -1923,6 +1923,80 @@
++++ b/lean/PtxSem/Symbolic/MetaTheory/StepSoundVal.lean	2026-12-21 01:45:48.000000000 +0000
+@@ -296,6 +296,9 @@
+ /-- The 16-bit truncation of a 32-bit zero extension (`SymTerm.truncOfZext`). -/
+ abbrev trunc16Fn : Fn1 := .cvtData none {} (.int false .w16) (.int false .w32) .w16 .w32
+ 
++/-- The 8-bit truncation of a 16-bit value (fork: the value a byte store of a 16-bit register writes). -/
++abbrev trunc8Fn : Fn1 := .cvtData none {} (.int false .w8) (.int false .w16) .w8 .w16
++
+ /-- Value-level reading of a 32-bit register, closed under `SymTerm.mk1`'s half extraction
+ (`lo`/`hi` for `b32`) and 16-bit truncation (`truncOfZext`). -/
+ @[reducible] def ReadsValBits32 (envV : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜) (x : SymTerm) (v : Val 𝕜) : Prop :=
+@@ -536,6 +539,59 @@
+     subst hc
+     exact ⟨.refl .w16 _, hlo⟩
+ 
++/-- As `fn1_evalVal_trunc16`, for the 8-bit truncation of a 16-bit value (fork: a byte store of a
++16-bit register, `trunc8Fn`). -/
++theorem fn1_evalVal_trunc8 (M₀ : Mem 𝕜) (u : Val 𝕜) (hu : u.IntFits .w16)
++    {v c : Val 𝕜} (ha : Val.Agree .w16 u v) (hc : Val.chop .w16 .w8 v = some c)
++    {r : Val 𝕜} (hr : Fn1.evalVal M₀ trunc8Fn u = some r) :
++    Val.Agree .w8 r c ∧ r.IntFits .w8 := by
++  have hrun : Fn1.evalVal M₀ trunc8Fn u =
++      Scratch.run (.cvt none {} (.int false .w8) (.int false .w16) .w8 .w16 ⟨0⟩ (Scratch.r 1))
++        (.bits .w8) 0 [u] := by
++    cases u <;> rfl
++  rw [hrun] at hr
++  simp only [Scratch.run, exec, scratch_eval_r1, Val.chop_self, withSome, Bool.false_eq_true, ↓reduceIte,
++    CTy.width, CTy.ity, Width.double?, reduceCtorEq, and_false] at hr
++  cases u with
++  | int z =>
++    simp only [Val.bits?, ITy.widen, ↓reduceIte, Thread.next, Thread.set, RegFile.get_set_self,
++      Option.some.injEq] at hr
++    subst hr
++    have hch := ha.chop_agree_of_le (sw := .w16) (st := .w8) (by decide) hu
++    rw [hc] at hch
++    have hchU : Val.chop (𝕜 := 𝕜) .w16 .w8 (.int z) = some (.int (z % 2 ^ Width.w8.bits)) := by
++      simp [Val.chop, Width.halves, Width.bits, Val.half]
++    rw [hchU] at hch
++    exact hch
++  | num f x =>
++    cases ha
++    simp only [Option.some.injEq, reduceCtorEq, and_false, ↓reduceIte] at hr
++    cases hb : (Val.num f x : Val 𝕜).bits? .w16 with
++    | none => simp [hb] at hr
++    | some z =>
++      simp only [hb, ITy.widen, ↓reduceIte, Thread.next, Thread.set, RegFile.get_set_self,
++        Option.some.injEq] at hr
++      subst hr
++      have hflt : Width.w16.halves.filter (Width.w8.bits ≤ ·.bits) = [.w8] := rfl
++      simp only [Val.chop, hflt, List.foldlM_cons, List.foldlM_nil, Val.half, Option.bind_eq_bind,
++        Option.bind_none, Option.orElse_eq_orElse, Option.orElse, hb, Option.map_some, Option.some.injEq] at hc
++      subst hc
++      have hpos : (0 : ℤ) < 2 ^ Width.w8.bits := by decide
++      exact ⟨.refl .w8 _, Int.emod_nonneg _ (ne_of_gt hpos), Int.emod_lt_of_pos _ hpos⟩
++  | pair lo hi =>
++    cases ha
++    obtain ⟨h0, hh0, hlo, _⟩ := hu
++    cases h0 <;> simp only [Width.half?, Option.some.injEq, reduceCtorEq] at hh0
++    simp only [ITy.widen, ↓reduceIte, Thread.next, Thread.set, RegFile.get_set_self,
++      Option.some.injEq] at hr
++    subst hr
++    have hflt : Width.w16.halves.filter (Width.w8.bits ≤ ·.bits) = [.w8] := rfl
++    simp only [Val.chop, hflt, List.foldlM_cons, List.foldlM_nil, Val.half, Bool.false_eq_true, ↓reduceIte,
++      Option.bind_eq_bind, Option.bind_some, Option.pure_def, Option.orElse_eq_orElse, Option.orElse,
++      Option.some.injEq] at hc
++    subst hc
++    exact ⟨.refl .w8 _, hlo⟩
++
+ private theorem readsValBits32_of_app1_eq {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
+     {x : SymTerm} {v : Val 𝕜}
+     (hd : ReadsValDirect envV M₀ (.bits .w32) x v)
+@@ -1923,6 +1979,80 @@
      | _ => simp [SymTerm.mk1, SymTerm.halfOfPack, SymTerm.laneHalf]
    | app3 f _ _ _ => cases f <;> simp [SymTerm.mk1, SymTerm.laneHalf]
  
@@ -889,7 +1033,7 @@ diff -ruN a/lean/Reconstruct/GridBridge.lean b/lean/Reconstruct/GridBridge.lean
        | pairEarly hgrp hpe =>
 diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 --- a/lean/Reconstruct/PureCert.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/Reconstruct/PureCert.lean	2026-12-20 22:06:43.000000000 +0000
++++ b/lean/Reconstruct/PureCert.lean	2026-12-21 01:55:25.000000000 +0000
 @@ -787,7 +787,7 @@
      | _ => simp [isTotalPred] at hz
  
@@ -1032,7 +1176,22 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      let defV := paramSpecIntVar ps
      let gt := gInstrGuardTermPure pr gi
      match gi.instr with
-@@ -1297,16 +1333,23 @@
+@@ -1290,23 +1326,37 @@
+     | .st .global t w a v =>
+       if w == t.width && isTotalPred defV gt && isTotalInt defV (pr.addr a) then
+         some ⟨pr, [⟨gt, pr.addr a, t.width, pr.opnd v⟩], [], [], [], false⟩
+-      else none
++      else
++        -- (fork: a byte store of a 16-bit register, as `symExecStmt`)
++        match w, v with
++        | .w16, v =>
++          if t.width == .w8 && isTotalPred defV gt && isTotalInt defV (pr.addr a) then
++            some ⟨pr, [⟨gt, pr.addr a, .w8, .app1 trunc8Fn (pr.opnd v)⟩], [], [], [], false⟩
++          else none
++        | _, _ => none
+     | .stv .global t w a vs =>
+       if w == t.width && (vs.length == 1 || vs.length == 2 || vs.length == 4) &&
+           isTotalPred defV gt && isTotalInt defV (pr.addr a) then
          let ws := vs.zipIdx.map fun (v, j) => ⟨gt, vecCellTermPure (pr.addr a) t j, t.width, pr.opnd v⟩
          some ⟨pr, ws, [], [⟨pr.addr a, t.width, vs.length⟩], [], false⟩
        else none
@@ -1059,7 +1218,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      if o₁.mayExit && !o₂.writes.isEmpty then none
      else some ⟨o₂.regs, o₁.writes ++ o₂.writes, o₁.reads ++ o₂.reads,
                 o₁.stvBases ++ o₂.stvBases, o₁.iteGuards ++ o₂.iteGuards,
-@@ -1314,8 +1357,8 @@
+@@ -1314,8 +1364,8 @@
    | .ite c s₁ s₂ => do
      let defV := paramSpecIntVar ps
      let gc := pr.guard c
@@ -1070,7 +1229,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      if o₁.writes.isEmpty && o₂.writes.isEmpty && o₁.mayExit == o₂.mayExit then
        let gs := (if isTotalPred defV gc then [] else [gc]) ++ o₁.iteGuards ++ o₂.iteGuards
        some ⟨mergeSimplePure gc o₁.regs o₂.regs, [],
-@@ -1324,9 +1367,13 @@
+@@ -1324,9 +1374,13 @@
      else none
    | .doWhile _ _ => none
  
@@ -1086,7 +1245,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    cases i with
    | movSReg _ _ | mov _ _ _ | pack _ _ _ _ | selp _ _ _ _ _ | fbin _ _ _ _ _ _ | ffma _ _ _ _ _ _
    | ffmaMix _ _ _ _ _ _ _ | fun1 _ _ _ _ _ | cvtPack _ _ _ _ | cvtToF8x2 _ _ _ _ | cvtFromF8x2 _ _ _
-@@ -1368,12 +1415,28 @@
+@@ -1368,27 +1422,54 @@
      | shared | generic => simp [pureStepInstr] at h
    | _ => simp [pureStepInstr] at h
  
@@ -1119,7 +1278,15 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      cases hi : gi.instr with
      | ret => rw [hi] at h; simp at h; subst h; rfl
      | st sp t w a v =>
-@@ -1386,9 +1449,18 @@
+       rw [hi] at h
+       cases sp with
+-      | global => dsimp only at h; split_ifs at h; cases h; rfl
++      | global =>
++        dsimp only at h
++        split_ifs at h <;> first | (cases h; rfl) | (split at h <;> cases h <;> rfl)
+       | shared | param | generic => simp [pureStepInstr] at h
+     | stv sp t w a vs =>
+       rw [hi] at h
        cases sp with
        | global => dsimp only at h; split_ifs at h; cases h; rfl
        | shared | param | generic => simp [pureStepInstr] at h
@@ -1139,7 +1306,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | none => rw [hs] at h; simp at h
        | some p =>
          rcases p with ⟨prStep, rs0⟩
-@@ -1396,19 +1468,19 @@
+@@ -1396,19 +1477,19 @@
          split_ifs at h; cases h
          exact stepGuardedPure_base (pureStepInstr_base hs)
    | .seq s₁ s₂, pr, res, h => by
@@ -1164,7 +1331,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  
  private theorem symExecStmt_instr_of_step {block : Dim3} {E : KernelSummary} {r rStep : SymRegs}
      {gi : GInstr} {rs : List SymGlobalRead}
-@@ -1426,9 +1498,9 @@
+@@ -1426,9 +1507,9 @@
    | _ => rw [hi] at hstep; simp [hstep, hguard]
  
  /-- **Master Soundness Theorem for Kernel-Reducible `pureExecStmt`**: compiles any kernel-checked
@@ -1176,7 +1343,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      [FloorRing 𝕜] [Spec.Transcendental 𝕜]
      {block : Dim3} {E : KernelSummary} {ps : List ParamSpec} {L : Launch 𝕜} {M₀ : Mem 𝕜}
      (hps : ParamSpecsValid E ps)
-@@ -1436,29 +1508,84 @@
+@@ -1436,29 +1517,84 @@
      (hcluster : L.cluster = ⟨1, 1, 1⟩)
      (hbx : block.x < 2 ^ 32) (hby : block.y < 2 ^ 32) (hbz : block.z < 2 ^ 32)
      (hbsize : block.size < 2 ^ 32)
@@ -1272,16 +1439,66 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      cases hi : gi.instr with
      | ret =>
        rw [hi] at h; simp only [Option.some.injEq] at h; subst h
-@@ -1476,7 +1603,7 @@
-           rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
-         have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
-           rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
+@@ -1468,22 +1604,42 @@
+       cases sp with
+       | global =>
+         dsimp only at h
+-        split_ifs at h with hc
+-        cases h
+-        simp only [Bool.and_eq_true, beq_iff_eq] at hc
+-        obtain ⟨⟨hweq, hgtot⟩, hatot⟩ := hc
+-        have hgtot' : isTotalPred (defIntVar E) (gInstrGuardTerm pr.toSymRegs gi) = true := by
+-          rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
+-        have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
+-          rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
 -        have hsym := symExecStmt_sound (M₀ := M₀) (r := pr.toSymRegs) hL hcluster hbx hby hbz hbsize c i_th
-+        have hsym := symExecStmt_sound_env (M₀ := M₀) (r := pr.toSymRegs) hL hcluster hbx hby hbz hbsize c i_th henv
-           (s := .instr gi)
-           (res := ⟨pr.toSymRegs, [⟨gInstrGuardTerm pr.toSymRegs gi, pr.toSymRegs.addr a, t.width, pr.toSymRegs.opnd v⟩], [], [], [], false⟩)
-           (by simp [symExecStmt, hi, hweq, hgtot', hatot'])
-@@ -1498,7 +1625,7 @@
+-          (s := .instr gi)
+-          (res := ⟨pr.toSymRegs, [⟨gInstrGuardTerm pr.toSymRegs gi, pr.toSymRegs.addr a, t.width, pr.toSymRegs.opnd v⟩], [], [], [], false⟩)
+-          (by simp [symExecStmt, hi, hweq, hgtot', hatot'])
+-          (fun _ _ hrf => by obtain ⟨_, hm, _⟩ := hrf; cases hm)
+-          (fun _ hm => by cases hm)
+-          (fun _ hm => by cases hm)
+-        simpa only [gInstrGuardTermPure_eq, PureRegs.toSymRegs_addr, PureRegs.toSymRegs_opnd] using hsym
++        split_ifs at h with hc hc2
++        · cases h
++          simp only [Bool.and_eq_true, beq_iff_eq] at hc
++          obtain ⟨⟨hweq, hgtot⟩, hatot⟩ := hc
++          have hgtot' : isTotalPred (defIntVar E) (gInstrGuardTerm pr.toSymRegs gi) = true := by
++            rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
++          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
++            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
++          have hsym := symExecStmt_sound_env (M₀ := M₀) (r := pr.toSymRegs) hL hcluster hbx hby hbz hbsize c i_th henv
++            (s := .instr gi)
++            (res := ⟨pr.toSymRegs, [⟨gInstrGuardTerm pr.toSymRegs gi, pr.toSymRegs.addr a, t.width, pr.toSymRegs.opnd v⟩], [], [], [], false⟩)
++            (by simp [symExecStmt, hi, hweq, hgtot', hatot'])
++            (fun _ _ hrf => by obtain ⟨_, hm, _⟩ := hrf; cases hm)
++            (fun _ hm => by cases hm)
++            (fun _ hm => by cases hm)
++          simpa only [gInstrGuardTermPure_eq, PureRegs.toSymRegs_addr, PureRegs.toSymRegs_opnd] using hsym
++        · split at h
++          · rename_i v16
++            cases h
++            simp only [Bool.and_eq_true, beq_iff_eq] at hc2
++            obtain ⟨⟨ht8, hgtot⟩, hatot⟩ := hc2
++            have hgtot' : isTotalPred (defIntVar E) (gInstrGuardTerm pr.toSymRegs gi) = true := by
++              rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
++            have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
++              rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
++            have hsym := symExecStmt_sound_env (M₀ := M₀) (r := pr.toSymRegs) hL hcluster hbx hby hbz hbsize c i_th henv
++              (s := .instr gi)
++              (res := ⟨pr.toSymRegs, [⟨gInstrGuardTerm pr.toSymRegs gi, pr.toSymRegs.addr a, .w8,
++                .app1 trunc8Fn (pr.toSymRegs.opnd v16)⟩], [], [], [], false⟩)
++              (by simp [symExecStmt, hi, ht8, hgtot', hatot'])
++              (fun _ _ hrf => by obtain ⟨_, hm, _⟩ := hrf; cases hm)
++              (fun _ hm => by cases hm)
++              (fun _ hm => by cases hm)
++            simpa only [gInstrGuardTermPure_eq, PureRegs.toSymRegs_addr, PureRegs.toSymRegs_opnd] using hsym
++          · cases h
++        · split at h <;> cases h
+       | shared | param | generic => simp [pureStepInstr] at h
+     | stv sp t w a vs =>
+       rw [hi] at h
+@@ -1498,7 +1654,7 @@
            rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
@@ -1290,7 +1507,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            (s := .instr gi)
            (res := ⟨pr.toSymRegs,
              vs.zipIdx.map fun (v, j) => ⟨gInstrGuardTerm pr.toSymRegs gi, vecCellTerm (pr.toSymRegs.addr a) t j, t.width, pr.toSymRegs.opnd v⟩,
-@@ -1513,9 +1640,29 @@
+@@ -1513,9 +1669,29 @@
          simpa only [gInstrGuardTermPure_eq, PureRegs.toSymRegs_addr, PureRegs.toSymRegs_opnd,
            vecCellTermPure_eq] using hsym
        | shared | param | generic => simp [pureStepInstr] at h
@@ -1321,7 +1538,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | none => rw [hi] at hs; rw [hs] at h; simp at h
        | some pair =>
          rcases pair with ⟨prStep, rs0⟩
-@@ -1530,11 +1677,11 @@
+@@ -1530,11 +1706,11 @@
            · rw [← gInstrGuardTermPure_eq]
              simp [isTotalPred_mono hmono _ hgtot]
          have hsym_eq := symExecStmt_instr_of_step hstepSym hguard_ok'
@@ -1335,7 +1552,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (gInstrGuardTermPure pr gi) rs0))
            (fun a w hrf => by simpa only [gInstrGuardTermPure_eq, guardReadsPure_eq] using hrf) hsym
          refine .weaken ?_ ?_ hsym_r
-@@ -1564,15 +1711,15 @@
+@@ -1564,15 +1740,15 @@
              · exact hcongr gi.instr.dsts pr.toSymRegs
            · exact hrf
    | .seq s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
@@ -1354,7 +1571,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_right _ hm) hr) v hv)
        (fun b hb => hstv b (List.mem_append_right _ hb))
        (fun g hg => hite g (List.mem_append_right _ hg))
-@@ -1586,9 +1733,9 @@
+@@ -1586,9 +1762,9 @@
    | .ite c_g s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
      have hmono : ∀ v, paramSpecIntVar ps v = true → defIntVar E v = true :=
        paramSpecIntVar_le_defIntVar hps
@@ -1367,7 +1584,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      obtain ⟨o₁, h1, o₂, h2, hfin⟩ := h
      by_cases hc : (o₁.writes.isEmpty && o₂.writes.isEmpty && o₁.mayExit == o₂.mayExit) = true
      swap
-@@ -1597,7 +1744,7 @@
+@@ -1597,7 +1773,7 @@
      subst hfin
      simp only [Bool.and_eq_true, List.isEmpty_iff, beq_iff_eq] at hc
      obtain ⟨⟨hw1, hw2⟩, hexit_eq⟩ := hc
@@ -1376,7 +1593,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        by_cases hgtot : isTotalPred (paramSpecIntVar ps) (pr.guard c_g) = true
        · exact evalVal_isBool_of_totalPred M₀ hvar (isTotalPred_mono hmono _ hgtot)
        · exact hite (pr.guard c_g) (by simp [hgtot])
-@@ -1605,19 +1752,19 @@
+@@ -1605,19 +1781,19 @@
      cases b with
      | true =>
        simp only [↓reduceIte] at hb
@@ -1401,7 +1618,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (pr.guard c_g) o₁.reads ++ guardReadsPure (pureMk1 .pnot (pr.guard c_g)) o₂.reads))
            pr.toSymRegs s₁ o₁.regs.toSymRegs [] o₁.mayExit := by
          rw [← hw1]
-@@ -1628,10 +1775,10 @@
+@@ -1628,10 +1804,10 @@
          hpost (.ite_true (by rwa [hguard_eq]) hs1')
      | false =>
        simp only [Bool.false_eq_true, ↓reduceIte] at hb
@@ -1415,7 +1632,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            cases hg : pr.guard c_g with
            | const z => simp [SymTerm.mk1, SymTerm.evalVal, Fn1.evalVal, Fn1.isData, Fn1.eval]
            | unknown => simp [SymTerm.mk1, SymTerm.evalVal]
-@@ -1644,22 +1791,22 @@
+@@ -1644,22 +1820,22 @@
            | app3 f _ _ _ => cases f <;> simp [SymTerm.mk1, SymTerm.laneHalf]
          rw [hmk]
          simp [SymTerm.evalVal, hb, Fn1.evalVal, Fn1.isData, Fn1.eval]
@@ -1444,7 +1661,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (pr.guard c_g) o₁.reads ++ guardReadsPure (pureMk1 .pnot (pr.guard c_g)) o₂.reads))
            pr.toSymRegs s₂ o₂.regs.toSymRegs [] o₁.mayExit := by
          rw [← hw2, hexit_eq]
-@@ -1667,7 +1814,7 @@
+@@ -1667,7 +1843,7 @@
            readsFootprint_subset (fun _ hm => List.mem_append_right _ hm)
              (by rw [guardReadsPure_eq]; exact readsFootprint_guardReads hnot hr)) hs2
        exact .weaken hbase2 hpost (.ite_false (by rwa [hguard_eq]) hs2')
@@ -1453,7 +1670,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  
  /-- Vacuous `iteGuards` obligation discharger when `res.iteGuards.isEmpty = true`. -/
  theorem iteGuards_empty_sound {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜]
-@@ -1678,6 +1825,37 @@
+@@ -1678,6 +1854,37 @@
        ∃ b : Bool, g.evalVal (gridEnvV L n c i) M₀ = some (.int (if b then 1 else 0)) := by
    rw [List.isEmpty_iff] at h; subst h; intro _ _ _ hg; cases hg
  
@@ -1748,14 +1965,14 @@ diff -ruN a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
  non-CLC obligation unconditionally. -/
 diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
 --- a/lean/Reconstruct/StmtCert.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/Reconstruct/StmtCert.lean	2026-12-20 22:06:32.000000000 +0000
++++ b/lean/Reconstruct/StmtCert.lean	2026-12-21 01:52:33.000000000 +0000
 @@ -1,4 +1,5 @@
  import Reconstruct.StepVal
 +import Reconstruct.StepPackD
  import Reconstruct.GridBridge
  
  /-!
-@@ -114,9 +115,13 @@
+@@ -114,11 +115,16 @@
      SymStmt L tid envV M₀ R₂ r₀ s r₁ ws e := by
    induction h with
    | skip r => exact .skip r
@@ -1770,8 +1987,11 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
 +  | instr_bar hgi hguard => exact .instr_bar hgi hguard
    | instr_ret hret => exact .instr_ret hret
    | instr_st hgi hsp hweq hgd haddr => exact .instr_st hgi hsp hweq hgd haddr
++  | instr_st8 hgi hsp ht hgd haddr => exact .instr_st8 hgi hsp ht hgd haddr
    | instr_stv hgi hsp hweq hgd haddr => exact .instr_stv hgi hsp hweq hgd haddr
-@@ -217,6 +222,7 @@
+   | seq hexit _ _ ih1 ih2 => exact .seq hexit ih1 ih2
+   | ite_true ht _ ih => exact .ite_true ht ih
+@@ -217,6 +223,7 @@
    | .pack p d lo hi =>
      if isDataNonIntTerm (r.opnd lo) && isDataNonIntTerm (r.opnd hi) then
        some (r.set (.bits p.whole) d.idx (SymTerm.mk2 (.pack p) (r.opnd lo) (r.opnd hi)), [])
@@ -1779,7 +1999,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
      else none
    | .selp t d a b c =>
      some (r.set (.bits t.width) d.idx (mkSelpSimple (r.opnd c) (r.opnd a) (r.opnd b)), [])
-@@ -293,12 +299,11 @@
+@@ -293,12 +300,11 @@
    | .setp c t d a b =>
      let out := SymTerm.mk2 (.setp c t) (r.opnd a) (r.opnd b)
      if isIntOnly defV out then some (r.set .pred d.idx out, []) else none
@@ -1795,7 +2015,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
    | .cvtaToGlobal d s =>
      if isIntOnly defV (r.opnd s) then some (r.set B64 d.idx (r.opnd s), []) else none
    | .cvtaParam d s =>
-@@ -394,6 +399,38 @@
+@@ -394,6 +400,38 @@
    | bulkReduce _ _ _ _ _ | bulkStore _ _ _ => simp [stepInstrVal] at h
    | _ => exact ⟨(fun _ h' => by cases h'), (fun h' => by cases h'), rfl⟩
  
@@ -1834,7 +2054,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
  /-- Master single-instruction soundness theorem for `stepInstrVal` (zero `sorry`). -/
  theorem stepInstrVal_sound {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜]
      [FloorRing 𝕜] [Spec.Transcendental 𝕜]
-@@ -437,10 +474,12 @@
+@@ -437,10 +475,12 @@
      exact step_unpack_val (site := 0) hr hbase hexec
    | pack p d lo hi =>
      simp only [stepInstrVal] at hstep
@@ -1851,7 +2071,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
    | selp t d a b c' =>
      simp only [stepInstrVal, Option.some.injEq, Prod.mk.injEq] at hstep
      rcases hstep with ⟨rfl, _⟩
-@@ -566,15 +605,13 @@
+@@ -566,15 +606,13 @@
      cases hstep
      exact step_setp_int_val hvar.toDefIntSound hr hbase hc hexec
    | pbin op d a b =>
@@ -1873,7 +2093,64 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
    | cvtaToGlobal d s =>
      simp only [stepInstrVal] at hstep
      split_ifs at hstep with hc
-@@ -922,7 +959,7 @@
+@@ -702,7 +740,14 @@
+     | .st .global t w a v =>
+       if w == t.width && isTotalPred defV gt && isTotalInt defV (r.addr a) then
+         some ⟨r, [⟨gt, r.addr a, t.width, r.opnd v⟩], [], [], [], false⟩
+-      else none
++      else
++        -- (fork: a byte store of a 16-bit register writes its low byte)
++        match w, v with
++        | .w16, v =>
++          if t.width == .w8 && isTotalPred defV gt && isTotalInt defV (r.addr a) then
++            some ⟨r, [⟨gt, r.addr a, .w8, .app1 trunc8Fn (r.opnd v)⟩], [], [], [], false⟩
++          else none
++        | _, _ => none
+     | .stv .global t w a vs =>
+       if w == t.width && (vs.length == 1 || vs.length == 2 || vs.length == 4) &&
+           isTotalPred defV gt && isTotalInt defV (r.addr a) then
+@@ -747,7 +792,9 @@
+     | st sp t w a v =>
+       rw [hi] at h
+       cases sp with
+-      | global => dsimp only at h; split_ifs at h; cases h; rfl
++      | global =>
++        dsimp only at h
++        split_ifs at h <;> first | (cases h; rfl) | (split at h <;> cases h <;> rfl)
+       | shared | param | generic => simp [stepInstrVal] at h
+     | stv sp t w a vs =>
+       rw [hi] at h
+@@ -885,13 +932,22 @@
+       cases sp with
+       | global =>
+         dsimp only at h
+-        split_ifs at h with hc
+-        cases h
+-        simp only [Bool.and_eq_true, beq_iff_eq] at hc
+-        obtain ⟨⟨hweq, hgtot⟩, hatot⟩ := hc
+-        exact .instr_st hi (Or.inl rfl) hweq
+-          (fun _ _ => evalVal_isBool_of_totalPred M₀ hvar hgtot)
+-          (fun th p hr hbase hp => addr_evalVal_of_totalInt hvar hr hbase hatot hp)
++        split_ifs at h with hc hc2
++        · cases h
++          simp only [Bool.and_eq_true, beq_iff_eq] at hc
++          obtain ⟨⟨hweq, hgtot⟩, hatot⟩ := hc
++          exact .instr_st hi (Or.inl rfl) hweq
++            (fun _ _ => evalVal_isBool_of_totalPred M₀ hvar hgtot)
++            (fun th p hr hbase hp => addr_evalVal_of_totalInt hvar hr hbase hatot hp)
++        · split at h
++          · cases h
++            simp only [Bool.and_eq_true, beq_iff_eq] at hc2
++            obtain ⟨⟨ht8, hgtot⟩, hatot⟩ := hc2
++            exact .instr_st8 hi (Or.inl rfl) ht8
++              (fun _ _ => evalVal_isBool_of_totalPred M₀ hvar hgtot)
++              (fun th p hr hbase hp => addr_evalVal_of_totalInt hvar hr hbase hatot hp)
++          · cases h
++        · split at h <;> cases h
+       | shared | param | generic => simp [stepInstrVal] at h
+     | stv sp t w a vs =>
+       rw [hi] at h
+@@ -922,7 +978,7 @@
          cases h
          obtain ⟨hnbra, hnret, hng⟩ := stepInstrVal_ne_bra_ret hs
          have hbase_step := stepInstrVal_base hs
@@ -1882,7 +2159,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
          intro th th' sh sh' hr hbase hstat hreads hge
          have hstatus_ne : th'.status ≠ .exited := by
            have hseq := execG_status_eq (fun _ _ he => exec_status_eq_of_ne_ret hnret he) hge
-@@ -1427,4 +1464,628 @@
+@@ -1427,4 +1483,637 @@
    rw [hload, Option.some.injEq] at hv; subst hv
    exact ⟨w₀, hhalf, trivial, trivial⟩
  
@@ -2362,13 +2639,22 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
 +      cases sp with
 +      | global =>
 +        dsimp only at h
-+        split_ifs at h with hc
-+        cases h
-+        simp only [Bool.and_eq_true, beq_iff_eq] at hc
-+        obtain ⟨⟨hweq, hgtot⟩, hatot⟩ := hc
-+        exact .instr_st hi (Or.inl rfl) hweq
-+          (fun _ _ => evalVal_isBool_of_totalPred M₀ hvar hgtot)
-+          (fun th p hr hbase hp => addr_evalVal_of_totalInt hvar hr hbase hatot hp)
++        split_ifs at h with hc hc2
++        · cases h
++          simp only [Bool.and_eq_true, beq_iff_eq] at hc
++          obtain ⟨⟨hweq, hgtot⟩, hatot⟩ := hc
++          exact .instr_st hi (Or.inl rfl) hweq
++            (fun _ _ => evalVal_isBool_of_totalPred M₀ hvar hgtot)
++            (fun th p hr hbase hp => addr_evalVal_of_totalInt hvar hr hbase hatot hp)
++        · split at h
++          · cases h
++            simp only [Bool.and_eq_true, beq_iff_eq] at hc2
++            obtain ⟨⟨ht8, hgtot⟩, hatot⟩ := hc2
++            exact .instr_st8 hi (Or.inl rfl) ht8
++              (fun _ _ => evalVal_isBool_of_totalPred M₀ hvar hgtot)
++              (fun th p hr hbase hp => addr_evalVal_of_totalInt hvar hr hbase hatot hp)
++          · cases h
++        · split at h <;> cases h
 +      | shared | param | generic => simp [stepInstrVal] at h
 +    | stv sp t w a vs =>
 +      rw [hi] at h
@@ -2513,8 +2799,8 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
  end PtxSem.Symbolic.Reconstruct.StmtCert
 diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 --- a/lean/Reconstruct/WarpBfly.lean	1970-01-01 00:00:00.000000000 +0000
-+++ b/lean/Reconstruct/WarpBfly.lean	2026-12-20 16:18:23.000000000 +0000
-@@ -0,0 +1,329 @@
++++ b/lean/Reconstruct/WarpBfly.lean	2026-12-21 01:48:30.000000000 +0000
+@@ -0,0 +1,330 @@
 +import Reconstruct.PureCert
 +
 +/-! # Butterfly warp shuffles in the grid value theorem (fork addition)
@@ -2831,6 +3117,7 @@ diff -ruN a/lean/Reconstruct/WarpBfly.lean b/lean/Reconstruct/WarpBfly.lean
 +  | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
 +  | instr_st hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_st8 hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | weaken hbase hpost _ ih =>
 +    obtain ⟨h1, h2, h3, h4, h5⟩ := ih hS
@@ -3449,8 +3736,8 @@ diff -ruN a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
 +end PtxSem.Symbolic.Reconstruct.WarpBfly
 diff -ruN a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
 --- a/lean/Reconstruct/WarpShared.lean	1970-01-01 00:00:00.000000000 +0000
-+++ b/lean/Reconstruct/WarpShared.lean	2026-12-20 16:49:07.000000000 +0000
-@@ -0,0 +1,1247 @@
++++ b/lean/Reconstruct/WarpShared.lean	2026-12-21 02:15:52.000000000 +0000
+@@ -0,0 +1,1250 @@
 +import Reconstruct.WarpBfly2
 +import Reconstruct.ShMem
 +
@@ -4267,6 +4554,7 @@ diff -ruN a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
 +  | instr_bar hgi => cases hS; exact ⟨rfl, rfl, rfl, fun _ h => h⟩
 +  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
 +  | instr_st hgi => cases hS; rw [hg] at hgi; cases hgi
++  | instr_st8 hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | weaken hbase hpost _ ih =>
 +    obtain ⟨h1, h2, h3, h4⟩ := ih hS
@@ -4296,6 +4584,7 @@ diff -ruN a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
 +  | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
 +  | instr_st hgi hsp => cases hS; rw [hg] at hgi; cases hgi; rcases hsp with h | h <;> cases h
++  | instr_st8 hgi hsp => cases hS; rw [hg] at hgi; cases hgi <;> rcases hsp with h | h <;> cases h
 +  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | weaken _ _ _ ih => exact ih hS
 +  | skip => cases hS
@@ -4321,6 +4610,7 @@ diff -ruN a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
 +  | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_ret hret => cases hS; rw [hg] at hret; cases hret
 +  | instr_st hgi hsp => cases hS; rw [hg] at hgi; cases hgi
++  | instr_st8 hgi hsp => cases hS; rw [hg] at hgi; cases hgi
 +  | instr_stv hgi => cases hS; rw [hg] at hgi; cases hgi
 +  | weaken _ _ _ ih => exact ih hS
 +  | skip => cases hS
