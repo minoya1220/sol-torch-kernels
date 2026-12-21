@@ -742,6 +742,22 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    `stdOut r = sqrt (varOut r)` and `meanOut r`. `Sol/SMCalib.lean` fails by design (one element
    subtracted from the plain sum; the `sqrt` replaced by a `mov`). Same limits as item 5.
 
+16. Predicate `and`, `or` and `not` over float comparisons (`PtxSem/Symbolic/MetaTheory/StepSoundVal.lean`,
+   `step_pbin_val`, `step_pnot_val`). The release's value stepper (`stepInstrVal`) and pure executor
+   (`pureStepInstr`) take `and.pred`, `or.pred` and `not.pred` only when the result is an integer-only
+   term, so they stop where a kernel combines a float comparison with another predicate (the
+   max-with-index kernel, at its first element: `x` is NaN and the running value is not, or the
+   index is smaller). Any term that reads as a boolean now passes: `readsVal_pbin` shows that the
+   term `SymTerm.mk2` builds reads as `exec`'s value of the operation on its operands' values,
+   through every simplification `mk2` makes (a constant operand, an operand not modelled), and
+   `readsVal_pnot` does the same for `not`. Both executors' cases and both soundness theorems'
+   cases now use these lemmas. `Reconstruct/FinalValue.lean` also needed the `packD` case that the
+   earlier pack rule (item 1) left out; nothing in `sol/` imports it, so the earlier re-checks
+   missed it. The whole library builds (4025 jobs). This is not yet enough for the max-with-index
+   kernel: it compares the running index, which depends on the data, with `setp.lt.s32`, and the
+   integer comparison step still takes integer-only operands. A step for integer comparisons of
+   data-dependent integers is the next piece.
+
 Re-check (after item 3): every module of `sol/` was rebuilt against the fork as it then stood. Every
 proof that passes with only the divsafe patch passed with the fork (450 modules; the 7 whose imports
 the fork does not touch pass on their own). `Sol.SsDiv` and `Sol.SsDivF16` ran out of memory inside
@@ -754,6 +770,12 @@ Every proof that passed before passes, and the modules that failed before (calib
 probes) fail the same way. `Sol.SsDiv`, `Sol.SsAddF16` and `Sol.SsSub` ran out of memory inside the
 parallel build and pass when built alone. The new modules build, except `Sol.RowSum2Calib`, which
 fails by design.
+
+Re-check (after item 16): every module of `sol/` was rebuilt against the fork with the predicate
+step. Every proof passes, and every calibration module fails by design, each on its own `decide`
+returning false. Built four at a time, the reduction checks run out of memory (Lean exit 137); each
+was rebuilt alone and passes. `Sol.MXTheorem` and the other `MX*` files are the unfinished
+max-with-index instance and are not in this PR.
 
 ## How it works
 
