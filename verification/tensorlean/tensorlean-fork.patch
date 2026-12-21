@@ -1388,7 +1388,7 @@ diff -ruN a/lean/Reconstruct/GridBridge.lean b/lean/Reconstruct/GridBridge.lean
        | pairEarly hgrp hpe =>
 diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 --- a/lean/Reconstruct/PureCert.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/Reconstruct/PureCert.lean	2026-12-21 12:07:17.000000000 +0000
++++ b/lean/Reconstruct/PureCert.lean	2026-12-21 18:00:40.000000000 +0000
 @@ -787,7 +787,7 @@
      | _ => simp [isTotalPred] at hz
  
@@ -1402,7 +1402,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    | .pack p d lo hi =>
      if isDataNonIntTerm (pr.opnd lo) && isDataNonIntTerm (pr.opnd hi) then
        some (pr.set (.bits p.whole) d.idx (pureMk2 (.pack p) (pr.opnd lo) (pr.opnd hi)), [])
-+    else if D && p == .b64 then some (pr.set (.bits p.whole) d.idx (.app2 (.packD p) (pr.opnd lo) (pr.opnd hi)), [])
++    else if (D && p == .b64) || (p == .b32 && isSelpHead (pr.opnd lo) && isSelpHead (pr.opnd hi)) then some (pr.set (.bits p.whole) d.idx (.app2 (.packD p) (pr.opnd lo) (pr.opnd hi)), [])
      else none
    | .selp t d a b c =>
      some (pr.set (.bits t.width) d.idx (mkSelpPure (pr.opnd c) (pr.opnd a) (pr.opnd b)), [])
@@ -1454,7 +1454,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      ∃ rStep : SymRegs,
        stepInstrVal block E pr.toSymRegs i = some (rStep, rs) ∧
        pr'.base = pr.base ∧
-@@ -980,10 +989,14 @@
+@@ -980,10 +989,15 @@
        · simp only [PureRegs.toSymRegs_set_get, SymRegs.get_set, PureRegs.toSymRegs_opnd, pureMk1_eq]
    | pack p d lo hi =>
      simp only [pureStepInstr] at h
@@ -1467,13 +1467,14 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
 +      exact ⟨_, by simp only [stepInstrVal, PureRegs.toSymRegs_opnd, hc, ↓reduceIte]; rfl, rfl, fun τ k => by
 +        rw [PureRegs.toSymRegs_set_get, pureMk2_eq]⟩
 +    · cases h
-+      have hp' : (p == .b64) = true := by simp only [Bool.and_eq_true] at hp; exact hp.2
++      have hp' : (p == .b64 || (p == .b32 && isSelpHead (pr.opnd lo) && isSelpHead (pr.opnd hi))) = true := by
++        simp only [Bool.or_eq_true, Bool.and_eq_true] at hp ⊢; tauto
 +      exact ⟨_, by simp only [stepInstrVal, PureRegs.toSymRegs_opnd, hc, hp', ↓reduceIte]; rfl, rfl, fun τ k => by
 +        rw [PureRegs.toSymRegs_set_get]⟩
    | selp t d a b c =>
      simp only [pureStepInstr, Option.some.injEq, Prod.mk.injEq] at h
      rcases h with ⟨rfl, rfl⟩
-@@ -1041,7 +1054,22 @@
+@@ -1041,7 +1055,22 @@
        cases st with
        | int ss stW =>
          simp only [pureStepInstr] at h
@@ -1497,7 +1498,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
          cases h
          simp only [Bool.and_eq_true] at hc
          have hc' : (isTotalInt (defIntVar E) (pr.toSymRegs.opnd a) &&
-@@ -1164,28 +1192,29 @@
+@@ -1164,28 +1193,29 @@
      exact ⟨_, by simp only [stepInstrVal, hc', ↓reduceIte]; rfl, rfl, fun τ k => by
        rw [PureRegs.toSymRegs_set_get, pureMk1_eq, PureRegs.toSymRegs_opnd]⟩
    | setp cmp t d a b =>
@@ -1542,12 +1543,12 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        rw [PureRegs.toSymRegs_set_get, pureMk1_eq, PureRegs.toSymRegs_opnd]⟩
    | cvtaToGlobal d s =>
      simp only [pureStepInstr] at h
-@@ -1277,12 +1306,50 @@
+@@ -1277,12 +1307,50 @@
    iteGuards : List SymTerm := []
    mayExit   : Bool
  
 +/-- Executor settings (fork addition). `packD`: emit `Fn2.packD` for a 64-bit pack whose halves are
-+not both data. `shfls`: for each unguarded `shfl.sync` site the run may pass, the term its source
++not both data (a 32-bit pack of two choices, `isSelpHead`, always gets `Fn2.packD`). `shfls`: for each unguarded `shfl.sync` site the run may pass, the term its source
 +operand must have; the destination then holds the lane's incoming warp value
 +(`SymStmt.instr_shfl`). The default turns both off, which is the executor as before the fork. -/
 +structure ExecCfg where
@@ -1594,7 +1595,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      let defV := paramSpecIntVar ps
      let gt := gInstrGuardTermPure pr gi
      match gi.instr with
-@@ -1290,23 +1357,37 @@
+@@ -1290,23 +1358,37 @@
      | .st .global t w a v =>
        if w == t.width && isTotalPred defV gt && isTotalInt defV (pr.addr a) then
          some ⟨pr, [⟨gt, pr.addr a, t.width, pr.opnd v⟩], [], [], [], false⟩
@@ -1636,7 +1637,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      if o₁.mayExit && !o₂.writes.isEmpty then none
      else some ⟨o₂.regs, o₁.writes ++ o₂.writes, o₁.reads ++ o₂.reads,
                 o₁.stvBases ++ o₂.stvBases, o₁.iteGuards ++ o₂.iteGuards,
-@@ -1314,8 +1395,8 @@
+@@ -1314,8 +1396,8 @@
    | .ite c s₁ s₂ => do
      let defV := paramSpecIntVar ps
      let gc := pr.guard c
@@ -1647,7 +1648,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      if o₁.writes.isEmpty && o₂.writes.isEmpty && o₁.mayExit == o₂.mayExit then
        let gs := (if isTotalPred defV gc then [] else [gc]) ++ o₁.iteGuards ++ o₂.iteGuards
        some ⟨mergeSimplePure gc o₁.regs o₂.regs, [],
-@@ -1324,14 +1405,18 @@
+@@ -1324,14 +1406,18 @@
      else none
    | .doWhile _ _ => none
  
@@ -1669,7 +1670,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    | pbin _ _ _ _ | pnot _ _ | cvtaToGlobal _ _ | cvtaParam _ _ | noEffect _ | fenceProxyAsync _ =>
      simp only [pureStepInstr] at h
      try split_ifs at h
-@@ -1344,7 +1429,7 @@
+@@ -1344,7 +1430,7 @@
      rcases h with ⟨rfl, _⟩; cases q <;> rfl
    | cvt irnd m dt st dw sw d a =>
      simp only [pureStepInstr] at h
@@ -1678,7 +1679,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
    | ld sp t w d a =>
      cases sp with
      | param =>
-@@ -1368,27 +1453,54 @@
+@@ -1368,27 +1454,54 @@
      | shared | generic => simp [pureStepInstr] at h
    | _ => simp [pureStepInstr] at h
  
@@ -1739,7 +1740,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | none => rw [hs] at h; simp at h
        | some p =>
          rcases p with ⟨prStep, rs0⟩
-@@ -1396,19 +1508,19 @@
+@@ -1396,19 +1509,19 @@
          split_ifs at h; cases h
          exact stepGuardedPure_base (pureStepInstr_base hs)
    | .seq s₁ s₂, pr, res, h => by
@@ -1764,7 +1765,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  
  private theorem symExecStmt_instr_of_step {block : Dim3} {E : KernelSummary} {r rStep : SymRegs}
      {gi : GInstr} {rs : List SymGlobalRead}
-@@ -1426,9 +1538,9 @@
+@@ -1426,9 +1539,9 @@
    | _ => rw [hi] at hstep; simp [hstep, hguard]
  
  /-- **Master Soundness Theorem for Kernel-Reducible `pureExecStmt`**: compiles any kernel-checked
@@ -1776,7 +1777,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      [FloorRing 𝕜] [Spec.Transcendental 𝕜]
      {block : Dim3} {E : KernelSummary} {ps : List ParamSpec} {L : Launch 𝕜} {M₀ : Mem 𝕜}
      (hps : ParamSpecsValid E ps)
-@@ -1436,29 +1548,84 @@
+@@ -1436,29 +1549,84 @@
      (hcluster : L.cluster = ⟨1, 1, 1⟩)
      (hbx : block.x < 2 ^ 32) (hby : block.y < 2 ^ 32) (hbz : block.z < 2 ^ 32)
      (hbsize : block.size < 2 ^ 32)
@@ -1872,7 +1873,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      cases hi : gi.instr with
      | ret =>
        rw [hi] at h; simp only [Option.some.injEq] at h; subst h
-@@ -1468,22 +1635,42 @@
+@@ -1468,22 +1636,42 @@
        cases sp with
        | global =>
          dsimp only at h
@@ -1931,7 +1932,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | shared | param | generic => simp [pureStepInstr] at h
      | stv sp t w a vs =>
        rw [hi] at h
-@@ -1498,7 +1685,7 @@
+@@ -1498,7 +1686,7 @@
            rw [← gInstrGuardTermPure_eq]; exact isTotalPred_mono hmono _ hgtot
          have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
            rw [PureRegs.toSymRegs_addr]; exact isTotalInt_mono hmono _ hatot
@@ -1940,7 +1941,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            (s := .instr gi)
            (res := ⟨pr.toSymRegs,
              vs.zipIdx.map fun (v, j) => ⟨gInstrGuardTerm pr.toSymRegs gi, vecCellTerm (pr.toSymRegs.addr a) t j, t.width, pr.toSymRegs.opnd v⟩,
-@@ -1513,9 +1700,29 @@
+@@ -1513,9 +1701,29 @@
          simpa only [gInstrGuardTermPure_eq, PureRegs.toSymRegs_addr, PureRegs.toSymRegs_opnd,
            vecCellTermPure_eq] using hsym
        | shared | param | generic => simp [pureStepInstr] at h
@@ -1971,7 +1972,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        | none => rw [hi] at hs; rw [hs] at h; simp at h
        | some pair =>
          rcases pair with ⟨prStep, rs0⟩
-@@ -1530,11 +1737,11 @@
+@@ -1530,11 +1738,11 @@
            · rw [← gInstrGuardTermPure_eq]
              simp [isTotalPred_mono hmono _ hgtot]
          have hsym_eq := symExecStmt_instr_of_step hstepSym hguard_ok'
@@ -1985,7 +1986,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (gInstrGuardTermPure pr gi) rs0))
            (fun a w hrf => by simpa only [gInstrGuardTermPure_eq, guardReadsPure_eq] using hrf) hsym
          refine .weaken ?_ ?_ hsym_r
-@@ -1564,15 +1771,15 @@
+@@ -1564,15 +1772,15 @@
              · exact hcongr gi.instr.dsts pr.toSymRegs
            · exact hrf
    | .seq s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
@@ -2004,7 +2005,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_right _ hm) hr) v hv)
        (fun b hb => hstv b (List.mem_append_right _ hb))
        (fun g hg => hite g (List.mem_append_right _ hg))
-@@ -1586,9 +1793,9 @@
+@@ -1586,9 +1794,9 @@
    | .ite c_g s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
      have hmono : ∀ v, paramSpecIntVar ps v = true → defIntVar E v = true :=
        paramSpecIntVar_le_defIntVar hps
@@ -2017,7 +2018,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
      obtain ⟨o₁, h1, o₂, h2, hfin⟩ := h
      by_cases hc : (o₁.writes.isEmpty && o₂.writes.isEmpty && o₁.mayExit == o₂.mayExit) = true
      swap
-@@ -1597,7 +1804,7 @@
+@@ -1597,7 +1805,7 @@
      subst hfin
      simp only [Bool.and_eq_true, List.isEmpty_iff, beq_iff_eq] at hc
      obtain ⟨⟨hw1, hw2⟩, hexit_eq⟩ := hc
@@ -2026,7 +2027,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
        by_cases hgtot : isTotalPred (paramSpecIntVar ps) (pr.guard c_g) = true
        · exact evalVal_isBool_of_totalPred M₀ hvar (isTotalPred_mono hmono _ hgtot)
        · exact hite (pr.guard c_g) (by simp [hgtot])
-@@ -1605,19 +1812,19 @@
+@@ -1605,19 +1813,19 @@
      cases b with
      | true =>
        simp only [↓reduceIte] at hb
@@ -2051,7 +2052,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (pr.guard c_g) o₁.reads ++ guardReadsPure (pureMk1 .pnot (pr.guard c_g)) o₂.reads))
            pr.toSymRegs s₁ o₁.regs.toSymRegs [] o₁.mayExit := by
          rw [← hw1]
-@@ -1628,10 +1835,10 @@
+@@ -1628,10 +1836,10 @@
          hpost (.ite_true (by rwa [hguard_eq]) hs1')
      | false =>
        simp only [Bool.false_eq_true, ↓reduceIte] at hb
@@ -2065,7 +2066,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
            cases hg : pr.guard c_g with
            | const z => simp [SymTerm.mk1, SymTerm.evalVal, Fn1.evalVal, Fn1.isData, Fn1.eval]
            | unknown => simp [SymTerm.mk1, SymTerm.evalVal]
-@@ -1644,22 +1851,22 @@
+@@ -1644,22 +1852,22 @@
            | app3 f _ _ _ => cases f <;> simp [SymTerm.mk1, SymTerm.laneHalf]
          rw [hmk]
          simp [SymTerm.evalVal, hb, Fn1.evalVal, Fn1.isData, Fn1.eval]
@@ -2094,7 +2095,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
              (guardReadsPure (pr.guard c_g) o₁.reads ++ guardReadsPure (pureMk1 .pnot (pr.guard c_g)) o₂.reads))
            pr.toSymRegs s₂ o₂.regs.toSymRegs [] o₁.mayExit := by
          rw [← hw2, hexit_eq]
-@@ -1667,7 +1874,7 @@
+@@ -1667,7 +1875,7 @@
            readsFootprint_subset (fun _ hm => List.mem_append_right _ hm)
              (by rw [guardReadsPure_eq]; exact readsFootprint_guardReads hnot hr)) hs2
        exact .weaken hbase2 hpost (.ite_false (by rwa [hguard_eq]) hs2')
@@ -2103,7 +2104,7 @@ diff -ruN a/lean/Reconstruct/PureCert.lean b/lean/Reconstruct/PureCert.lean
  
  /-- Vacuous `iteGuards` obligation discharger when `res.iteGuards.isEmpty = true`. -/
  theorem iteGuards_empty_sound {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜]
-@@ -1678,6 +1885,37 @@
+@@ -1678,6 +1886,37 @@
        ∃ b : Bool, g.evalVal (gridEnvV L n c i) M₀ = some (.int (if b then 1 else 0)) := by
    rw [List.isEmpty_iff] at h; subst h; intro _ _ _ hg; cases hg
  
@@ -2366,8 +2367,21 @@ diff -ruN a/lean/Reconstruct/StepPackD.lean b/lean/Reconstruct/StepPackD.lean
 +
 diff -ruN a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
 --- a/lean/Reconstruct/StepVal.lean	2026-12-19 12:55:43.000000000 +0000
-+++ b/lean/Reconstruct/StepVal.lean	2026-12-20 14:57:53.000000000 +0000
-@@ -3249,6 +3249,7 @@
++++ b/lean/Reconstruct/StepVal.lean	2026-12-21 18:01:42.000000000 +0000
+@@ -2186,6 +2186,12 @@
+   simp only [ITy.widen, Option.ite_none_right_eq_some, Option.some.injEq] at h
+   exact h.2.symm
+ 
++/-- A term whose head is a choice (`selp`) (fork addition): the executors pack two such 16-bit values
++into a 32-bit register as `Fn2.packD`, the pack of any two values. -/
++def isSelpHead : SymTerm → Bool
++  | .app3 .selp _ _ _ => true
++  | _ => false
++
+ /-- Pure check that a `SymTerm` is a non-integer data root (always evaluating to `.num` or `.pair`,
+ never `.int`, with `dataRoot = true`). -/
+ def isDataNonIntTerm : SymTerm → Bool
+@@ -3249,6 +3255,7 @@
  /-- Computable check that an instruction is neither a warp/CTA collective nor an async-queue
  producer (`inflight` stays invariant and `collective? = none`). -/
  def instrIsNoCollAsync : Instr → Bool
@@ -2375,7 +2389,7 @@ diff -ruN a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
    | .shfl .. | .elect .. | .warpSync .. | .vote .. | .ballot .. | .redux ..
    | .ldmatrix .. | .stmatrix .. | .bar .. | .mmaSync .. | .wgmma .. | .wgmmaFence | .wgmmaCommit
    | .wgmmaWait _ | .tcAlloc .. | .tcDealloc .. | .tcRelinquish _ | .tcLd .. | .tcSt .. | .tcWait _
-@@ -3425,8 +3426,8 @@
+@@ -3425,8 +3432,8 @@
    execd := sim.execd
    init_inv rf := ⟨sim.init_inv rf, fun s hs => by simp only [List.mem_singleton] at hs; subst hs; exact hbody⟩
    init_execd := sim.init_execd
@@ -2386,7 +2400,7 @@ diff -ruN a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
      exact ⟨σ', ops, ⟨hinv', (sexec_preserves_isNoCollAsync hinv.2 hstep).1⟩, hglob', hops, hexecd⟩
    bar_resume σ st b hinv hbar := ⟨sim.bar_resume σ st b hinv.1 hbar, hinv.2⟩
    done_complete σ st hinv := sim.done_complete σ st hinv.1
-@@ -3446,6 +3447,9 @@
+@@ -3446,6 +3453,9 @@
        split at hstep
        · exact (sexec_preserves_isNoCollAsync hinv.2 hstep).2.trans hinf
        · cases hstep)
@@ -2398,7 +2412,7 @@ diff -ruN a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
  non-CLC obligation unconditionally. -/
 diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
 --- a/lean/Reconstruct/StmtCert.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/Reconstruct/StmtCert.lean	2026-12-21 12:03:36.000000000 +0000
++++ b/lean/Reconstruct/StmtCert.lean	2026-12-21 18:00:33.000000000 +0000
 @@ -1,4 +1,5 @@
  import Reconstruct.StepVal
 +import Reconstruct.StepPackD
@@ -2445,7 +2459,7 @@ diff -ruN a/lean/Reconstruct/StmtCert.lean b/lean/Reconstruct/StmtCert.lean
    | .pack p d lo hi =>
      if isDataNonIntTerm (r.opnd lo) && isDataNonIntTerm (r.opnd hi) then
        some (r.set (.bits p.whole) d.idx (SymTerm.mk2 (.pack p) (r.opnd lo) (r.opnd hi)), [])
-+    else if p == .b64 then some (r.set (.bits p.whole) d.idx (.app2 (.packD p) (r.opnd lo) (r.opnd hi)), [])
++    else if p == .b64 || (p == .b32 && isSelpHead (r.opnd lo) && isSelpHead (r.opnd hi)) then some (r.set (.bits p.whole) d.idx (.app2 (.packD p) (r.opnd lo) (r.opnd hi)), [])
      else none
    | .selp t d a b c =>
      some (r.set (.bits t.width) d.idx (mkSelpSimple (r.opnd c) (r.opnd a) (r.opnd b)), [])
