@@ -29,17 +29,21 @@ partial def trace (ps : List ParamSpec) (nz : Nat) (ds : List Bool) (pr : PureRe
   | s => match pureExecStmt block ps pr s with
     | some r => pure (r, ds)
     | none => throw "FAIL other"
-def screen (name : String) (body : Stmt) : String :=
+def screen (name : String) (body : Stmt) (nt : Nat) : String :=
   let ps := psB
   let nz := 36
   let v := match trace ps nz (List.replicate 6 false) initPureRegs0 body with
     | .ok (r, rest) => s!"vec ok w{r.writes.length} r{r.reads.length} rest{rest.length}"
     | .error e => s!"vec {e}"
-  let t := match trace ps nz ([false, true] ++ List.replicate 6 false) initPureRegs0 body with
+  let t := match trace ps nz ([false, true] ++ List.replicate nt false) initPureRegs0 body with
     | .ok (r, rest) => s!"tail ok w{r.writes.length} r{r.reads.length} rest{rest.length}"
     | .error e => s!"tail {e}"
   s!"{name}: {v}; {t}"
 
-def w_f32 : Stmt := stmt_of% (include_str "where_f323.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-#eval IO.println (screen "where f32" w_f32)
+def w_f32 : Stmt := stmt_of% (include_str "where_f32.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def w_bf16 : Stmt := stmt_of% (include_str "where_bf16.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def w_f16 : Stmt := stmt_of% (include_str "where_f16.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+#eval IO.println (screen "where f32" w_f32 6)
+#eval IO.println (screen "where bf16" w_bf16 12)
+#eval IO.println (screen "where f16" w_f16 12)
 end Sol.WhereScreen
