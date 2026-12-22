@@ -1,0 +1,66 @@
+--- a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-22 14:47:53.278312123 +0000
++++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean	2026-12-22 17:56:20.904502465 +0000
+@@ -1894,6 +1894,10 @@
+     (j : Nat) (op : AsyncOp) (rs : List (Nat × RegFile 𝕜)) (sh' : CTAShared 𝕜),
+     localInv s.sh.toCTALocal →
+     (∀ i, (sim i).inv (σ i) (s.threads i)) →
++    /- Global memory still holds `M₀` on every read footprint of the CTA's threads, as at a thread
++    step (`ThreadSim.step_sound`): what an async copy (`cp.async`) reads from global memory there
++    is the launch's data (fork addition, for tensor-core kernels). -/
++    (∀ i a_r w_r, R_env i a_r w_r → s.sh.global.load a_r w_r = M₀.load a_r w_r) →
+     s.sh.inflight[j]? = some op →
+     op.ready s.sh.inflight →
+     performAsync op s.regs? { s.sh with inflight := s.sh.inflight.eraseIdx j } = .ok (rs, sh') →
+@@ -2002,7 +2006,7 @@
+       · cases hw
+     have hnone := group_of_not_waiting s.laneState t₀ hnot
+     rw [hnone] at hgrp; cases hgrp
+-  async_sound := fun _ _ j op _ _ hloc _ hin _ _ => by
++  async_sound := fun _ _ j op _ _ hloc _ _ hin _ _ => by
+     rw [hloc] at hin; simp at hin
+   clc_local := fun _ _ _ _ _ _ _ hloc hin _ => by
+     rw [hloc] at hin; simp at hin
+@@ -2210,7 +2214,8 @@
+     | asyncComplete hin hready hperf =>
+       rename_i j op rs sh'
+       obtain ⟨hglob', hloc', σ_c', hth_c', hex_c'⟩ :=
+-        (aux c).async_sound (g.cta c) (σ c) j op rs sh' (hloc c) (hth c) hin hready hperf
++        (aux c).async_sound (g.cta c) (σ c) j op rs sh' (hloc c) (hth c)
++          (fun i a_r w_r hr => hmem.readsEq c i a_r w_r hr) hin hready hperf
+       let σ' : ∀ c' i', (sim c' i').State := fun c' i' =>
+         if hc : c' = c then hc ▸ σ_c' i' else σ c' i'
+       refine ⟨σ', ?_, ?_, ?_, ?_⟩
+--- a/lean/Reconstruct/GridBridge.lean	2026-12-22 14:47:53.281111588 +0000
++++ b/lean/Reconstruct/GridBridge.lean	2026-12-22 17:56:34.334145479 +0000
+@@ -595,7 +595,8 @@
+         change _ = M₀.rd a
+         simpa [SGridConfig.setPhase, SGridConfig.set, SGridConfig.cta, hgeq] using hfr a ha
+       | asyncComplete hin hready hperf =>
+-        have hgeq := ((aux c).async_sound (g.cta c) (σ c) _ _ _ _ (hloc c) (hth c) hin hready hperf).1
++        have hgeq := ((aux c).async_sound (g.cta c) (σ c) _ _ _ _ (hloc c) (hth c)
++          (fun i a_r w_r hr => hmem.readsEq c i a_r w_r hr) hin hready hperf).1
+         change _ = M₀.rd a
+         simpa [SGridConfig.setPhase, SGridConfig.set, SGridConfig.cta, hgeq] using hfr a ha
+     | @clc c j rank targets multicast victim sh' _ _ hperf =>
+--- a/lean/Reconstruct/WarpBfly2.lean	2026-12-22 14:47:53.283392781 +0000
++++ b/lean/Reconstruct/WarpBfly2.lean	2026-12-22 17:56:20.905445017 +0000
+@@ -506,7 +506,7 @@
+     exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
+   pair_sound := fun s σ t₀ ws sh' _ _ hcta hgrp hpair => by
+     rw [pairEarly_none hcta hgrp] at hpair; cases hpair
+-  async_sound := fun _ _ j op _ _ hloc _ hin _ _ => by
++  async_sound := fun _ _ j op _ _ hloc _ _ hin _ _ => by
+     rw [hloc] at hin; simp at hin
+   clc_local := fun _ _ _ _ _ _ _ hloc hin _ => by
+     rw [hloc] at hin; simp at hin
+--- a/lean/Reconstruct/WarpShared.lean	2026-12-22 14:47:53.283542110 +0000
++++ b/lean/Reconstruct/WarpShared.lean	2026-12-22 17:56:20.906373528 +0000
+@@ -1149,7 +1149,7 @@
+       exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
+   pair_sound := fun s σ t₀ ws sh' _ _ hcta hgrp hpair => by
+     rw [pairEarly_none2 hcta hgrp] at hpair; cases hpair
+-  async_sound := fun _ _ j op _ _ hloc _ hin _ _ => by
++  async_sound := fun _ _ j op _ _ hloc _ _ hin _ _ => by
+     rw [hloc.1] at hin; simp at hin
+   clc_local := fun _ _ _ _ _ _ _ hloc hin _ => by
+     rw [hloc.1] at hin; simp at hin

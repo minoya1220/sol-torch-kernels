@@ -121,6 +121,7 @@ def CTAAuxSound.ofTc
       (j : Nat) (op : AsyncOp) (rs : List (Nat × RegFile 𝕜)) (sh' : CTAShared 𝕜),
       Q s.sh.toCTALocal →
       (∀ i, ((hbody i).toThreadSim (hinit i)).inv (σ i) (s.threads i)) →
+      (∀ i a_r w_r, R_env i a_r w_r → s.sh.global.load a_r w_r = M₀.load a_r w_r) →
       s.sh.inflight[j]? = some op →
       op.ready s.sh.inflight →
       performAsync op s.regs? { s.sh with inflight := s.sh.inflight.eraseIdx j } = .ok (rs, sh') →

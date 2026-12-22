@@ -101,34 +101,73 @@ block and fail by design: the A swizzle mask 112 changed to 96 (the `decide` on 
 fails), the first mma's B registers swapped (the `decide` on its fragment's k index fails), and the
 first accumulator add reading `%r240` for `%r239` (the output value does not match).
 
+## CTA-level soundness (second milestone)
+
+The fork's CTA framework (`GridSoundVal.CTAAuxSound`, with each thread's `SymStmt.toThreadSim`)
+already covers every interleaving of a CTA's threads, so no separate "lockstep equals interleaved"
+theorem is needed: a kernel needs a per-thread derivation and a `CTAAuxSound`. What it did not
+cover is a warp collective inside a loop: a collective's results are valuation variables keyed by
+the instruction's site, one value per site, and the GEMM's `ldmatrix` and `mma.sync` sit in the
+k-tile loop.
+
+New modules, all proved with the standard axioms:
+
+* `Sol/Tc/SymTc.lean`: a copy of the fork's `SymStmt` judgment, `SymCont`, their one-step
+  soundness and `toThreadSim`, as `SymStmtT`, with rules for `ldmatrix`, `mma.sync` and `cp.async`.
+  Their values are valuation items `tcVar site role j n`, where the occurrence `n` is the value of a
+  key register at that site (the loop counter; `K` says which register, per site), so each
+  iteration has its own values. `ofSymStmt` turns the fork's derivations of stretches with no
+  tensor-core instruction into `SymStmtT` ones, so the fork's certifier still does those.
+* `Sol/Tc/WarpTc.lean`, `WarpGroup.lean`, `WarpLdm.lean`, `WarpBar.lean`: the warp step.
+  `warp_sound_ldm`, `warp_sound_mma` and `warp_sound_bar` show that one CTA step performing a warp's
+  `ldmatrix.x4`, `mma.sync.m16n8k16` (bf16, f32) or `bar.sync` restores every lane's thread
+  invariant, given the data it reads and that the valuation's result items read as what it
+  computes (from `ldmatrix_x4_perform` and `mma_perform`).
+* `Sol/Tc/CtaTc.lean`: `CTAAuxSound.ofTc`, the CTA obligation for such kernels, from a CTA
+  invariant `P` over the threads and a shared-memory invariant `Q`, and their upkeep.
+* `Sol/Tc/CpaTc.lean`: `hasync_of_copies` reduces the async obligation, for `cp.async` copies, to
+  what a completed copy does to `Q`.
+
+One core change was needed: an async completion reads global memory, and the fork's
+`async_sound` had no fact that global memory still holds the launch's data, so no proof could say
+what a `cp.async` brings into shared memory. `tensorlean-async-reads.patch` (16 changed lines in
+`GridSoundVal`, `GridBridge`, `WarpBfly2` and `WarpShared`) gives `async_sound` the same
+read-footprint fact a thread step gets, from the grid invariant. The fork builds with it, and the
+existing instances only take one more ignored argument. `CtaTc` and `CpaTc` need it.
+
+### What it assumes
+
+* The kernel's warps lie wholly in the CTA (`n % 32 = 0`); its warp collectives are only those three
+  (`hcoll`); a site names one instruction (`huniq`).
+* For each warp step at `ldmatrix` or `mma.sync`, the kernel shows the data the step reads (rows,
+  alignment, registers' bf16 halves) and that the valuation's items read as the result. This is where
+  the kernel's own invariants enter.
+
 ## What is left for the full GEMM proof, and its size
 
-Rough sizes, from the reduction work in `VERIFICATION.md` and this step:
+1. **The GEMM's invariants** (`P`, `Q` for `CTAAuxSound.ofTc`): where each warp stands in the
+   pipeline relative to the barriers and `cp.async.wait_group`, that the lanes of a warp meet at a
+   collective in the same iteration, and what each stage's shared cells hold by k-tile as the
+   3 stages are refilled. This is the barrier-phase shared-memory invariant; it is specific to the
+   kernel and is the largest part: about 2,000 to 4,000 lines, one to two weeks.
+2. **The derivation of the GEMM body** as `SymStmtT`: a checker over `seq` and the loop that hands
+   stretches without tensor-core instructions to the fork's `symExecStmt` and applies the new rules
+   at the others, with the key register for the loop's sites; a few days. No core change.
+3. **The valuation**: the items' values (rows read, products) by occurrence, built stage by stage as
+   `Sol/WarpEnv.lean` does for shuffles, and the facts `hldm` and `hmma` ask for, from the k-step
+   lemmas of the first milestone; a few days.
+4. **Per-kernel blocks** (other k-step blocks, prologue, loop tail, epilogue) by the generators
+   here, and the grid level (tile bounds, several CTAs, `GridSoundVal`); about a week.
 
-1. **CTA soundness for the tensor-core collectives and cp.async** (a `CTAAuxSound` instance, like
-   `WarpShared.lean`): lanes may run their own instructions in any order; `ldmatrix`/`mma` results must
-   agree with the per-thread simulation's environment; async copies complete in any order allowed by
-   the groups. Needs a shared-memory invariant indexed by barrier phase, because the 3 stages are
-   rewritten every iteration (the reduction proofs never needed one). Largest part: about 3,000 to
-   6,000 lines, one to three weeks.
-2. **Executor support** for `ldmatrix`/`mma` results as environment values in `StmtCert` and
-   `PureCert` (as the fork did for `shfl`): core files owned by the PR 37 thread; about 500 to
-   1,500 lines, a few days.
-3. **The loop**: the main loop over k-tiles with its pipeline invariant (stage index, commit groups,
-   carried fragments), on `Sol/LoopRule.lean`; a few days.
-4. **Per-kernel blocks**: the other k-step blocks, the prologue, the loop tail, and the epilogue
-   (fragments to shared, barrier, 16-byte global stores with bounds predicates), by the generators
-   here; one to three days.
-5. **Grid level**: tile bounds (zero-filled copies past M, N, K), several CTAs, `GridSoundVal`; a few days.
-
-In all, roughly three to six weeks of work like this for the one GEMM configuration; the other tile
+In all, roughly two to four weeks for the one GEMM configuration from here; the other tile
 configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
-online softmax (`ex2.approx`, a reduction across the quad) and a second mma chain, and would reuse 1 to 3.
+online softmax and a second mma chain, and reuses the framework above.
 
 ## Rebuild
 
 As in `VERIFICATION.md` (TensorLean at 6d255d5, `tensorlean-divsafe.patch`, `tensorlean-fork.patch`,
-Lean 4.34.1), then from `sol/`: `lake build Sol.Tc.KStep Sol.Tc.CpAsync` (the 12 `KStepW*S*` modules
+Lean 4.34.1), then `tensorlean-async-reads.patch` (for `CtaTc` and `CpaTc`), then from `sol/`:
+`lake build Sol.Tc.KStep Sol.Tc.CpAsync Sol.Tc.CpaTc` (the 12 `KStepW*S*` modules
 take about 70 s each and 2.5 GB). `Sol.Tc.TcCalibSwzMask`, `Sol.Tc.TcCalibBFrag` and
 `Sol.Tc.TcCalibAccReg` fail by design. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean` and
