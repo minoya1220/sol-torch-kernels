@@ -25,7 +25,8 @@ os.environ.setdefault("CUTE_DSL_DUMP_DIR", str((OUT / "ptx").resolve()))
 
 import torch  # noqa: E402
 
-from sol_eval.cases import dev_cases, heldout_cases, heldout_seed, make_tensor  # noqa: E402
+from sol_eval.cases import (dev_cases, heldout_cases, heldout_seed, make_tensor, norm_dev_cases,  # noqa: E402
+                            norm_heldout_cases)
 from sol_kernels.elementwise import VECTOR_BYTES, elementwise_builder  # noqa: E402
 from sol_kernels.reduction import BLOCK, MAX_SPLITS, pow2_ceil, reduction_builder  # noqa: E402
 from sol_kernels.reduction_ops import REDUCTION_OPS, softmax_fwd_builder  # noqa: E402
@@ -35,6 +36,7 @@ U = 2.0 ** -24                  # float32 unit roundoff
 ETA_MUL = 2.0 ** -150           # a float32 product's underflow error
 OUT_U = {torch.float32: 0.0, torch.bfloat16: 2.0 ** -8, torch.float16: 2.0 ** -11}
 OUT_ETA = {torch.float32: 0.0, torch.bfloat16: 2.0 ** -134, torch.float16: 2.0 ** -25}
+UD = U                          # div.rn.f32 (checked in ptx_sites.txt)
 RC = 110.0                      # the cap in RealExp.E_of_core
 OPS = {r.name: r for r in REDUCTION_OPS}
 dev = torch.device("cuda")
@@ -124,11 +126,120 @@ def heights(rows, n, offset, elsize, fused):
     return out, (vec, tx, S)
 
 
+
+# ---- Welford: the bound recursion of Welford.lean (wbnd), on the kernel's plan (Kernel.lean) ----
+
+def welford_bound(n, shift, vec, tx, S, T, u, ud, eta, D, X):
+    """(count, alpha, beta) that wbnd gives for rowPlan, mirroring the Lean definitions."""
+    g = ud + eta  # wgt
+
+    def aU(k, a):
+        return (1 + u) * (a * (k / (k + 1)) + (u * (D + a) + ud * (1 + u) * (D + a)) / (k + 1) + eta) + u * X
+
+    def bU(k, a, b):
+        a2 = aU(k, a)
+        et = a2 + u * (D + a2)
+        ed = a + u * (D + a)
+        ep = ed * (D + et) + D * et
+        return ep + b + u * ((k + 1) * D ** 2 + ep + b) + u * (1 + u) * (D ** 2 + ep) + eta
+
+    def aC(a):
+        ed = 2 * a + u * (D + 2 * a)
+        z = a * (1 + 2 * g) + u * (D + 2 * a) * (1 + g) + D * g
+        return z + u * (X + z) + u * (1 + u) * (D + ed) * (1 + g) + eta
+
+    def bC(ka, kb, a, ba, bb):
+        k = ka + kb
+        ed = 2 * a + u * (D + 2 * a)
+        e1 = ed * (2 * D + ed) + u * (D + ed) ** 2 + eta
+        e2 = ka * e1 + u * ka * (D ** 2 + e1) + eta
+        e3 = e2 * (1 + g) + D ** 2 * ka * g
+        e4 = ba + bb + u * (k * D ** 2 + ba + bb)
+        return e3 + e4 + u * (k * D ** 2 + e3 + e4) + u * (1 + u) * (k * D ** 2 + e3) + eta
+
+    chains = {}
+
+    def chain(c):
+        if c not in chains:
+            st = None
+            for _ in range(c):
+                st = (1, 0.0, 0.0) if st is None else (st[0] + 1, aU(st[0], st[1]), bU(*st))
+            chains[c] = st
+        return chains[c]
+
+    def comb(x, y):
+        if x is None:
+            return y
+        if y is None:
+            return x
+        a = max(x[1], y[1])
+        return (x[0] + y[0], aC(a), bC(x[0], y[0], a, x[2], y[2]))
+
+    def count(b, L, i, S_):
+        return sum(1 for t in range(T) if shift <= ((t * S_ + b) * tx + L) * vec + i < n + shift)
+
+    def mv(k, f):
+        if k == 0:
+            return f(0)
+        return mv(k - 1, lambda j: comb(f(j), f(j + 2 ** (k - 1))))
+
+    def bal(k, f):
+        if k == 0:
+            return f(0)
+        return comb(bal(k - 1, f), bal(k - 1, lambda j: f(2 ** (k - 1) + j)))
+
+    kv, ktx = vec.bit_length() - 1, tx.bit_length() - 1
+
+    def block(b, S_):
+        return bal(ktx, lambda L: mv(kv, lambda i: chain(count(b, L, i, S_))))
+
+    if S == 1:
+        return block(0, 1)
+    st = None
+    for b in range(S):
+        st = comb(st, block(b, S))
+    return st
+
 def cases():
-    for c in dev_cases():
+    """The norm cases: the dev and held-out cases with some rows shifted to mean 1000 (var only)."""
+    for c in norm_dev_cases():
         yield "dev", c
-    for c in heldout_cases():
+    for c in norm_heldout_cases():
         yield "heldout", c
+
+
+def var_case(res, base, c, x, x64, uo, eo):
+    rows, n = x.shape
+    out = torch.empty(rows, dtype=c.dtype, device=dev)
+    op = OPS["var"]
+    reduction_builder(op, x, dims=(1,), outs_like=(out,), params=op.params(correction=1))(x, out=(out,))
+    M = ((x64 - x64.mean(1, keepdim=True)) ** 2).sum(1)
+    ref = M / (n - 1)
+    lo, hi = x64.min(1).values.tolist(), x64.max(1).values.tolist()
+    vec, tx, S = launch(rows, n, x.element_size(), False)
+    worst, worst_t, within, rel = 0.0, 0.0, True, 0.0
+    tref = (torch.var(x, 1).double() - ref).abs()
+    err = (out.double() - ref).abs()
+    memo = {}
+    for r in range(rows):
+        shift = (c.offset + r * n) % vec
+        T = -(-(-(-(n + shift) // vec)) // (S * tx))
+        D, X = hi[r] - lo[r], max(abs(lo[r]), abs(hi[r]))
+        key = (shift, D, X)
+        if key not in memo:
+            memo[key] = welford_bound(n, shift, vec, tx, S, T, U, UD, ETA_MUL, D, X)
+        k, a, b = memo[key]
+        assert k == n
+        q = n - 1
+        core = (b + UD * (M[r].item() + b)) / q + ETA_MUL  # var_err
+        bound = uo * (ref[r].item() + core) + core + eo   # round_out
+        worst = max(worst, err[r].item() / bound)
+        worst_t = max(worst_t, tref[r].item() / bound)
+        within = within and err[r].item() <= bound
+        rel = max(rel, core / max(ref[r].item(), 1e-300))
+    res.write(json.dumps({**base, "op": "var", "vec": vec, "tx": tx, "splits": S, "H_max": 0,
+                          "ratio_max": worst, "ratio_torch_max": worst_t, "err_over_uA_max": rel / U,
+                          "within": within}) + "\n")
 
 
 def main():
@@ -141,7 +252,7 @@ def main():
 
     res = open(OUT / "results.jsonl", "w")
     for split, c in cases():
-        if c.values not in ("normal", "wide"):  # the bounds assume finite rows
+        if c.values not in ("normal", "wide", "shifted"):  # the bounds assume finite rows
             continue
         gen = torch.Generator(device=dev)
         gen.manual_seed(c.seed)
@@ -155,6 +266,9 @@ def main():
                 "rows": rows, "values": c.values}
 
         # sum and mean
+        if c.values == "shifted":
+            var_case(res, base, c, x, x64, uo, eo) if n > 1 else None
+            continue
         H, (vec, tx, S) = heights(rows, n, c.offset, x.element_size(), False)
         Ht = torch.tensor(H, dtype=torch.float64, device=dev)
         kappa = torch.expm1(Ht * math.log1p(U))
@@ -177,6 +291,12 @@ def main():
                                   "ratio_max": ratio, "ratio_torch_max": (terr / bound).max().item(),
                                   "err_over_uA_max": (err / (U * scale)).max().item(),
                                   "within": bool((err <= bound).all())}) + "\n")
+
+        # var (correction 1), for the norm cases' values
+        if c.values in ("normal", "wide", "shifted") and n > 1:
+            var_case(res, base, c, x, x64, uo, eo)
+        if c.values == "shifted":
+            continue
 
         # softmax_fwd
         H, (vec, tx, S) = heights(rows, n, c.offset, x.element_size(), True)
@@ -216,7 +336,7 @@ def summarize():
     rows = [json.loads(line) for line in open(OUT / "results.jsonl")]
     lines = [f"held-out seed {heldout_seed()}. ratio = measured error / proved bound, max over the rows",
              "(and elements) of each case; 'torch' is torch's own error against the same bound.", ""]
-    for op in ("sum", "mean", "softmax_fwd"):
+    for op in ("sum", "mean", "var", "softmax_fwd"):
         for split in ("dev", "heldout"):
             for dt in ("float32", "bfloat16", "float16"):
                 sel = [r for r in rows if r["op"] == op and r["split"] == split and r["dtype"] == dt]
@@ -231,6 +351,8 @@ def summarize():
                 if op == "softmax_fwd":
                     line += (f"  eps_E up to {max(r['epsE_over_u_max'] for r in sel):.1f}u"
                              f"  theta up to {max(r['theta_over_u_max'] for r in sel):.0f}u")
+                elif op == "var":
+                    line += f"  bound/var up to {max(r['err_over_uA_max'] for r in sel):.3g}u"
                 else:
                     line += f"  err/(u sum|x|) up to {max(r['err_over_uA_max'] for r in sel):.2f}"
                 line += f"  outside: {bad or 'none'}" + (f"  vacuous: {len(vac)}" if vac else "")

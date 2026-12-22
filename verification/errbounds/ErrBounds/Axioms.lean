@@ -1,5 +1,6 @@
 import ErrBounds.Final
 import ErrBounds.RealExp
+import ErrBounds.WelfordPlan
 
 /-! Prints the axioms each main theorem rests on: only `propext`, `Classical.choice` and `Quot.sound`. -/
 
@@ -17,3 +18,7 @@ import ErrBounds.RealExp
 #print axioms ErrBounds.softmax_out
 #print axioms ErrBounds.E_of_core
 #print axioms ErrBounds.realExp_expLike
+#print axioms ErrBounds.plan_welford
+#print axioms ErrBounds.row_welford
+#print axioms ErrBounds.var_err
+#print axioms ErrBounds.E_of_core_small
