@@ -86,12 +86,15 @@ def exp_core(r_max=1024.0, chunk=1 << 26):
 
 
 def eps_E(core, R):
-    """RealExp.E_of_core: eps_E = (1 + eps_c) e^(u Rc) - 1, eta_E = eta_c + (2 + eps_c) e^(-(1 - u) Rc),
-    with eps_c over [-(1 + u) R, 0] and Rc = min(R, RC)."""
+    """The exp model's eps_E and eta_E for a row of range R (RealExp.lean): for R <= RC,
+    E_of_core_small, eps_E = (1 + eps_c) e^(u R) - 1 and eta_E = eta_c; above, E_of_core with the
+    cap RC, eps_E = (1 + eps_c) e^(u RC) - 1 and eta_E = eta_c + (2 + eps_c) e^(-(1 - u) RC).
+    eps_c is the exhaustive check's over [-(1 + u) R, 0]."""
     k = min(len(core["eps_c_cum"]) - 1, max(0, math.ceil((1 + U) * R) - 1))
     ec = core["eps_c_cum"][k]
-    rc = min(R, RC)
-    return (1 + ec) * math.exp(U * rc) - 1, core["eta_c"] + (2 + ec) * math.exp(-(1 - U) * rc), ec
+    if R <= RC:
+        return (1 + ec) * math.exp(U * R) - 1, core["eta_c"], ec
+    return (1 + ec) * math.exp(U * RC) - 1, core["eta_c"] + (2 + ec) * math.exp(-(1 - U) * RC), ec
 
 
 # ---- the launch the builder picks, as in reduction_builder ----
@@ -211,23 +214,38 @@ def main():
 
 def summarize():
     rows = [json.loads(line) for line in open(OUT / "results.jsonl")]
-    lines = [f"held-out seed {heldout_seed()}", "op split dtype values n H_max ratio_max(kernel) ratio_max(torch) within extra"]
-    for r in sorted(rows, key=lambda r: (r["op"], r["split"], r["dtype"], r["values"], r["n"])):
-        extra = (f"eps_E={r['epsE_over_u_max']:.1f}u theta={r['theta_over_u_max']:.0f}u R={r['R_max']:.1f}"
-                 if r["op"] == "softmax_fwd" else f"S={r['splits']} err/(uA)={r['err_over_uA_max']:.2f}")
-        lines.append(f"{r['op']} {r['split']} {r['dtype']} {r['values']} {r['n']} {r['H_max']} "
-                     f"{r['ratio_max']:.3g} {r['ratio_torch_max']:.3g} {r['within']} {extra}")
-    lines.append("")
+    lines = [f"held-out seed {heldout_seed()}. ratio = measured error / proved bound, max over the rows",
+             "(and elements) of each case; 'torch' is torch's own error against the same bound.", ""]
     for op in ("sum", "mean", "softmax_fwd"):
         for split in ("dev", "heldout"):
-            sel = [r for r in rows if r["op"] == op and r["split"] == split]
-            if sel:
+            for dt in ("float32", "bfloat16", "float16"):
+                sel = [r for r in rows if r["op"] == op and r["split"] == split and r["dtype"] == dt]
+                if not sel:
+                    continue
                 bad = [r["case"] for r in sel if r["within"] is False]
-                lines.append(f"{op} {split}: {len(sel)} cases, max ratio {max(r['ratio_max'] for r in sel):.3g}, "
-                             f"outside bound: {bad or 'none'}, bound vacuous (theta >= 1): "
-                             f"{sum(r['within'] is None for r in sel)}")
+                vac = [r["case"] for r in sel if r["within"] is None]
+                rs = sorted(r["ratio_max"] for r in sel)
+                line = (f"{op:11s} {split:7s} {dt:8s} {len(sel):3d} cases  ratio max {rs[-1]:.3g} median "
+                        f"{rs[len(rs) // 2]:.3g}  torch max {max(r['ratio_torch_max'] for r in sel):.3g}  "
+                        f"H up to {max(r['H_max'] for r in sel)}")
+                if op == "softmax_fwd":
+                    line += (f"  eps_E up to {max(r['epsE_over_u_max'] for r in sel):.1f}u"
+                             f"  theta up to {max(r['theta_over_u_max'] for r in sel):.0f}u")
+                else:
+                    line += f"  err/(u sum|x|) up to {max(r['err_over_uA_max'] for r in sel):.2f}"
+                line += f"  outside: {bad or 'none'}" + (f"  vacuous: {len(vac)}" if vac else "")
+                lines.append(line)
+    lines.append("")
+    lines.append("fp32 per row length (dev, normal values): H, err/(u sum|x|) or ratio")
+    for op in ("sum", "mean", "softmax_fwd"):
+        sel = sorted((r for r in rows if r["op"] == op and r["split"] == "dev" and r["dtype"] == "float32"
+                      and r["values"] == "normal" and "off" in r["case"] and "-off0-" in r["case"]),
+                     key=lambda r: r["n"])
+        cells = [f"{r['n']}:H={r['H_max']},r={r['ratio_max']:.3g}" +
+                 (f",e={r['err_over_uA_max']:.2f}" if op != "softmax_fwd" else "") for r in sel]
+        lines.append(f"{op}: " + " ".join(cells))
     (OUT / "summary.txt").write_text("\n".join(lines) + "\n")
-    print("\n".join(lines[-6:]), flush=True)
+    print("\n".join(lines), flush=True)
 
 
 def ptx_sites():
