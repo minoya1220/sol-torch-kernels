@@ -1,0 +1,50 @@
+import Sol.T16XPathsMIXU
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
+
+namespace Sol.T16XExtract
+open Sol.T16XMIXU Sol.T16XMIXU.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+/-- Print `t` with the operands named; a contiguous input's cell is both `x0` and `x1` (say), so its low
+half is printed against the first name and its high half against the second. -/
+partial def pr (ls : List (SymTerm × String)) (t : SymTerm) : String :=
+  match t with
+  | .app1 (.lo .b32) a => match ls.find? (fun p => p.1 == a && p.2.endsWith "0") with
+    | some p => s!"(.app1 (Fn1.lo PackTy.b32) {p.2})"
+    | none => s!"(.app1 ({rp (Fn1.lo .b32)}) {pr ls a})"
+  | .app1 (.hi .b32) a => match ls.find? (fun p => p.1 == a && p.2.endsWith "1") with
+    | some p => s!"(.app1 (Fn1.hi PackTy.b32) {p.2})"
+    | none => s!"(.app1 ({rp (Fn1.hi .b32)}) {pr ls a})"
+  | _ =>
+  match ls.find? (fun p => p.1 == t) with
+  | some p => p.2
+  | none =>
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr ls a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr ls a} {pr ls b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr ls a} {pr ls b} {pr ls c})"
+  | .unknown => ".unknown"
+
+/-- Marker value functions: the records' operands come back inside them. -/
+def mark3 (x y z : SymTerm) : SymTerm := .app3 .selp x y z
+def mark6 (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := .app2 (.packD .b32) (.app3 .selp x0 y0 z0) (.app3 .selp x1 y1 z1)
+def ops3 (ws : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) : List (SymTerm × String) :=
+  match ws.head?.map (·.val) with
+  | some (SymTerm.app3 .selp x y z) => [(x, "x"), (y, "y"), (z, "z")]
+  | _ => []
+def ops6 (ws : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) : List (SymTerm × String) :=
+  match ws.head?.map (·.val) with
+  | some (SymTerm.app2 (.packD .b32) (SymTerm.app3 .selp x0 y0 z0) (SymTerm.app3 .selp x1 y1 z1)) =>
+    [(x0, "x0"), (y0, "y0"), (z0, "z0"), (x1, "x1"), (y1, "y1"), (z1, "z1")]
+  | _ => []
+def out (tag : String) (ls : List (SymTerm × String)) (r : Option PtxSem.Symbolic.Reconstruct.PureCert.PureExecResult) : String :=
+  match r.bind (fun r => r.writes.head?) with
+  | some w => s!"{tag} {pr ls w.val}"
+  | none => "FAIL"
+#eval IO.println (out "U" (ops3 (tail7W mark3)) (runWith body (tailTbl 1)))
+#eval IO.println (out "H" (ops6 (vecW mark6)) (runWith body vecTbl))
+end Sol.T16XExtract
