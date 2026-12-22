@@ -49,7 +49,7 @@ def pw(h):
 
 # ---- the exhaustive check of the exp the kernels call: cute.math.exp(a - b) ----
 
-def exp_core(r_max=1024.0, chunk=1 << 26):
+def exp_core(r_max=8192.0, chunk=1 << 26):
     """Every float32 y in [-r_max, 0]: the error of exp(y - 0) as the kernels compute it.
     Returns eta_c (the largest error where exp(y) < 2^-126) and, per integer bin k, the largest
     max(err - eta_c, 0) / exp(y) over |y| <= k + 1 (cumulative, so eps_c(R) = bins[ceil(R) - 1])."""
@@ -92,7 +92,9 @@ def eps_E(core, R):
     E_of_core_small, eps_E = (1 + eps_c) e^(u R) - 1 and eta_E = eta_c; above, E_of_core with the
     cap RC, eps_E = (1 + eps_c) e^(u RC) - 1 and eta_E = eta_c + (2 + eps_c) e^(-(1 - u) RC).
     eps_c is the exhaustive check's over [-(1 + u) R, 0]."""
-    k = min(len(core["eps_c_cum"]) - 1, max(0, math.ceil((1 + U) * R) - 1))
+    if (1 + U) * R > core["r_max"]:
+        return None  # outside the exhaustive check
+    k = max(0, math.ceil((1 + U) * R) - 1)
     ec = core["eps_c_cum"][k]
     if R <= RC:
         return (1 + ec) * math.exp(U * R) - 1, core["eta_c"], ec
@@ -248,7 +250,7 @@ def main():
     (OUT / "exp_core.json").write_text(json.dumps(core))
     print(f"exp core: eta_c {core['eta_c']:.3e}, eps_c(1) {core['eps_c_cum'][0] / U:.2f} u, "
           f"eps_c(16) {core['eps_c_cum'][15] / U:.2f} u, eps_c(128) {core['eps_c_cum'][127] / U:.2f} u, "
-          f"eps_c(1024) {core['eps_c_cum'][-1] / U:.2f} u ({time.time() - t0:.0f} s)", flush=True)
+          f"eps_c(8192) {core['eps_c_cum'][-1] / U:.2f} u ({time.time() - t0:.0f} s)", flush=True)
 
     res = open(OUT / "results.jsonl", "w")
     for split, c in cases():
@@ -308,7 +310,11 @@ def main():
         terr = (torch.softmax(x, 1).double() - y64).abs()
         worst, worst_t, within, theta_max, eps_max = 0.0, 0.0, True, 0.0, 0.0
         for r in range(rows):
-            eE, hE, _ = eps_E(core, R[r])
+            got = eps_E(core, R[r])
+            if got is None:
+                within = None
+                continue
+            eE, hE, _ = got
             rho = (1 + U) ** 2 * (1 + eE + n * hE + ETA_MUL)
             theta = math.expm1(H[r] * math.log(rho))
             if theta >= 1:
