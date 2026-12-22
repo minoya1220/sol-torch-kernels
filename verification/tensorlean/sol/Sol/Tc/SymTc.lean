@@ -153,8 +153,8 @@ inductive SymStmtT (L : Launch 𝕜) (tid : Nat) (envV : Var → Option (Val �
         th.addr? s = some p → envV (tcVar gi.site 11 0 n) = some (.int p))
       (hsz : (r.opnd o).evalVal envV M₀ = envV (tcVar gi.site 12 0 n))
       (hfoot : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
-        th.addr? s = some p → ∀ z : ℤ, (r.opnd o).evalVal envV M₀ = some (.int z) →
-        ∀ j, 2 * j < z.toNat → R_env (p + 2 * j) .w16) :
+        th.addr? s = some p → p % 16 = 0 → ∀ z : ℤ, (r.opnd o).evalVal envV M₀ = some (.int z) →
+        ∀ j, 2 * j + 2 ≤ z.toNat → R_env (p + 2 * j) .w16) :
       SymStmtT L tid envV M₀ R_env K r (.instr gi) r [] false
   /-- Guarded `.ret` instruction (`mayExit = true`). -/
   | instr_ret {r : SymRegs} {gi : GInstr}

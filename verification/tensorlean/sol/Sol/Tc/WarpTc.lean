@@ -172,8 +172,8 @@ theorem symStmtT_cpa_inv {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWri
         th.addr? sA = some p → envV (tcVar g.site 11 0 n) = some (.int p)) ∧
       (r.opnd o).evalVal envV M₀ = envV (tcVar g.site 12 0 n) ∧
       (∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
-        th.addr? sA = some p → ∀ z : ℤ, (r.opnd o).evalVal envV M₀ = some (.int z) →
-        ∀ j, 2 * j < z.toNat → R_env (p + 2 * j) .w16) ∧
+        th.addr? sA = some p → p % 16 = 0 → ∀ z : ℤ, (r.opnd o).evalVal envV M₀ = some (.int z) →
+        ∀ j, 2 * j + 2 ≤ z.toNat → R_env (p + 2 * j) .w16) ∧
       ∀ rf, r.DescribesVal envV M₀ rf → r₁.DescribesVal envV M₀ rf := by
   generalize hS : Stmt.instr g = S at hs
   induction hs with
