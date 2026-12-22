@@ -1,0 +1,33 @@
+import Sol.F32XPathsMIXU
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
+
+namespace Sol.F32XExtract
+open Sol.F32XMIXU Sol.F32XMIXU.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+partial def pr (l1 l2 l3 : SymTerm) (t : SymTerm) : String :=
+  if t == l1 then "x" else if t == l2 then "y" else if t == l3 then "z" else
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr l1 l2 l3 a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr l1 l2 l3 a} {pr l1 l2 l3 b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr l1 l2 l3 a} {pr l1 l2 l3 b} {pr l1 l2 l3 c})"
+  | .unknown => ".unknown"
+
+/-- The operands the records give the first write of a path, read off a marker value function. -/
+def mark (x y z : SymTerm) : SymTerm := .app3 .selp x y z
+def ops (ws : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) : SymTerm × SymTerm × SymTerm :=
+  match ws.head?.map (·.val) with
+  | some (SymTerm.app3 .selp x y z) => (x, y, z)
+  | _ => (.unknown, .unknown, .unknown)
+def out (tag : String) (ws : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) (r : Option PtxSem.Symbolic.Reconstruct.PureCert.PureExecResult) : String :=
+  let (x, y, z) := ops ws
+  match r.bind (fun r => r.writes.head?) with
+  | some w => s!"{tag} {pr x y z w.val}"
+  | none => "FAIL"
+#eval IO.println (out "B" (tailW mark) (runWith body (tailTbl 1)))
+#eval IO.println (out "V" (vecW mark) (runWith body vecTbl))
+end Sol.F32XExtract

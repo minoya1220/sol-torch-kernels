@@ -2,7 +2,7 @@
 empty directory per op with CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx; the PTX lands in the current
 directory. bf16 and fp16 use vector width 8, fp32 vector width 4 (16 bytes in each case). EW_STEPS sets
 each input's row step (default all 1; for example EW_STEPS=1,0 broadcasts the second input along the
-row)."""
+row, and EW_STEPS=1,s,s makes the second and third inputs strided, step unknown at compile time)."""
 import os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
@@ -16,6 +16,6 @@ ops = {o.name: o for o in ELEMENTWISE_OPS}
 for nm in names:
     o = ops[nm]
     dt = (dtype,) * (o.arity + 1)
-    steps = tuple(int(x) for x in os.environ["EW_STEPS"].split(",")) if "EW_STEPS" in os.environ else (1,) * o.arity
+    steps = tuple(None if x == "s" else int(x) for x in os.environ["EW_STEPS"].split(",")) if "EW_STEPS" in os.environ else (1,) * o.arity
     compile_kernel(o.f, dt, dtype, steps, 1, vec)
     print(nm, "ok")
