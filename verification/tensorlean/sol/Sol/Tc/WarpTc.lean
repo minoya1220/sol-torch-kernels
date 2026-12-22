@@ -110,6 +110,8 @@ theorem symStmtT_ldm_inv {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWri
   | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_ldvsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_stshw hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_mma hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_cpa hgi => cases hS; rw [hg] at hgi; cases hgi
@@ -146,6 +148,8 @@ theorem symStmtT_mma_inv {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWri
   | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_ldvsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_stshw hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldm hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_cpa hgi => cases hS; rw [hg] at hgi; cases hgi
@@ -187,6 +191,8 @@ theorem symStmtT_cpa_inv {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWri
   | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_ldvsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_stshw hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_bar hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldm hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_mma hgi => cases hS; rw [hg] at hgi; cases hgi

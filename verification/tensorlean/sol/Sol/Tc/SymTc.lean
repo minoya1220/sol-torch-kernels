@@ -48,6 +48,13 @@ def isTcI : Instr → Bool
 def setTc (r : SymRegs) (site role n : Nat) (ds : List (Reg B32)) : SymRegs :=
   ds.zipIdx.foldl (fun r (d, j) => r.set B32 d.idx (.var (tcVar site role j n))) r
 
+/-- Registers `ds` set to the items `f j`, in order (the results of a vector `ld.shared`). -/
+def setVars (r : SymRegs) (f : Nat → Var) (ds : List (Reg B32)) : SymRegs :=
+  ds.zipIdx.foldl (fun r (d, j) => r.set B32 d.idx (.var (f j))) r
+
+/-- The items of a vector `ld.shared`'s elements (`GridSoundVal.ShLoadAt`). -/
+def ldvVar (site : Nat) (j : Nat) : Var := .warpValue site 2 (2 + j)
+
 /-- Compositional, syntax-directed value-level symbolic execution judgment for structured PTX
 statements (`Stmt`), directly connecting single-step `StepSoundVal` lemmas (`stepGuarded_sound_val_of`,
 `DescribesVal.merge`, `readsVal_guard`, `exec_global_frame`, `exec_st_global_val`,
@@ -103,6 +110,27 @@ inductive SymStmtT (L : Launch 𝕜) (tid : Nat) (envV : Var → Option (Val �
   `.warpValue gi.site 3 1` holds the address; the CTA proof uses both. -/
   | instr_stsh {r : SymRegs} {gi : GInstr} {t : ITy} {a : Address Space.shared.addrTy} {v : Operand B32}
       (hgi : gi.instr = .st .shared t .w32 a v)
+      (hguard : gi.guard = none)
+      (haddr : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
+        th.addrIn? .shared a = some p → envV (.warpValue gi.site 3 1) = some (.int p))
+      (hval : (r.opnd v).evalVal envV M₀ = envV (.warpValue gi.site 3 0)) :
+      SymStmtT L tid envV M₀ R_env K r (.instr gi) r [] false
+  /-- Unguarded vector `ld.shared` into 32-bit registers (tensor-core extension, for a GEMM's
+  epilogue). Element `j`'s register afterwards holds the incoming shared value `ldvVar gi.site j`
+  (`ShLoadAt`'s vector clause, which the CTA proof supplies), and `.warpValue gi.site 2 1` holds the
+  address. -/
+  | instr_ldvsh {r : SymRegs} {gi : GInstr} {t : ITy} {ds : List (Reg B32)} {a : Address Space.shared.addrTy}
+      (hgi : gi.instr = .ldv .shared t .w32 ds a)
+      (hguard : gi.guard = none)
+      (haddr : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
+        th.addrIn? .shared a = some p → envV (.warpValue gi.site 2 1) = some (.int p)) :
+      SymStmtT L tid envV M₀ R_env K r (.instr gi) (setVars r (ldvVar gi.site) ds) [] false
+  /-- Unguarded `st.shared` of any width (tensor-core extension): no register change; the stored
+  operand's term evaluates to `.warpValue gi.site 3 0` and `.warpValue gi.site 3 1` holds the
+  address, as for `instr_stsh`. -/
+  | instr_stshw {r : SymRegs} {gi : GInstr} {t : ITy} {w : Width} {a : Address Space.shared.addrTy}
+      {v : Operand (.bits w)}
+      (hgi : gi.instr = .st .shared t w a v)
       (hguard : gi.guard = none)
       (haddr : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
         th.addrIn? .shared a = some p → envV (.warpValue gi.site 3 1) = some (.int p))
@@ -376,6 +404,126 @@ theorem exec_stsh_next {L : Launch 𝕜} {tid : Nat} {t : ITy} {a : Address Spac
           simp only [CTAShared.write, CTAShared.store, Option.some.injEq] at hw
           subst hw; rfl
 
+theorem exec_stshw_next {L : Launch 𝕜} {tid : Nat} {t : ITy} {w : Width} {a : Address Space.shared.addrTy}
+    {v : Operand (.bits w)} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (h : exec L tid (.st .shared t w a v) th sh = .next th' sh') :
+    th'.regs = th.regs ∧ sh'.global = sh.global := by
+  cases hp : th.addrIn? .shared a with
+  | none => simp [exec, hp] at h
+  | some p =>
+    cases hq : L.placeOf tid .shared p t.width.bytes with
+    | none => simp [exec, hp, hq, withSome] at h
+    | some q =>
+      cases hx : Val.chop w t.width (th.eval v) with
+      | none =>
+        simp [exec, hp, hq, hx, withSome, Launch.spaceAt] at h
+        split_ifs at h
+      | some x =>
+        cases hw : sh.write .shared q t.width x with
+        | none =>
+          simp [exec, hp, hq, hx, hw, withSome, Launch.spaceAt] at h
+          split_ifs at h
+        | some sh2 =>
+          simp [exec, hp, hq, hx, hw, withSome, Launch.spaceAt] at h
+          split_ifs at h
+          obtain ⟨rfl, rfl⟩ := h
+          refine ⟨rfl, ?_⟩
+          simp only [CTAShared.write, CTAShared.store, Option.some.injEq] at hw
+          subst hw; rfl
+
+private theorem mapM_forall₂' {α β : Type} (f : α → Option β) :
+    ∀ (l : List α) (ws : List β), l.mapM f = some ws → List.Forall₂ (fun a b => f a = some b) l ws
+  | [], ws, h => by simp at h; subst h; exact .nil
+  | a :: l, ws, h => by
+    simp only [List.mapM_cons, bind, Option.bind] at h
+    cases ha : f a with
+    | none => rw [ha] at h; cases h
+    | some b =>
+      rw [ha] at h
+      dsimp only at h
+      cases hl : l.mapM f with
+      | none => rw [hl] at h; cases h
+      | some bs =>
+        rw [hl] at h
+        simp only [pure, Option.some.injEq] at h
+        subst h
+        exact .cons ha (mapM_forall₂' f l bs hl)
+
+theorem exec_ldvsh_next {L : Launch 𝕜} {tid : Nat} {t : ITy} {ds : List (Reg B32)}
+    {a : Address Space.shared.addrTy} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (h : exec L tid (.ldv .shared t .w32 ds a) th sh = .next th' sh') :
+    ∃ p q vs vs', th.addrIn? .shared a = some p ∧ L.placeOf tid .shared p (ds.length * t.width.bytes) = some q ∧
+      List.Forall₂ (fun j v => sh.shared.load (q + j * t.width.bytes) t.width = some v) (List.range ds.length) vs ∧
+      List.Forall₂ (fun v v' => t.widen .w32 v = some v') vs vs' ∧
+      th' = ((ds.zip vs').foldl (fun th (r, v) => th.set r v) th).next ∧ sh' = sh := by
+  cases hp : th.addrIn? .shared a with
+  | none => simp [exec, hp] at h
+  | some p =>
+    cases hq : L.placeOf tid .shared p (ds.length * t.width.bytes) with
+    | none => simp [exec, hp, hq, withSome] at h
+    | some q =>
+      cases hvs : (List.range ds.length).mapM (fun i => sh.shared.load (q + i * t.width.bytes) t.width) with
+      | none =>
+        simp [exec, hp, hq, hvs, withSome, Launch.read, Launch.spaceAt] at h
+        split_ifs at h
+      | some vs =>
+        cases hvs' : vs.mapM (t.widen .w32) with
+        | none =>
+          simp [exec, hp, hq, hvs, hvs', withSome, Launch.read, Launch.spaceAt] at h
+          split_ifs at h
+        | some vs' =>
+          simp [exec, hp, hq, hvs, hvs', withSome, Launch.read, Launch.spaceAt] at h
+          split_ifs at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact ⟨p, q, vs, vs', rfl, hq, mapM_forall₂' _ _ _ hvs, mapM_forall₂' _ _ _ hvs', rfl, rfl⟩
+
+private theorem thread_fold_regs (ds : List (Reg B32)) (vs : List (Val 𝕜)) :
+    ∀ th : Thread 𝕜, ((ds.zip vs).foldl (fun th (r, v) => th.set r v) th) =
+      { th with regs := (ds.zip vs).foldl (fun rf (d, v) => rf.set d v) th.regs } := by
+  induction ds generalizing vs with
+  | nil => intro th; rfl
+  | cons d ds ih =>
+    intro th
+    cases vs with
+    | nil => rfl
+    | cons v vs =>
+      simp only [List.zip_cons_cons, List.foldl_cons]
+      rw [ih vs]; rfl
+
+private theorem forall₂_getElem? {α β : Type} {R : α → β → Prop} :
+    ∀ {l₁ : List α} {l₂ : List β}, List.Forall₂ R l₁ l₂ → ∀ (j : Nat) b, l₂[j]? = some b →
+      ∃ a, l₁[j]? = some a ∧ R a b
+  | _, _, .nil, j, b, h => by simp at h
+  | _, _, .cons hab hrest, j, b, h => by
+    cases j with
+    | zero => simp at h; subst h; exact ⟨_, rfl, hab⟩
+    | succ j => simpa using forall₂_getElem? hrest j b (by simpa using h)
+
+theorem describes_setVars_gen {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜} (f : Nat → Var) :
+    ∀ (ds : List (Reg B32)) (vs : List (Val 𝕜)) (k : Nat) (r : SymRegs) (rf : RegFile 𝕜),
+      vs.length = ds.length → r.DescribesVal envV M₀ rf →
+      (∀ j v, vs[j]? = some v → ∀ u, envV (f (j + k)) = some u → Val.Agree .w32 u v ∧ u.IntFits .w32) →
+      ((ds.zipIdx k).foldl (fun r (d, j) => r.set B32 d.idx (.var (f j))) r).DescribesVal
+        envV M₀ ((ds.zip vs).foldl (fun rf (d, v) => rf.set d v) rf)
+  | [], _, _, _, _, _, hr, _ => by simpa using hr
+  | d :: ds, [], _, _, _, hlen, _, _ => by simp at hlen
+  | d :: ds, v :: vs, k, r, rf, hlen, hr, hv => by
+    simp only [List.zipIdx_cons, List.foldl_cons, List.zip_cons_cons]
+    have h1 : (r.set B32 d.idx (.var (f k))).DescribesVal envV M₀ (rf.set d v) :=
+      hr.set d (readsValBits_of_app1_eq (w := .w32) (x := .var (f k)) (v := v)
+        (fun u hu => hv 0 v rfl u (by simpa [SymTerm.evalVal] using hu)) (fun _ => ⟨rfl, rfl, rfl⟩)
+        (fun h => by cases h) (fun h => by cases h))
+    exact describes_setVars_gen f ds vs (k + 1) _ _ (by simpa using hlen) h1
+      (fun j v' hj u hu => hv (j + 1) v' (by simpa using hj) u (by simpa [Nat.add_assoc, Nat.add_comm 1 k] using hu))
+
+theorem setVars_base_gen (f : Nat → Var) :
+    ∀ (ds : List (Reg B32)) (k : Nat) (r : SymRegs),
+      ((ds.zipIdx k).foldl (fun r (d, j) => r.set B32 d.idx (.var (f j))) r).base = r.base
+  | [], _, _ => rfl
+  | d :: ds, k, r => by
+    simp only [List.zipIdx_cons, List.foldl_cons]
+    rw [setVars_base_gen f ds (k + 1)]; rfl
+
 private theorem sexec_instr_next {L : Launch 𝕜} {tid : Nat} {gi : GInstr} {k : List Stmt}
     {th : Thread 𝕜} {st' : SThread 𝕜} {sh sh' : CTAShared 𝕜}
     (h : sexec L tid ⟨th, .instr gi :: k⟩ sh = some (.next st' sh')) :
@@ -493,7 +641,7 @@ private theorem sexec_step_symStmtT {L : Launch 𝕜} {tid : Nat} {envV : Var �
         have := execG_status_eq (fun th2 sh2 he2 => by
           rw [hgi] at he2; obtain ⟨_, _, _, _, _, _, _, _, rfl, _⟩ := exec_ldsh_next he2; rfl) hge
         rw [this, hstat]
-      have hread := hsh gi rfl t d a p q v v' hgi hp hq hv hw
+      have hread := (hsh gi rfl).1 t d a p q v v' hgi hp hq hv hw
       refine ⟨r₁', ws_k, [], hpost th1.regs ?_, baseReadsVal_congr hbase hbase_eq hsb,
         (fun hex => by simp [hst1] at hex), hk, rfl, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
       rw [hregs]
@@ -506,6 +654,50 @@ private theorem sexec_step_symStmtT {L : Launch 𝕜} {tid : Nat} {envV : Var �
     rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
     · rw [hgi] at he
       obtain ⟨hreg2, hglob⟩ := exec_stsh_next he
+      have hsb := execG_sharedBase_eq hge
+      have hst1 : th1.status = .running :=
+        (execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge).trans hstat
+      refine ⟨r₁', ws_k, [], hpost th1.regs (by rw [hregs, hreg2]; exact hr), baseReadsVal_congr hbase hbase_eq hsb,
+        (fun hex => by simp [hst1] at hex), hk, hglob, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
+    · rw [hguard] at hgf; cases hgf
+  | @instr_ldvsh r gi t ds a hgi hguard _ =>
+    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ hsh hstep
+    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
+    rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
+    · rw [hgi] at he
+      obtain ⟨p, q, vs, vs', hp, hq, hld, hwd, rfl, rfl⟩ := exec_ldvsh_next he
+      have hsb := execG_sharedBase_eq hge
+      have hst1 : th1.status = .running := by
+        have := execG_status_eq (fun th2 sh2 he2 => by
+          rw [hgi] at he2
+          obtain ⟨_, _, _, _, _, _, _, _, rfl, _⟩ := exec_ldvsh_next he2
+          rw [thread_fold_regs]; rfl) hge
+        rw [this, hstat]
+      refine ⟨r₁', ws_k, [], hpost th1.regs ?_,
+        baseReadsVal_congr hbase (hbase_eq.trans (setVars_base_gen _ ds 0 r)) hsb,
+        (fun hex => by simp [hst1] at hex), hk, rfl, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
+      rw [hregs, thread_fold_regs]
+      have hl1 := hld.length_eq
+      have hl2 := hwd.length_eq
+      simp only [List.length_range] at hl1
+      have := describes_setVars_gen (envV := envV) (M₀ := M₀) (ldvVar gi.site) ds vs' 0 r th.regs
+        (by omega) hr (fun j v' hj u hu => by
+          obtain ⟨v, hvj, hw⟩ := forall₂_getElem? hwd j v' hj
+          obtain ⟨j', hj', hload⟩ := forall₂_getElem? hld j v hvj
+          have hlt : j < ds.length := by
+            have := (List.getElem?_eq_some_iff.mp hj').1; simpa using this
+          have hjj : j' = j := by
+            rw [List.getElem?_range hlt] at hj'; exact (Option.some.inj hj').symm
+          subst hjj
+          exact (hsh gi rfl).2 t ds a p q j' v v' hgi hp hq hlt hload hw u (by simpa [ldvVar] using hu))
+      exact this
+    · rw [hguard] at hgf; cases hgf
+  | @instr_stshw r gi t w a v hgi hguard _ _ =>
+    intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
+    obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
+    rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
+    · rw [hgi] at he
+      obtain ⟨hreg2, hglob⟩ := exec_stshw_next he
       have hsb := execG_sharedBase_eq hge
       have hst1 : th1.status = .running :=
         (execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge).trans hstat

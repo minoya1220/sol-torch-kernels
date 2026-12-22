@@ -35,6 +35,8 @@ theorem symStmtT_bar_inv {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (V
   | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_ldvsh hgi => cases hS; rw [hg] at hgi; cases hgi
+  | instr_stshw hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldm hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_mma hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_cpa hgi => cases hS; rw [hg] at hgi; cases hgi

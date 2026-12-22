@@ -1,0 +1,132 @@
+diff --git a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
+index 38aa982..b5f3684 100644
+--- a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
++++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
+@@ -1803,11 +1803,18 @@ its incoming shared value `.warpValue gi.site 2 0`. A thread simulation may assu
+ (`ThreadSim.step_sound`); the CTA proof establishes it (`CTAAuxSound.thread_sh`). -/
+ def ShLoadAt (L : Launch 𝕜) (tid : Nat) (envV : Var → Option (Val 𝕜)) (gi : GInstr) (th : Thread 𝕜)
+     (sh : CTAShared 𝕜) : Prop :=
+-  ∀ (t : ITy) (d : Reg B32) (a : Address Space.shared.addrTy) (p q : Nat) (v v' : Val 𝕜),
++  (∀ (t : ITy) (d : Reg B32) (a : Address Space.shared.addrTy) (p q : Nat) (v v' : Val 𝕜),
+     gi.instr = .ld .shared t .w32 d a → th.addrIn? .shared a = some p →
+     L.placeOf tid .shared p t.width.bytes = some q → sh.shared.load q t.width = some v →
+     t.widen .w32 v = some v' →
+-    ∀ u, envV (.warpValue gi.site 2 0) = some u → Val.Agree .w32 u v' ∧ u.IntFits .w32
++    ∀ u, envV (.warpValue gi.site 2 0) = some u → Val.Agree .w32 u v' ∧ u.IntFits .w32) ∧
++  /- A vector `ld.shared` into 32-bit registers (fork addition): element `j` reads as the incoming
++  shared value `.warpValue gi.site 2 (2 + j)`. -/
++  (∀ (t : ITy) (ds : List (Reg B32)) (a : Address Space.shared.addrTy) (p q j : Nat) (v v' : Val 𝕜),
++    gi.instr = .ldv .shared t .w32 ds a → th.addrIn? .shared a = some p →
++    L.placeOf tid .shared p (ds.length * t.width.bytes) = some q → j < ds.length →
++    sh.shared.load (q + j * t.width.bytes) t.width = some v → t.widen .w32 v = some v' →
++    ∀ u, envV (.warpValue gi.site 2 (2 + j)) = some u → Val.Agree .w32 u v' ∧ u.IntFits .w32)
+ 
+ /-- Per-thread small-step symbolic simulation of structured statement `body : Stmt` against
+ interleaved `sexec` execution under any global memory agreeing with `M₀` on the thread's read
+@@ -1965,13 +1972,16 @@ def CTAAuxSound.ofNoWarpAsync {n : Nat} {L : Launch 𝕜}
+       (sim i).inv σ (s.threads i) →
+       s.sh.inflight = [] → s.step? L i = some (.next t' sh') → sh'.inflight = [])
+     (hnoLd : ∀ (i : Fin n) σ st g k, (sim i).inv σ st → st.cont = .instr g :: k →
+-      ∀ t d a, g.instr ≠ .ld .shared t .w32 d a) :
++      ∀ t d a, g.instr ≠ .ld .shared t .w32 d a)
++    (hnoLdv : ∀ (i : Fin n) σ st g k, (sim i).inv σ st → st.cont = .instr g :: k →
++      ∀ t ds a, g.instr ≠ .ldv .shared t .w32 ds a) :
+     CTAAuxSound L envV M₀ R_env W_all body sim where
+   localInv loc := loc.inflight = []
+   init_local := rfl
+   thread_local := fun s i σ t' sh' hinv _ hloc hstep => hnoAsync s i σ t' sh' hinv hloc hstep
+-  thread_sh := fun s σ i hinv _ _ _ gi k hc t d a _ _ _ _ hgi =>
+-    absurd hgi (hnoLd i (σ i) _ gi k (hinv i) hc t d a)
++  thread_sh := fun s σ i hinv _ _ _ gi k hc =>
++    ⟨fun t d a _ _ _ _ hgi => absurd hgi (hnoLd i (σ i) _ gi k (hinv i) hc t d a),
++     fun t ds a _ _ _ _ _ hgi => absurd hgi (hnoLdv i (σ i) _ gi k (hinv i) hc t ds a)⟩
+   bar_local := fun _ _ hloc _ => hloc
+   cluster_local := fun _ hloc _ => hloc
+   warp_sound := fun s σ t₀ ws _ _ _ hinv _ hgrp _ _ => by
+@@ -3002,7 +3012,7 @@ private theorem sexec_step_symStmt {L : Launch 𝕜} {tid : Nat} {envV : Var →
+         have := execG_status_eq (fun th2 sh2 he2 => by
+           rw [hgi] at he2; obtain ⟨_, _, _, _, _, _, _, _, rfl, _⟩ := exec_ldsh_next he2; rfl) hge
+         rw [this, hstat]
+-      have hread := hsh gi rfl t d a p q v v' hgi hp hq hv hw
++      have hread := (hsh gi rfl).1 t d a p q v v' hgi hp hq hv hw
+       refine ⟨r₁', ws_k, [], hpost th1.regs ?_, baseReadsVal_congr hbase hbase_eq hsb,
+         (fun hex => by simp [hst1] at hex), hk, rfl, by simp, fun _ h => h, fun sw hsw _ _ => Or.inr hsw⟩
+       rw [hregs]
+diff --git a/lean/Reconstruct/FootprintCert.lean b/lean/Reconstruct/FootprintCert.lean
+index 13d2113..7fbaeba 100644
+--- a/lean/Reconstruct/FootprintCert.lean
++++ b/lean/Reconstruct/FootprintCert.lean
+@@ -1144,6 +1144,12 @@ private theorem exec_nonGlobal_inflight {L : Launch 𝕜} {tid : Nat} {i : Instr
+   all_goals try (simp [isFootprintNonGlobal] at hng; done)
+   case ld sp t w d a =>
+     rw [exec_ld_sh_eq' h]; exact hinf
++  case ldv sp t w ds a =>
++    have hsh : sh' = sh := by
++      simp only [exec, withSome] at h
++      (repeat' split at h) <;> (try (cases h; done))
++      all_goals (injection h with _ h2; exact h2.symm)
++    rw [hsh]; exact hinf
+   case cpAsync d s size ss =>
+     unfold exec at h
+     obtain ⟨dst, _, h⟩ := withAddr_next h
+diff --git a/lean/Reconstruct/StepVal.lean b/lean/Reconstruct/StepVal.lean
+index 66dc97b..1229ddc 100644
+--- a/lean/Reconstruct/StepVal.lean
++++ b/lean/Reconstruct/StepVal.lean
+@@ -3256,6 +3256,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
+ producer (`inflight` stays invariant and `collective? = none`). -/
+ def instrIsNoCollAsync : Instr → Bool
+   | .ld .shared .. => false
++  | .ldv .shared .. => false
+   | .shfl .. | .elect .. | .warpSync .. | .vote .. | .ballot .. | .redux ..
+   | .ldmatrix .. | .stmatrix .. | .bar .. | .mmaSync .. | .wgmma .. | .wgmmaFence | .wgmmaCommit
+   | .wgmmaWait _ | .tcAlloc .. | .tcDealloc .. | .tcRelinquish _ | .tcLd .. | .tcSt .. | .tcWait _
+@@ -3456,6 +3457,9 @@ def ctaAuxSound_of_noCollAsync {n : Nat} {L : Launch 𝕜}
+     (fun _ _ _ g _ hinv hcont t d a hg => by
+       have h := hinv.2 (.instr g) (by rw [hcont]; exact List.mem_cons_self)
+       simp [stmtIsNoCollAsync, hg, instrIsNoCollAsync] at h)
++    (fun _ _ _ g _ hinv hcont t ds a hg => by
++      have h := hinv.2 (.instr g) (by rw [hcont]; exact List.mem_cons_self)
++      simp [stmtIsNoCollAsync, hg, instrIsNoCollAsync] at h)
+ 
+ /-- `ctaAuxSound_of_noCollAsync` keeps `inflight = []`, discharging `sgrid_finished_finalMem_sound_of_noClc`'s
+ non-CLC obligation unconditionally. -/
+diff --git a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
+index bda69d9..9d452f2 100644
+--- a/lean/Reconstruct/WarpBfly2.lean
++++ b/lean/Reconstruct/WarpBfly2.lean
+@@ -470,10 +470,15 @@ def CTAAuxSound.ofBflyShfl {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var →
+   localInv loc := loc.inflight = []
+   init_local := rfl
+   thread_local := fun s i σ t' sh' _ hcta hloc hstep => thread_noAsync hcta hloc hstep
+-  thread_sh := fun s σ i _ hcta _ _ gi k hc t d a _ _ _ _ hgi => by
+-    have hcoll := (hcta.1 i).2.1
+-    rw [hc] at hcoll
+-    simp [collOK, hgi, StepVal.instrIsNoCollAsync, isBflyFull] at hcoll
++  thread_sh := fun s σ i _ hcta _ _ gi k hc =>
++    ⟨fun t d a _ _ _ _ hgi => by
++      have hcoll := (hcta.1 i).2.1
++      rw [hc] at hcoll
++      simp [collOK, hgi, StepVal.instrIsNoCollAsync, isBflyFull] at hcoll,
++     fun t ds a _ _ _ _ _ hgi => by
++      have hcoll := (hcta.1 i).2.1
++      rw [hc] at hcoll
++      simp [collOK, hgi, StepVal.instrIsNoCollAsync, isBflyFull] at hcoll⟩
+   bar_local := fun _ _ hloc _ => hloc
+   cluster_local := fun _ hloc _ => hloc
+   ctaInv := fun ths _ => WarpInv body ths
+diff --git a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
+index 6c259b0..09ebac7 100644
+--- a/lean/Reconstruct/WarpShared.lean
++++ b/lean/Reconstruct/WarpShared.lean
+@@ -1003,6 +1003,10 @@ theorem lane_load
+       D q = envV (.warpValue gi.site 2 0))
+     {sh : CTAShared 𝕜} (hD : ShDes D sh.shared) :
+     ShLoadAt L tid envV gi st.th sh := by
++  refine ⟨?_, fun t ds a p q j v v' hgi _ _ _ _ _ u _ => ?_⟩
++  swap
++  · exfalso
++    simp [okI, hgi, StepVal.instrIsNoCollAsync, isStSh32, isLdSh32, isBflyFull, isIdx0Full, isBarS] at hok
+   intro t d a p q v v' hgi hp hq hload hw u hu
+   obtain ⟨ws_rem, hr, hbase, _, hcont, _, _⟩ := hinv
+   rw [hc] at hcont

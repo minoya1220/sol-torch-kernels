@@ -37,6 +37,8 @@ theorem symStmtT_mono_reads {L : Launch 𝕜} {tid : Nat} {envV : Var → Option
   | instr_shfl a b c => exact .instr_shfl a b c
   | instr_ldsh a b c => exact .instr_ldsh a b c
   | instr_stsh a b c d => exact .instr_stsh a b c d
+  | instr_ldvsh a b c => exact .instr_ldvsh a b c
+  | instr_stshw a b c d => exact .instr_stshw a b c d
   | instr_bar a b => exact .instr_bar a b
   | instr_ldm a b c d => exact .instr_ldm a b c d
   | instr_mma a b c d f g => exact .instr_mma a b c d f g
@@ -84,6 +86,79 @@ theorem setTcP_base_gen (site role n : Nat) :
     simp only [List.zipIdx_cons, List.foldl_cons]
     rw [setTcP_base_gen site role n ds (k + 1)]; rfl
 
+/-- `setVars` on the certifier's registers. -/
+def setVarsP (pr : PureRegs) (f : Nat → Var) (ds : List (Reg B32)) : PureRegs :=
+  ds.zipIdx.foldl (fun p (d, j) => p.set B32 d.idx (.var (f j))) pr
+
+theorem setVarsP_get_gen (f : Nat → Var) :
+    ∀ (ds : List (Reg B32)) (k : Nat) (pr : PureRegs) (S : SymRegs),
+      (∀ τ i, pr.toSymRegs.get τ i = S.get τ i) →
+      ∀ τ i, ((ds.zipIdx k).foldl (fun p (d, j) => p.set B32 d.idx (.var (f j))) pr).toSymRegs.get τ i =
+        ((ds.zipIdx k).foldl (fun r (d, j) => r.set B32 d.idx (.var (f j))) S).get τ i
+  | [], _, _, _, h => h
+  | d :: ds, k, pr, S, h => by
+    simp only [List.zipIdx_cons, List.foldl_cons]
+    apply setVarsP_get_gen f ds (k + 1)
+    intro τ i
+    rw [PureRegs.toSymRegs_set_get, SymRegs.get_set, SymRegs.get_set, h]
+
+theorem setVarsP_base_gen (f : Nat → Var) :
+    ∀ (ds : List (Reg B32)) (k : Nat) (pr : PureRegs),
+      ((ds.zipIdx k).foldl (fun p (d, j) => p.set B32 d.idx (.var (f j))) pr).base = pr.base
+  | [], _, _ => rfl
+  | d :: ds, k, pr => by
+    simp only [List.zipIdx_cons, List.foldl_cons]
+    rw [setVarsP_base_gen f ds (k + 1)]; rfl
+
+/-! ## Instructions that change no register -/
+
+/-- An unguarded vector store to shared memory (such as a buffer's zero fill), `cp.async`'s
+commit, or its wait: no register change and no global write. -/
+def noRegKind : Instr → Bool
+  | .stv .shared .. | .cpAsyncCommit | .cpAsyncWait _ => true
+  | _ => false
+
+def isNoRegI (gi : GInstr) : Bool := gi.guard.isNone && noRegKind gi.instr
+
+theorem exec_noReg_next {L : Launch 𝕜} {tid : Nat} {i : Instr} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (hi : noRegKind i = true)
+    (h : exec L tid i th sh = .next th' sh') : th'.regs = th.regs ∧ th'.status = th.status := by
+  unfold noRegKind at hi
+  split at hi
+  · simp only [exec, withSome] at h
+    (repeat' split at h) <;> (try (cases h; done))
+    all_goals (injection h with h1 h2; subst h1; exact ⟨rfl, rfl⟩)
+  · simp only [exec] at h
+    injection h with h1 h2; subst h1; exact ⟨rfl, rfl⟩
+  · simp only [exec] at h
+    split_ifs at h
+    injection h with h1 h2; subst h1; exact ⟨rfl, rfl⟩
+  · cases hi
+
+/-- The derivation for such an instruction: registers unchanged, no global write. -/
+theorem symStmtT_noReg {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
+    {R_env : Nat → Width → Prop} {K : Nat → Option Nat} {r : SymRegs} {gi : GInstr}
+    (h : isNoRegI gi = true) : SymStmtT L tid envV M₀ R_env K r (.instr gi) r [] false := by
+  unfold isNoRegI at h
+  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at h
+  obtain ⟨hguard, hi⟩ := h
+  have hne : ∀ {j : Instr}, noRegKind j = true → (∀ tgt, j ≠ .bra tgt) ∧ (∀ mode d p a b c m, j ≠ .shfl mode d p a b c m) ∧
+      (∀ sy a b, j ≠ .bar sy a b) ∧ (∀ t w a v, j ≠ .st .shared t w a v) ∧
+      (∀ t d a, j ≠ .ld .shared t .w32 d a) ∧ isTcI j = false ∧ j.mayWriteGlobal = false := by
+    intro j hj
+    unfold noRegKind at hj
+    split at hj <;> first | (cases hj; done) | (refine ⟨?_, ?_, ?_, ?_, ?_, rfl, rfl⟩ <;> intros <;> intro h <;> cases h)
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hne hi
+  refine .instr_pure h1 h2 h3 h4 h5 h6 h7 rfl ?_
+  intro th th' sh sh' hr _ hst _ hge
+  rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
+  · have hn := exec_noReg_next hi he
+    have hst1 : th'.status = .running :=
+      (execG_status_eq (fun _ _ he2 => (exec_noReg_next hi he2).2) hge).trans hst
+    refine ⟨?_, by rw [hst1]; simp⟩
+    rw [hregs, hn.1]; exact hr
+  · rw [hguard] at hgf; cases hgf
+
 /-! ## Occurrences and the table -/
 
 /-- The occurrence at `site` for registers `pr`: 0 where `K` keys nothing, else the key register's
@@ -122,6 +197,10 @@ structure TcCfg where
   mma : List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) := []
   /-- `cp.async`: its shared address, its global address, and its source size (a constant). -/
   cpa : List ((Nat × Nat) × SymTerm × SymTerm × Int) := []
+  /-- vector `ld.shared`: its address, by site. -/
+  ldv : List (Nat × SymTerm) := []
+  /-- `st.shared` wider or narrower than 32 bits: its address and value, by site. -/
+  stw : List (Nat × SymTerm × SymTerm) := []
 
 /-- The listed terms are the registers' terms, register by register. -/
 def regsEq (pr : PureRegs) (rs : List (Reg B32)) (ts : List SymTerm) : Bool :=
@@ -167,6 +246,26 @@ def tcCase (T : TcCfg) (defV : Var → Bool) (pr : PureRegs) (gi : GInstr) : Opt
     if isTotalInt defV (pr.addr dA) && symTermEq (pr.addr dA) Dt && isTotalInt defV (pr.addr sA) &&
         symTermEq (pr.addr sA) St && symTermEq (pr.opnd o) (.const z) then
       some ⟨pr, [], cpaReads St z, [⟨St, .w16, z.toNat / 2⟩], [], false⟩ else none
+  | _, _ => none
+
+/-- A vector `ld.shared` into 32-bit registers, or an `st.shared` of a width other than 32 bits. -/
+def isShvI (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+    | .ldv .shared _ .w32 _ _ => true
+    | .st .shared _ w _ _ => w != .w32
+    | _ => false
+
+/-- The executor's cases for those, where `T` lists the site with the same terms. -/
+def shvCase (T : TcCfg) (defV : Var → Bool) (pr : PureRegs) (gi : GInstr) : Option PureExecResult :=
+  match gi.guard, gi.instr with
+  | none, .ldv .shared _ .w32 ds a => do
+    let A ← T.ldv.lookup gi.site
+    if isTotalInt defV (pr.addr a) && symTermEq (pr.addr a) A then
+      some ⟨setVarsP pr (ldvVar gi.site) ds, [], [], [], [], false⟩ else none
+  | none, .st .shared _ _ a v => do
+    let (A, V) ← T.stw.lookup gi.site
+    if isTotalInt defV (pr.addr a) && symTermEq (pr.addr a) A && symTermEq (pr.opnd v) V then
+      some ⟨pr, [], [], [], [], false⟩ else none
   | _, _ => none
 
 /-! ## Soundness of the tensor-core cases -/
@@ -333,13 +432,76 @@ theorem tcCase_sound (hps : ParamSpecsValid E ps) (hL : E.LaunchFits block L)
 
 /-! ## The executor -/
 
+theorem shvCase_sound (hps : ParamSpecsValid E ps) (hL : E.LaunchFits block L)
+    (c : Fin L.nctaid.size) (i_th : Fin E.ntid)
+    {envV : Var → Option (Val 𝕜)} (henv : EnvExtends L E.ntid c i_th envV) {T : TcCfg}
+    (hldvT : ∀ site A, T.ldv.lookup site = some A → A.evalVal envV M₀ = envV (.warpValue site 2 1))
+    (hstwT : ∀ site A V, T.stw.lookup site = some (A, V) →
+      A.evalVal envV M₀ = envV (.warpValue site 3 1) ∧ V.evalVal envV M₀ = envV (.warpValue site 3 0))
+    {pr : PureRegs} {gi : GInstr} {res : PureExecResult}
+    (h : shvCase T (paramSpecIntVar ps) pr gi = some res) :
+    SymStmtT (L.cta c.val) i_th.val envV M₀ (readsFootprint envV M₀ res.reads) T.K
+      pr.toSymRegs (.instr gi) res.regs.toSymRegs res.writes res.mayExit := by
+  have hmono : ∀ v, paramSpecIntVar ps v = true → defIntVar E v = true := paramSpecIntVar_le_defIntVar hps
+  have hvar : DefTotalInt envV (defIntVar E) := defTotalInt_of_extends hL henv
+  have htr : ∀ x, isTotalInt (paramSpecIntVar ps) x = true → isTotalInt (defIntVar E) x = true :=
+    isTotalInt_mono' hmono
+  unfold shvCase at h
+  split at h
+  · -- vector ld.shared
+    rename_i t ds a hguard hi
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨A, hA, h⟩ := h
+    split_ifs at h with hc
+    cases h
+    simp only [Bool.and_eq_true] at hc
+    obtain ⟨hatot, hAeq⟩ := hc
+    have hAe : pr.addr a = A := (symTermEq_iff _ _).mp hAeq
+    have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
+      rw [PureRegs.toSymRegs_addr]; exact htr _ hatot
+    have hs := SymStmtT.instr_ldvsh (L := L.cta c.val) (tid := i_th.val) (envV := envV) (M₀ := M₀)
+      (R_env := readsFootprint envV M₀ []) (K := T.K) (r := pr.toSymRegs) hi hguard
+      (fun th p hr hbase hp => by
+        rw [← hldvT _ _ hA, ← hAe, ← PureRegs.toSymRegs_addr]
+        exact addr_evalVal_of_totalInt (sp := .shared) hvar hr hbase hatot' hp)
+    refine SymStmtT.weaken ?_ (fun rf hrf τ k => ?_) hs
+    · show (setVarsP pr (ldvVar gi.site) ds).base = (setVars pr.toSymRegs (ldvVar gi.site) ds).base
+      rw [show (setVars pr.toSymRegs (ldvVar gi.site) ds).base = pr.toSymRegs.base from setVars_base_gen _ ds 0 _]
+      exact setVarsP_base_gen _ ds 0 pr
+    · have := hrf τ k
+      rwa [show (setVarsP pr (ldvVar gi.site) ds).toSymRegs.get τ k =
+        (setVars pr.toSymRegs (ldvVar gi.site) ds).get τ k from
+        setVarsP_get_gen _ ds 0 pr pr.toSymRegs (fun _ _ => rfl) τ k]
+  · -- st.shared of another width
+    rename_i t w a v hguard hi
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨A, V⟩, hT, h⟩ := h
+    split_ifs at h with hc
+    cases h
+    simp only [Bool.and_eq_true] at hc
+    obtain ⟨⟨hatot, hAeq⟩, hVeq⟩ := hc
+    have hAe : pr.addr a = A := (symTermEq_iff _ _).mp hAeq
+    have hVe : pr.opnd v = V := (symTermEq_iff _ _).mp hVeq
+    have hatot' : isTotalInt (defIntVar E) (pr.toSymRegs.addr a) = true := by
+      rw [PureRegs.toSymRegs_addr]; exact htr _ hatot
+    obtain ⟨hAv, hVv⟩ := hstwT _ _ _ hT
+    exact SymStmtT.instr_stshw (L := L.cta c.val) (tid := i_th.val) (envV := envV) (M₀ := M₀)
+      (R_env := readsFootprint envV M₀ []) (K := T.K) (r := pr.toSymRegs) hi hguard
+      (fun th p hr hbase hp => by
+        rw [← hAv, ← hAe, ← PureRegs.toSymRegs_addr]
+        exact addr_evalVal_of_totalInt (sp := .shared) hvar hr hbase hatot' hp)
+      (by rw [PureRegs.toSymRegs_opnd, hVe]; exact hVv)
+  · cases h
+
 /-- `pathExecL` with the tensor-core cases. -/
 def pathExecT (fuel : Nat) (D : ExecCfg) (T : TcCfg) (block : Dim3) (ps : List ParamSpec)
     (rm : SymTerm → SymTerm) (dec : SymTerm → Option Bool) (pr : PureRegs) :
     Stmt → Option PureExecResult
   | .skip => pureExecStmtD D block ps pr .skip
   | .instr gi =>
-    if isTcI gi.instr then tcCase T (paramSpecIntVar ps) pr gi
+    if isNoRegI gi then some ⟨pr, [], [], [], [], false⟩
+    else if isShvI gi then shvCase T (paramSpecIntVar ps) pr gi
+    else if isTcI gi.instr then tcCase T (paramSpecIntVar ps) pr gi
     else (pureExecStmtD D block ps pr (.instr gi)).map fun r => { r with regs := Sol.mapRegs rm r.regs }
   | .seq s₁ s₂ => do
     let o₁ ← pathExecT fuel D T block ps rm dec pr s₁
@@ -439,6 +601,9 @@ theorem pathExecT_sound {fuel : Nat} {D : ExecCfg} {T : TcCfg} {rm : SymTerm →
     (hcpaT : ∀ key Dt St z, T.cpa.lookup key = some (Dt, St, z) →
       Dt.evalVal envV M₀ = envV (tcVar key.1 10 0 key.2) ∧ St.evalVal envV M₀ = envV (tcVar key.1 11 0 key.2) ∧
       envV (tcVar key.1 12 0 key.2) = some (.int z))
+    (hldvT : ∀ site A, T.ldv.lookup site = some A → A.evalVal envV M₀ = envV (.warpValue site 2 1))
+    (hstwT : ∀ site A V, T.stw.lookup site = some (A, V) →
+      A.evalVal envV M₀ = envV (.warpValue site 3 1) ∧ V.evalVal envV M₀ = envV (.warpValue site 3 0))
     (hce : Sol.RegMapSound rm envV M₀)
     (hdec : ∀ g b, dec g = some b → g.evalVal envV M₀ = some (.int (if b then 1 else 0))) :
     ∀ {s : Stmt} {pr : PureRegs} {res : PureExecResult},
@@ -456,7 +621,9 @@ theorem pathExecT_sound {fuel : Nat} {D : ExecCfg} {T : TcCfg} {rm : SymTerm →
     ofSymStmt T.K (pureExecStmtD_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh h hfitM0 hstv hite) rfl
   | .instr gi, pr, res, h, hfitM0, hstv, hite => by
     simp only [pathExecT] at h
-    split_ifs at h with htc
+    split_ifs at h with hsv hsh htc
+    · cases h; exact symStmtT_noReg hsv
+    · exact shvCase_sound hps hL c i_th henv hldvT hstwT h
     · exact tcCase_sound hps hL c i_th henv hldmT hmmaT hcpaT h hstv
     · simp only [Option.map_eq_some_iff] at h
       obtain ⟨r, hr, rfl⟩ := h
@@ -466,18 +633,18 @@ theorem pathExecT_sound {fuel : Nat} {D : ExecCfg} {T : TcCfg} {rm : SymTerm →
   | .doWhile b cg, pr, res, h, hfitM0, hstv, hite => by
     simp only [pathExecT] at h
     exact loopLT_sound hdec (fun h' => pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh
-      hstsh hldmT hmmaT hcpaT hce hdec h') fuel h hfitM0 hstv hite
+      hstsh hldmT hmmaT hcpaT hldvT hstwT hce hdec h') fuel h hfitM0 hstv hite
   | .seq s₁ s₂, pr, res, h, hfitM0, hstv, hite => by
     simp only [pathExecT, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨o₁, h1, o₂, h2, hfin⟩ := h
     split_ifs at hfin with hbad
     cases hfin
-    have hs1 := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT
+    have hs1 := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT hldvT hstwT
       hce hdec h1
       (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_left _ hm) hr) v hv)
       (fun b hb => hstv b (List.mem_append_left _ hb))
       (fun g hg => hite g (List.mem_append_left _ hg))
-    have hs2 := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT
+    have hs2 := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT hldvT hstwT
       hce hdec h2
       (fun a w hr v hv => hfitM0 a w (readsFootprint_subset (fun _ hm => List.mem_append_right _ hm) hr) v hv)
       (fun b hb => hstv b (List.mem_append_right _ hb))
@@ -504,11 +671,11 @@ theorem pathExecT_sound {fuel : Nat} {D : ExecCfg} {T : TcCfg} {rm : SymTerm →
       have hev := hdec _ b hd
       cases b with
       | true =>
-        have hs := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT
+        have hs := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT hldvT hstwT
           hce hdec h hfitM0 hstv hite
         exact .ite_true (by rw [hguard_eq]; simpa using hev) hs
       | false =>
-        have hs := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT
+        have hs := pathExecT_sound hps hL hcluster hbx hby hbz hbsize c i_th henv hshfl hldsh hstsh hldmT hmmaT hcpaT hldvT hstwT
           hce hdec h hfitM0 hstv hite
         exact .ite_false (by rw [hguard_eq]; simpa using hev) hs
 
