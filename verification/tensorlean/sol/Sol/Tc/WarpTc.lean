@@ -171,16 +171,19 @@ theorem symStmtT_cpa_inv {r r₁ : SymRegs} {g : GInstr} {ws : List SymGlobalWri
       (∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
         th.addr? sA = some p → envV (tcVar g.site 11 0 n) = some (.int p)) ∧
       (r.opnd o).evalVal envV M₀ = envV (tcVar g.site 12 0 n) ∧
+      (∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
+        th.addr? sA = some p → ∀ z : ℤ, (r.opnd o).evalVal envV M₀ = some (.int z) →
+        ∀ j, 2 * j < z.toNat → R_env (p + 2 * j) .w16) ∧
       ∀ rf, r.DescribesVal envV M₀ rf → r₁.DescribesVal envV M₀ rf := by
   generalize hS : Stmt.instr g = S at hs
   induction hs with
   | instr_pure _ _ _ _ _ hntc => cases hS; rw [hg] at hntc; cases hntc
-  | instr_cpa hgi hguard hocc hdst hsrc hsz =>
+  | instr_cpa hgi hguard hocc hdst hsrc hsz hfoot =>
     cases hS; rw [hg] at hgi; cases hgi
-    exact ⟨rfl, rfl, rfl, _, hocc, hdst, hsrc, hsz, fun _ h => h⟩
+    exact ⟨rfl, rfl, rfl, _, hocc, hdst, hsrc, hsz, hfoot, fun _ h => h⟩
   | weaken hbase hpost _ ih =>
-    obtain ⟨h1, h2, h3, n, h4, h5, h6, h7, h8⟩ := ih hS
-    exact ⟨h1, h2, hbase.trans h3, n, h4, h5, h6, h7, fun rf hrf => hpost rf (h8 rf hrf)⟩
+    obtain ⟨h1, h2, h3, n, h4, h5, h6, h7, h7', h8⟩ := ih hS
+    exact ⟨h1, h2, hbase.trans h3, n, h4, h5, h6, h7, h7', fun rf hrf => hpost rf (h8 rf hrf)⟩
   | instr_shfl hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_ldsh hgi => cases hS; rw [hg] at hgi; cases hgi
   | instr_stsh hgi => cases hS; rw [hg] at hgi; cases hgi

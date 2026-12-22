@@ -139,7 +139,9 @@ inductive SymStmtT (L : Launch 𝕜) (tid : Nat) (envV : Var → Option (Val �
       SymStmtT L tid envV M₀ R_env K r (.instr gi) (setTc r gi.site 6 n d) [] false
   /-- Unguarded `cp.async` (tensor-core extension): no register change and no global write. Its shared
   and global addresses and its source size are the valuation's items 10, 11 and 12 for this
-  occurrence; the CTA proof follows the copy it starts. -/
+  occurrence; the CTA proof follows the copy it starts. The 16-bit cells it reads from global
+  memory are in the thread's read footprint (`hfoot`), so the grid invariant keeps them at the
+  launch's data until the copy completes. -/
   | instr_cpa {r : SymRegs} {gi : GInstr} {d : Address B32} {s : Address B64} {size : Nat}
       {o : Operand B32} {n : Nat}
       (hgi : gi.instr = .cpAsync d s size (some o))
@@ -149,7 +151,10 @@ inductive SymStmtT (L : Launch 𝕜) (tid : Nat) (envV : Var → Option (Val �
         th.addr? d = some p → envV (tcVar gi.site 10 0 n) = some (.int p))
       (hsrc : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
         th.addr? s = some p → envV (tcVar gi.site 11 0 n) = some (.int p))
-      (hsz : (r.opnd o).evalVal envV M₀ = envV (tcVar gi.site 12 0 n)) :
+      (hsz : (r.opnd o).evalVal envV M₀ = envV (tcVar gi.site 12 0 n))
+      (hfoot : ∀ (th : Thread 𝕜) (p : Nat), r.DescribesVal envV M₀ th.regs → r.BaseReadsVal envV M₀ th →
+        th.addr? s = some p → ∀ z : ℤ, (r.opnd o).evalVal envV M₀ = some (.int z) →
+        ∀ j, 2 * j < z.toNat → R_env (p + 2 * j) .w16) :
       SymStmtT L tid envV M₀ R_env K r (.instr gi) r [] false
   /-- Guarded `.ret` instruction (`mayExit = true`). -/
   | instr_ret {r : SymRegs} {gi : GInstr}
@@ -525,7 +530,7 @@ private theorem sexec_step_symStmtT {L : Launch 𝕜} {tid : Nat} {envV : Var �
     rcases execG_next_full hge with ⟨_, th'', he, _⟩ | ⟨hgf, _, _⟩
     · rw [hgi] at he; exact (exec_mma_ne_next he).elim
     · rw [hguard] at hgf; cases hgf
-  | @instr_cpa r gi d s size o n hgi hguard _ _ _ _ =>
+  | @instr_cpa r gi d s size o n hgi hguard _ _ _ _ _ =>
     intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk _ hr hbase hstat _ _hsh hstep
     obtain ⟨th1, hge, rfl⟩ := sexec_instr_next hstep
     rcases execG_next_full hge with ⟨_, th'', he, hregs⟩ | ⟨hgf, _, _⟩
