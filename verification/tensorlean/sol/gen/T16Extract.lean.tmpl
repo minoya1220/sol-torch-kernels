@@ -1,0 +1,32 @@
+import Sol.T16Paths
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic
+
+namespace Sol.T16Extract
+open Sol.T16 Sol.T16.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+partial def pr (l1 l2 l3 : SymTerm) (t : SymTerm) : String :=
+  if t == l1 then "x" else if t == l2 then "y" else if t == l3 then "z" else
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr l1 l2 l3 a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr l1 l2 l3 a} {pr l1 l2 l3 b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr l1 l2 l3 a} {pr l1 l2 l3 b} {pr l1 l2 l3 c})"
+  | .unknown => ".unknown"
+
+def c16 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w16) x
+def c32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
+def outU : String :=
+  match (runWith body (tailTbl 1)).bind (fun r => r.writes.head?) with
+  | some w => s!"U {pr (c16 n54) (c16 n63) (c16 n71) w.val}"
+  | none => "FAIL"
+def outV : String :=
+  match (runWith body vecTbl).bind (fun r => r.writes.head?) with
+  | some w => s!"V {pr (c32 n54) (c32 n63) (c32 n71) w.val}"
+  | none => "FAIL"
+#eval IO.println outU
+#eval IO.println outV
+end Sol.T16Extract

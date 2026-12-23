@@ -1,0 +1,13 @@
+name = "sol"
+packagesDir = "../lean/.lake/packages"
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "PtxSem"
+path = "../lean"
+
+[[lean_lib]]
+name = "Sol"
+globs = ["Sol.+"]

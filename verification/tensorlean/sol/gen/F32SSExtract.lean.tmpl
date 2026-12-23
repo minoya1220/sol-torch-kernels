@@ -1,0 +1,28 @@
+import Sol.F32SSPaths
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic
+
+namespace Sol.F32SSExtract
+open Sol.F32SS Sol.F32SS.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+partial def pr2 (l1 : SymTerm) (v1 : String) (l2 : SymTerm) (v2 : String) (t : SymTerm) : String :=
+  if t == l1 then v1 else if t == l2 then v2 else
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr2 l1 v1 l2 v2 a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr2 l1 v1 l2 v2 a} {pr2 l1 v1 l2 v2 b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr2 l1 v1 l2 v2 a} {pr2 l1 v1 l2 v2 b} {pr2 l1 v1 l2 v2 c})"
+  | .unknown => ".unknown"
+
+def out : String :=
+  let vec := (runWith body vecTbl).bind (fun r => r.writes.head?)
+  let tl := (runWith body (tailTbl 1)).bind (fun r => r.writes.head?)
+  match vec, tl with
+  | some w, some w1 =>
+    s!"VB {pr2 (.app1 (Fn1.initCell Width.w32) n64) "x" (.app1 (Fn1.initCell Width.w32) n78) "y" w.val}\nBT {pr2 (.app1 (Fn1.initCell Width.w32) n64) "x" (.app1 (Fn1.initCell Width.w32) n78) "y" w1.val}"
+  | _, _ => "FAIL"
+#eval IO.println out
+end Sol.F32SSExtract

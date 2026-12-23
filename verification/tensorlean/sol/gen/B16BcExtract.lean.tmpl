@@ -1,0 +1,33 @@
+import Sol.B16BPaths
+import Reconstruct.StmtElab
+open PtxSem.Semantics PtxSem.Symbolic
+
+namespace Sol.B16BcExtract
+open Sol.B16B Sol.B16B.N
+def body : Stmt := stmt_of% (include_str "PTXFILE") "ENTRY"
+
+def rp {α} [Repr α] (x : α) : String := ((repr x).pretty 100000).replace "\n" " "
+partial def pr (l1 l2 : SymTerm) (v1 v2 : String) (t : SymTerm) : String :=
+  if t == l1 then v1 else if t == l2 then v2 else
+  match t with
+  | .const z => s!"(.const ({z}))"
+  | .var x => s!"(.var ({rp x}))"
+  | .app1 f a => s!"(.app1 ({rp f}) {pr l1 l2 v1 v2 a})"
+  | .app2 f a b => s!"(.app2 ({rp f}) {pr l1 l2 v1 v2 a} {pr l1 l2 v1 v2 b})"
+  | .app3 f a b c => s!"(.app3 ({rp f}) {pr l1 l2 v1 v2 a} {pr l1 l2 v1 v2 b} {pr l1 l2 v1 v2 c})"
+  | .unknown => ".unknown"
+
+def c32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
+def c16 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w16) x
+def out : String :=
+  let vec := (runWith body vecTbl).map (·.writes)
+  let tl := (runWith body (tailTbl 1)).bind (fun r => r.writes.head?)
+  let lanes := [c32 n54, c32 n67, c32 n68, c32 n69]
+  match vec, tl with
+  | some ws, some w1 =>
+    if ws.length != 4 then "FAIL" else
+    String.intercalate "\n" ((List.range 4).map fun j => s!"V{j} {pr (lanes.getD j n10) (c16 n74) "x" "y" ((ws[j]?.map (·.val)).getD n10)}") ++
+      s!"\nUT {pr (c16 n54) (c16 n74) "x" "y" w1.val}"
+  | _, _ => "FAIL"
+#eval IO.println out
+end Sol.B16BcExtract
