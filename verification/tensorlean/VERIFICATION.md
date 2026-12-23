@@ -1095,6 +1095,24 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    tail element reading the next condition byte, and a tail element choosing the inputs the other way
    round (in bf16 for the 16-bit proof; the fp16 kernel's PTX is the same but for its name).
    `gen/dump_ptx.py` now passes an op's bool inputs as `torch.bool`.
+39. Three core changes from the tensor-core work (draft PR 39), reviewed and applied here so that the
+   fork's core keeps one owner. They serve that work's proofs of `cp.async`, shared buffers reused across
+   pipeline stages, and vector shared loads; no module in `sol/` changes.
+   - Async reads (`GridSoundVal.lean`, `GridBridge.lean`): when a `cp.async` copy completes,
+     `CTAAuxSound.async_sound` may assume that global memory still holds the launch's data on every read
+     footprint of the CTA's threads, as a thread step already may. Both call sites supply it from the
+     grid memory invariant (`GridMemInv.readsEq`).
+   - CTA invariant over shared state (`GridSoundVal.lean`, `WarpBfly2.lean`, `WarpShared.lean`):
+     `ctaInv` takes the CTA-local state as well as the threads, so it can say what a shared buffer holds
+     at the threads' current positions. New obligations `cluster_cta` and `clc_cta` cover the steps that
+     change shared state without a thread step, and `async_cta` gets the completed copy's facts. All of
+     them default to `trivial` when `ctaInv` is `True`, and the two existing instances (`ofBflyShfl`,
+     `ofShared`) prove them.
+   - Vector shared loads (`GridSoundVal.lean`, `FootprintCert.lean`, `StepVal.lean`, `WarpBfly2.lean`,
+     `WarpShared.lean`): `ShLoadAt` adds a statement for `ld.shared.v*` into 32-bit registers (element
+     `j` as the incoming warp value `2 + j`), `ofNoWarpAsync` takes a matching obligation that no vector
+     shared load occurs, and `instrIsNoCollAsync` now counts `ld.shared.v*` as a shared access, so the
+     collective-free route no longer accepts it.
 
 Re-check (after item 3): every module of `sol/` was rebuilt against the fork as it then stood. Every
 proof that passes with only the divsafe patch passed with the fork (450 modules; the 7 whose imports
@@ -1168,9 +1186,18 @@ Re-check (after item 38): item 38 changes the fork's frontend and both executors
 `sol/` was rebuilt against the fork again the same way: the fork itself (all 4025 jobs), a parallel
 pass, then each reduction's theorem, checks, final and tree modules (130 modules, all pass) and every
 module the parallel pass failed, built alone, then a final parallel pass. Every proof passes; the 3 new
-`where` kernels pass; all 53 calibration modules, `Sol.F32WCalib` and `Sol.T16WCalib` included, fail only
-on their own `decide`; the only other failures are the 5 screens and probes that failed before
+`where` kernels pass; the 53 calibration modules built alone, `Sol.F32WCalib` and `Sol.T16WCalib` included,
+fail only on their own `decide`, and the other 11 (reduction calibrations the parallel pass skipped) fail
+in the final parallel pass; the only other failures are the 5 screens and probes that failed before
 (`Sol.AddSym`, `Sol.F32Screen`, `Sol.MaxSite`, `Sol.MaxSymX`, `Sol.UnSymX`).
+
+Re-check (after item 39): item 39 changes the fork's grid soundness theorem and its CTA proof
+interface, so every module of `sol/` was rebuilt against the fork again the same way: the fork itself
+(all 4025 jobs), a parallel pass, then each reduction's theorem, checks, final and tree modules (130
+modules, all pass, the shared-memory and butterfly ones included) and every module the parallel pass
+failed or skipped, built alone, then a final parallel pass. No module in `sol/` needed a change. Every
+proof passes; all 64 calibration modules fail, each built alone and only on its own `decide`; the only
+other failures are the same 5 screens and probes.
 
 ## How it works
 
