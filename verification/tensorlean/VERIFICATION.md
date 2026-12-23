@@ -16,7 +16,7 @@ clamp, addcmul, addcdiv and lerp in fp32 and clamp and addcmul in bf16 and fp16 
 with any row stride (a strided view such as a transpose; 15 kernels), and 13 of them in bf16 and fp16
 (26 kernels; relu and leaky_relu below). The 6 fp32 two-input ops are also proved
 in the build where both inputs have any row stride (6 kernels), as are add, sub, mul and div in bf16 and
-fp16 (8 kernels), and fp32 clamp, addcmul, addcdiv and lerp with all three inputs strided (4 kernels; lerp with the TensorLean fork's build, item 35). The 6 fp32 two-input ops are also proved in the two builds where one input is contiguous along the row and the other has any row stride (12 kernels), and add, sub, mul and div in bf16 and fp16 in the same two builds (16 kernels). The 6 fp32 two-input ops are also proved in the build with two outer dimensions (inputs contiguous along the row with any strides across the two outer dimensions, output dense across them; 6 kernels), and so are the 15 fp32 one-input ops (15 kernels). With the TensorLean fork ("TensorLean fork", items 25 to 38), the comparisons eq, ne, lt, le, gt and ge are proved in fp32, bf16 and fp16 with contiguous inputs (18 kernels), in fp32, bf16 and fp16 with either input broadcast along the row (36 kernels), and in fp32, bf16 and fp16 with both inputs strided or one contiguous and one strided, in either order (54 kernels), and in bf16 and fp16 maximum and minimum are proved in the contiguous, both broadcast, both-strided and both mixed builds and relu and leaky_relu in the contiguous and strided builds (32 kernels), and clamp and addcmul are proved in bf16 and fp16 at vector width 8 with contiguous inputs and with all three inputs strided (8 kernels) and in the six builds where some inputs are contiguous and the others strided (24 kernels), and addcdiv and lerp are proved in bf16 and fp16 in all of those builds and at vector width 1 (36 kernels; item 37 adds the mixed-precision add and sub they need), and clamp, addcmul, addcdiv and lerp are proved in fp32 in the six builds where some inputs are contiguous along the row and the others strided (24 kernels), and where (a bool condition choosing between two inputs) is proved in fp32, bf16 and fp16 with contiguous inputs (3 kernels; item 38). How far the stored value is checked against the PyTorch op differs. For bf16 and
+fp16 (8 kernels), and fp32 clamp, addcmul, addcdiv and lerp with all three inputs strided (4 kernels; lerp with the TensorLean fork's build, item 35). The 6 fp32 two-input ops are also proved in the two builds where one input is contiguous along the row and the other has any row stride (12 kernels), and add, sub, mul and div in bf16 and fp16 in the same two builds (16 kernels). The 6 fp32 two-input ops are also proved in the build with two outer dimensions (inputs contiguous along the row with any strides across the two outer dimensions, output dense across them; 6 kernels), and so are the 15 fp32 one-input ops (15 kernels). With the TensorLean fork ("TensorLean fork", items 25 to 38), the comparisons eq, ne, lt, le, gt and ge are proved in fp32, bf16 and fp16 with contiguous inputs (18 kernels), in fp32, bf16 and fp16 with either input broadcast along the row (36 kernels), and in fp32, bf16 and fp16 with both inputs strided or one contiguous and one strided, in either order (54 kernels), and in bf16 and fp16 maximum and minimum are proved in the contiguous, both broadcast, both-strided and both mixed builds and relu and leaky_relu in the contiguous and strided builds (32 kernels), and clamp and addcmul are proved in bf16 and fp16 at vector width 8 with contiguous inputs and with all three inputs strided (8 kernels) and in the six builds where some inputs are contiguous and the others strided (24 kernels), and addcdiv and lerp are proved in bf16 and fp16 in all of those builds and at vector width 1 (36 kernels; item 37 adds the mixed-precision add and sub they need), and clamp, addcmul, addcdiv and lerp are proved in fp32 in the six builds where some inputs are contiguous along the row and the others strided (24 kernels), and where (a bool condition choosing between two inputs) is proved in fp32, bf16 and fp16 with contiguous inputs (3 kernels; item 38). The claims are about TensorLean's exact-arithmetic model and about runs that finish: they show the kernel stores the same instruction term as the reference, not the same bits, and they say nothing about NaN inputs, `inf - inf`, `0 * inf`, division by an exact zero, whether a run finishes, or bf16 and fp16 leaky_relu pairs whose elements fall on opposite sides of 0 ("What the claims mean, and what they leave out"). How far the stored value is checked against the PyTorch op differs. For bf16 and
 fp16:
 
 | Ops | Value |
@@ -27,7 +27,7 @@ fp16:
 | rsqrt, exp2, hardsigmoid, hardswish | indexing and memory only: value not checked against the reference (`.approx` instructions, or a different formula) |
 | add, sub, mul, div, vector width 1 | equals the op's reference (`W1Specs`, `rfl`): one bf16 or fp16 operation for add, sub, mul, torch's fp32 steps for div |
 | maximum, minimum, vector width 1 | indexing and memory proved; value as the select read off the kernel |
-| maximum, minimum (contiguous, either input broadcast, both inputs strided, one input contiguous and one strided), relu, leaky_relu (contiguous, strided), vector width 8 (TensorLean fork) | indexing and memory proved; value as the select read off the kernel, two 16-bit results packed per 32-bit store |
+| maximum, minimum (contiguous, either input broadcast, both inputs strided, one input contiguous and one strided), relu, leaky_relu (contiguous, strided), vector width 8 (TensorLean fork) | indexing and memory proved; value as the select read off the kernel, two 16-bit results packed per 32-bit store; for leaky_relu, a full window's claim is empty for a pair whose elements fall on opposite sides of 0 ("What the claims mean") |
 | where, vector width 8, contiguous (TensorLean fork) | indexing and memory proved; value as the select read off the kernel: each element is the first input's where its condition byte is not 0, else the second input's, two 16-bit results packed per 32-bit store |
 | neg, floor, ceil, trunc, square, vector width 1 | as the contiguous op above (`W1USpecs`, `rfl`) |
 | abs, round, reciprocal, sqrt, vector width 1 | torch's own fp32 steps for every element (`W1USpecs`, `rfl`): each element is rounded by itself, so the paired rounding instruction of the width-8 build does not appear |
@@ -174,6 +174,43 @@ kernel within 0.02 eps. Applied to the real kernel inside a GPU job (no branch c
 6.5 to 14 times slower, so the stream needs a cheaper accurate factor (a real branch, or an fp32
 extra-precision step). Numbers and scripts (`softmax_bias.py`, `online.py`, `softmax_fix.py`,
 `softmax_fix_kernel.py`): `verification/gpu-checks/RESULTS.md`.
+
+## What the claims mean, and what they leave out
+
+An audit of the definitions behind these proofs (23 December, `audit-definitions/FINDINGS.md` in the
+project files) found the points below; they hold for every theorem here.
+
+- **Same instruction term, not same bits.** TensorLean's semantics computes every float instruction
+  exactly: no rounding, no `.ftz` flush, no range limit, one zero. Each theorem says the output cell
+  holds the exact value of the kernel's instruction term, and the value checks (`F32Specs` and the
+  others, `rfl`) show that this term is, symbol for symbol and modifiers included, the hand-written
+  reference's term. Wherever the tables say "equals the reference op exactly", they mean this. That the
+  kernel and torch give the same bits follows only from an argument made outside Lean: the hardware
+  rounds each instruction as its opcode and modifiers say, so identical instruction terms give identical
+  bits, and torch's op is that instruction sequence. The audit checked that nothing in the proofs breaks
+  that argument: the executor folds only integer and predicate operations, `selp` with equal arms and
+  lane reads of packed operations, and the value lemmas beyond `rfl` (`fp_add_comm`, `fp_mul_comm`,
+  `ffma_comm`, `ffmaMix_comm`) are commutations IEEE arithmetic also has.
+- **Nothing about NaN, inf - inf, 0 * inf or division by zero.** The value claim covers only inputs for
+  which the reference has a value. The semantics has none for a NaN operand of arithmetic, `inf - inf`,
+  `0 * inf`, division or `rcp` by an exact zero (IEEE gives an infinity whose sign is the zero's, which
+  the model cannot carry) and `sqrt` of a negative, so for those inputs the claim is empty. The
+  theorems say nothing about NaN propagation or the sign of zero. Selects decide NaN from the input
+  bits, so maximum, minimum, the comparisons and the other selects do cover NaN inputs.
+- **Only runs that finish.** Every theorem assumes a finished run (`hrun`, `hfin`). None shows that a
+  run finishes, and no module exhibits a concrete launch whose run finishes, so no theorem is shown to
+  say something non-empty.
+- **bf16 and fp16 leaky_relu, full windows.** The claim is empty for every 32-bit pair whose two
+  elements fall on opposite sides of 0: the kernel packs an input element (an integer bit pattern)
+  beside a computed product, and the fork's pack term (`Fn2.packD`) has no value for such a pair (item
+  1). Pairs on the same side of 0 and the tail window are covered. This holds for the contiguous and
+  strided builds (`UnLeakyRelu`, `UsLeakyRelu` and their `F16` versions); maximum, minimum, relu,
+  clamp and `where` select between two input elements and are not affected.
+- **Calibration covers kernels, and since item 40 the float definitions.** The calibration modules break
+  kernels and check that the per-kernel checks reject them. The value checks compare instruction terms
+  by `rfl` and never unfold the float arithmetic, so a wrong definition (say `add` computing a
+  difference) would pass all of them. `Sol/DefCheck.lean` (item 40) pins the definitions to exact IEEE
+  results.
 
 ## What is proved
 
@@ -1045,12 +1082,14 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    `KSt.expandMixAddSub`), changing nothing in the semantics or the executor. The bf16 and fp16 addcdiv
    kernels use `add.rn.f32.{bf16,f16} d, a, c` (`d = (float) a + c`) and the lerp kernels
    `sub.rn.f32.{bf16,f16} d, a, c` (`d = (float) a - c`), which the parser rejected. The frontend now
-   reads `add` as `fma.rn.f32.s d, a, 1.0, c` and `sub` as `fma.rn.f32.s d, a, -1.0, c` followed by
-   `neg.f32 d, d`, in the same place it already rewrites `cvt.rn.relu` (`expandCvtRelu`). Both are
-   exact: multiplying `a` by `1.0` or `-1.0` is exact, so the mixed-precision fma, which the semantics
-   already has, rounds `a + c` (or `c - a`) once to nearest even, and negation is exact and commutes with
-   rounding to nearest even. `a` is a 16-bit register and `d` a 32-bit one, so they never alias, and `c`
-   is read before `d` is written. Only the plain `.rn` forms are rewritten. With it, bf16 and fp16
+   reads `add` as `fma.rn.f32.s d, a, 1.0, c` and `sub` as `neg.f32 d, c` followed by
+   `fma.rn.f32.s d, a, 1.0, d`, in the same place it already rewrites `cvt.rn.relu` (`expandCvtRelu`).
+   Both are exact in IEEE arithmetic, signed zero included: multiplying `a` by `1.0` is exact, so the
+   mixed-precision fma, which the semantics already has, rounds `a + c` (or `a + (-c)`, which is IEEE's
+   `a - c`) once to nearest even, and negation is exact. `a` is a 16-bit register and `d` a 32-bit one,
+   so they never alias, and `neg` reads `c` before writing `d`. (Until item 40 the `sub` was
+   `fma.rn.f32.s d, a, -1.0, c` then `neg.f32 d, d`, which gives `-0` where `a = c` and IEEE gives `+0`;
+   the model has one zero, so no theorem changed, but the rewrite was not exact as claimed.) Only the plain `.rn` forms are rewritten. With it, bf16 and fp16
    addcdiv and lerp fit the existing templates unchanged in every build they cover: vector width 8
    contiguous (`TernAddcdivBF16` and the like, item 32's template), vector width 1 (`W1Addcdiv`,
    `W1Lerp` and their `F16` versions), all three inputs strided (`S3AddcdivBF16` and the like, item 33)
@@ -1113,6 +1152,22 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
      `j` as the incoming warp value `2 + j`), `ofNoWarpAsync` takes a matching obligation that no vector
      shared load occurs, and `instrIsNoCollAsync` now counts `ld.shared.v*` as a shared access, so the
      collective-free route no longer accepts it.
+
+40. Fixes from the definitions audit (23 December). The mixed-precision `sub` rewrite of item 37 is now
+   `neg.f32 d, c; fma.rn.f32.s d, a, 1.0, d`, exact in IEEE arithmetic with signed zero (the old form gave
+   `-0` for equal operands); the 18 bf16 and fp16 lerp instances store the new term,
+   `ffmaMix(a, 1.0, neg c)` in place of `neg(ffmaMix(a, -1.0, c))`, and their proofs were rebuilt.
+   `Sol/DefCheck.lean` checks the float definitions the proofs rest on against exact IEEE results, for
+   every ordered field: fp32 codes for 1, 2, 3, 6, 1/2, -1, 0 and the smallest subnormal decode to those
+   values, `+inf`, `-inf` and a NaN code decode to `⊤`, `⊥` and no value; `add`, `sub`, `mul`, `div`,
+   `fma`, `min`, `max` and `neg` give `1 + 2 = 3`, `1 - 3 = -2`, `2 · 3 = 6`, `3 / 2`, `2 · 3 + 1 = 7` and
+   the like, through `FP.bin` as the instructions reach them; and the cases with no value (`inf - inf`,
+   `0 · inf`, `1 / 0`) have none. `Sol/DefCalib.lean` copies six definitions with one mistake each
+   (`add` as a difference, `sub` with swapped operands, `mul` as a sum, `div` with swapped operands,
+   `fma` adding first, the fp32 decoder's exponent bias off by one) and proves, in `ℚ`, that each copy
+   violates its check, so a semantics carrying any of these mistakes would not build `DefCheck`. The
+   checks cover fp32 decoding and the exact arithmetic, not the 16-bit decoders, the conversions or the
+   transcendental functions.
 
 Re-check (after item 3): every module of `sol/` was rebuilt against the fork as it then stood. Every
 proof that passes with only the divsafe patch passed with the fork (450 modules; the 7 whose imports
@@ -1198,6 +1253,15 @@ modules, all pass, the shared-memory and butterfly ones included) and every modu
 failed or skipped, built alone, then a final parallel pass. No module in `sol/` needed a change. Every
 proof passes; all 64 calibration modules fail, each built alone and only on its own `decide`; the only
 other failures are the same 5 screens and probes.
+
+Re-check (after item 40): item 40 changes the frontend's mixed-precision `sub` rewrite, which changes
+the instruction terms of every kernel that uses it, so every module of `sol/` was rebuilt against the
+fork the same way: the fork itself (all 4025 jobs), a parallel pass, the 130 reduction modules built
+alone (all pass), every module the parallel pass failed or skipped built alone, then a final parallel
+pass. The 18 lerp modules needed their value terms rewritten to the new form (item 40); no other
+module changed. Every proof passes, `Sol.DefCheck` and `Sol.DefCalib` build, all 64 calibration modules
+fail, each built alone and only on its own `decide`, and the only other failures are the same 5
+screens and probes.
 
 ## How it works
 
@@ -1398,7 +1462,7 @@ same build calibration (`Sol/AddCalib.lean`).
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
    `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree`, `Sol.CmpOps`, `Sol.Cmp16Ops`, `Sol.CmpBOps`, `Sol.CmpAOps`, `Sol.Cmp16BOps`, `Sol.Cmp16AOps`, `Sol.CmpSSOps`, `Sol.CmpMxOps`, `Sol.CmpNxOps`, `Sol.Cmp16SSOps`, `Sol.Cmp16MxOps` and `Sol.Cmp16NxOps` for the comparisons, `Sol.TernClampBF16`, `Sol.TernAddcmulBF16`, `Sol.TernClampF16` and `Sol.TernAddcmulF16` for the 16-bit three-input ops at vector width 8, `Sol.S3ClampBF16`, `Sol.S3AddcmulBF16`, `Sol.S3ClampF16` and `Sol.S3AddcmulF16` for the same ops with all three inputs strided, `Sol.XClampF32CCS` and the other 23 `Sol.X<Op>F32<MIX>` modules for the fp32 three-input ops with mixed strides, `Sol.S3LLerpF32` for fp32 lerp with all three inputs strided, `Sol.XClampBF16CCS` and the other 23 `Sol.X<Op><DT><MIX>` modules for the 16-bit three-input ops with mixed strides, the bf16 and fp16 addcdiv and lerp modules of item 37, `Sol.F32WTheorem` and `Sol.T16WTheorem` for `where`, the 16-bit select instances (`Sol.EwMaximum`, `Sol.BcMaximum`, `Sol.BaMaximum`, `Sol.SsMaximum`, `Sol.MxMaximum`, `Sol.NxMaximum`, the same for `Minimum`, `Sol.UnRelu`, `Sol.UsRelu`, `Sol.UnLeakyRelu`, `Sol.UsLeakyRelu`, and each with `F16`), for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final`, `TreeChk` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib`, `Sol.AICalib`, `Sol.CmpCalib`, `Sol.Cmp16Calib`, `Sol.CmpBCalib`, `Sol.CmpACalib`, `Sol.Cmp16BCalib`, `Sol.Cmp16ACalib`, `Sol.CmpSSCalib`, `Sol.CmpMxCalib`, `Sol.CmpNxCalib`, `Sol.Cmp16SSCalib`, `Sol.Cmp16MxCalib`, `Sol.Cmp16NxCalib`, `Sol.Sel16Calib`, `Sol.T16Calib`, `Sol.T16SCalib`, `Sol.F32XCalib`, `Sol.S3LCalib`, `Sol.T16XCalib`, `Sol.MixAddCalib`, `Sol.F32WCalib` and `Sol.T16WCalib` fail by design.
+   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib`, `Sol.AICalib`, `Sol.CmpCalib`, `Sol.Cmp16Calib`, `Sol.CmpBCalib`, `Sol.CmpACalib`, `Sol.Cmp16BCalib`, `Sol.Cmp16ACalib`, `Sol.CmpSSCalib`, `Sol.CmpMxCalib`, `Sol.CmpNxCalib`, `Sol.Cmp16SSCalib`, `Sol.Cmp16MxCalib`, `Sol.Cmp16NxCalib`, `Sol.Sel16Calib`, `Sol.T16Calib`, `Sol.T16SCalib`, `Sol.F32XCalib`, `Sol.S3LCalib`, `Sol.T16XCalib`, `Sol.MixAddCalib`, `Sol.F32WCalib` and `Sol.T16WCalib` fail by design. `Sol.DefCheck` and `Sol.DefCalib` build (item 40).
    `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.F32XSpecs`, `Sol.S3LSpecs`, `Sol.T16XSpecs`, `Sol.T16XSpecsB`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
    `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
    `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum

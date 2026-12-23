@@ -1,6 +1,6 @@
 diff -ruN a/lean/Frontend/Kernel.lean b/lean/Frontend/Kernel.lean
 --- a/lean/Frontend/Kernel.lean	2026-12-19 09:41:00.000000000 +0000
-+++ b/lean/Frontend/Kernel.lean	2026-12-22 12:14:39.000000000 +0000
++++ b/lean/Frontend/Kernel.lean	2026-12-23 06:38:45.000000000 +0000
 @@ -724,6 +724,61 @@
      | it => acc.push it
    { k with items }
@@ -8,14 +8,14 @@ diff -ruN a/lean/Frontend/Kernel.lean b/lean/Frontend/Kernel.lean
 +/-- Desugar the mixed-precision `add.rn.f32.{bf16,f16} d, a, c` and `sub.rn.f32.{bf16,f16} d, a, c`
 +(§9.7.3.1, §9.7.3.2: `d = (float) a + c` and `d = (float) a - c`, `a` 16-bit, `c` and `d` 32-bit) into
 +the mixed-precision fma (§9.7.3.4), which this semantics already has: `add` is `fma.rn.f32.s d, a, 1.0, c`,
-+and `sub` is `fma.rn.f32.s d, a, -1.0, c` followed by `neg.f32 d, d`. Both are exact: `a · 1.0` and
-+`a · -1.0` are exact, so the fma rounds `a + c` (or `c - a`) once to nearest even like the add (or the
-+sub before negation), and negation is exact and commutes with rounding to nearest even, so
-+`-rn(c - a) = rn(a - c)`. `a` is a 16-bit register and `d` a 32-bit one, so they are distinct; `c` is read
-+before `d` is written. Only the plain `.rn` forms are rewritten (no `.ftz` or `.sat`). -/
++and `sub` is `neg.f32 d, c` followed by `fma.rn.f32.s d, a, 1.0, d`. Both are exact in IEEE arithmetic,
++signed zero included: `a · 1.0` is exact, so the fma rounds `a + c` (or `a + (-c)`, which is how IEEE
++defines `a - c`) once to nearest even, as the add (or the sub) does, and `neg` is exact. (An earlier
++version computed `-rn(c - a)`, which gives `-0` where `a = c` and IEEE gives `+0`.) `a` is a 16-bit
++register and `d` a 32-bit one, so they are distinct; the `neg` reads `c` before writing `d`, and the fma
++reads `d` as its addend. Only the plain `.rn` forms are rewritten (no `.ftz` or `.sat`). -/
 +def KSt.expandMixAddSub (k : KSt) : KSt :=
 +  let one : String → Int := fun t => if t == "bf16" then 0x3F80 else 0x3C00
-+  let mone : String → Int := fun t => if t == "bf16" then 0xBF80 else 0xBC00
 +  let items := k.items.foldl (init := #[]) fun acc it => match it with
 +    | .instr sc g m [d@(.name _), a, c] ln =>
 +      match m.splitOn "." with
@@ -25,8 +25,8 @@ diff -ruN a/lean/Frontend/Kernel.lean b/lean/Frontend/Kernel.lean
 +        else acc.push it
 +      | ["sub", "rn", "f32", t] =>
 +        if t == "bf16" || t == "f16" then
-+          acc.push (.instr sc g s!"fma.rn.f32.{t}" [d, a, .imm (mone t), c] ln)
-+             |>.push (.instr sc g "neg.f32" [d, d] ln)
++          acc.push (.instr sc g "neg.f32" [d, c] ln)
++             |>.push (.instr sc g s!"fma.rn.f32.{t}" [d, a, .imm (one t), d] ln)
 +        else acc.push it
 +      | _ => acc.push it
 +    | it => acc.push it
