@@ -288,15 +288,35 @@ The pieces:
   `hinit` comes from the initial registers, and `W_all` is the union of the trace's writes over its
   3277 places.
 
+### The grid theorem (2026-12-24)
+
+`Sol.Tc.GemmGrid.gemm_grid` is `sgrid_finished_finalMem_sound_of_noClc` for the launch: after any
+finished run from launch, global memory's cells are disjoint, each output write's 4-byte cell holds
+a value that agrees with the write's symbolic value under `envV`, and every cell outside the writes
+holds what it held at launch. Beyond `gemmCtaFull`'s hypotheses it assumes of the input memory
+that its cells are disjoint and at most 8 bytes (`CellsDisjoint`, `CellsLe8`) and that no cell
+straddles the C tile's start `cB`.
+
+- Global writes come only from `st.global.v` (the executor's cases, and no scalar `st.global` in the
+  body), which run only at places 3208, 3231, 3254 and 3274.
+- A kernel check on the trace state at chunk 16 (about 30 s) gives those places' 16 writes per
+  thread: 32-bit, unguarded, tid-only addresses, each 4-aligned in `[cB, cB + 8192)`, all 2048
+  distinct.
+- The copies read `[aB, cB)`, so reads and writes are disjoint, and two overlapping writes are the
+  same cell.
+
 ## What is left for the full GEMM proof, and its size
 
 1. **The CTA obligation**: done (`gemmCtaFull`, above).
-2. **The grid level**: compose the CTA obligation into `GridSoundVal`'s final theorem for the one
-   launch (the read footprint disjoint from the output writes, the output tile's bounds), then
-   the functional statement: the written C tile equals the bf16 GEMM with fp32 accumulation, up
-   to the accumulation order the mma chain fixes; about a week.
+2. **The grid level**: done for the one launch (`gemm_grid`, above).
+3. **The functional statement**: that each output cell's value, the write's symbolic value under
+   `envV`, is the bf16 GEMM with fp32 accumulation in the order the mma chain fixes. This means
+   following the epilogue's terms back through the shared exchange to the accumulators, and the
+   accumulators through the 16 k-steps to the A and B tiles' bf16 values; a few days.
+4. **Other launches**: several CTAs and other problem shapes, by regenerating the per-kernel parts
+   with the shape as a parameter; not estimated yet.
 
-In all, about a week for the one GEMM configuration from here; the other tile
+In all, a few days for the one GEMM configuration from here; the other tile
 configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 
