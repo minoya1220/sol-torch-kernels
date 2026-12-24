@@ -366,4 +366,43 @@ theorem codedS_exc : ∀ k s, codedS B iexec dec c0 k = some s → s.exited = tr
 
 end Facts
 
+/-! ## A table of the trace's steps
+
+`stretchTabOK` checks a stretch as `stretchOK` does and also that each state on the way has the
+recorded `info` (what the kernel's invariant needs to know of a place: its instruction's site and
+its occurrence, say). -/
+
+/-- `n` steps from `a` reach `b`, and the `k`-th state on the way has `info` the `k`-th entry of
+`tab`. -/
+def stretchTabOK {α : Type} [DecidableEq α] (B : Stmt) (iexec : PureRegs → GInstr → Option PureExecResult)
+    (dec : SymTerm → Option Bool) (info : CSt → α) : Nat → CSt → CSt → List α → Bool
+  | 0, a, b, tab => cstEq a b && tab.isEmpty
+  | n + 1, a, b, tab => match tab, ctstep B iexec dec a with
+    | x :: tab', some (a', _) => decide (info a = x) && stretchTabOK B iexec dec info n a' b tab'
+    | _, _ => false
+
+theorem stretchTabOK_eq {α : Type} [DecidableEq α] {B : Stmt} {iexec : PureRegs → GInstr → Option PureExecResult}
+    {dec : SymTerm → Option Bool} {info : CSt → α} :
+    ∀ {n : Nat} {a b : CSt} {tab : List α}, stretchTabOK B iexec dec info n a b tab = true →
+      cstepN B iexec dec n a = some b ∧ tab.length = n ∧
+      ∀ k, k < n → ∃ c, cstepN B iexec dec k a = some c ∧ tab[k]? = some (info c)
+  | 0, a, b, tab, h => by
+    simp only [stretchTabOK, Bool.and_eq_true] at h
+    obtain ⟨h1, h2⟩ := h
+    refine ⟨by rw [cstEq_eq h1]; rfl, by simpa using h2, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
+  | n + 1, a, b, tab, h => by
+    unfold stretchTabOK at h
+    split at h
+    · next x tab' a' r hct =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨hx, hrest⟩ := h
+      obtain ⟨hN, hlen, hk⟩ := stretchTabOK_eq hrest
+      refine ⟨by simp [cstepN, hct, hN], by simp [hlen], fun k hkn => ?_⟩
+      cases k with
+      | zero => exact ⟨a, rfl, by simp [hx]⟩
+      | succ k =>
+        obtain ⟨c, hc, hck⟩ := hk k (by omega)
+        exact ⟨c, by simp [cstepN, hct, hc], by simpa using hck⟩
+    · cases h
+
 end Sol.Tc.SymTc

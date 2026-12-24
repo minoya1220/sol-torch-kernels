@@ -65,4 +65,39 @@ set_option maxRecDepth 100000 in
 /-- The recorded state at step `200 j`. -/
 def ck (j : Nat) : CSt := cks.getD j cs0
 
+/-- A register's term, if it is a constant. -/
+def cstOf (t : SymTerm) : Option Int :=
+  match t with
+  | .const z => some z
+  | _ => none
+
+/-- What the invariant needs of a place in the trace: its instruction's site plus one (`0` if the
+head is not an instruction) and the instruction's occurrence (by the loop's key register); its
+continuation by places; and the constant values, where they are constants, of the loop's key
+register `%r668` and of `%r664`, which starts it. -/
+def ginfo (c : CSt) : (Nat × Nat) × List Frame × Option Int × Option Int :=
+  (match c.fr with
+    | f :: _ => match f.dec Sol.Tc.Gemm.body with
+      | some (.instr gi) => (gi.site + 1, (occOf K c.regs gi.site).getD 0)
+      | _ => (0, 0)
+    | [] => (0, 0),
+   c.fr, cstOf (c.regs.get B32 668), cstOf (c.regs.get B32 664))
+
+/-- The infos of `m` states from `s`. -/
+def tabFrom : Nat → CSt → List ((Nat × Nat) × List Frame × Option Int × Option Int)
+  | 0, _ => []
+  | m + 1, s => ginfo s :: match ctstep Sol.Tc.Gemm.body iex decAll s with
+    | some (s', _) => tabFrom m s'
+    | none => []
+
+set_option maxRecDepth 100000 in
+-- The trace's end state and the per-stretch tables, recorded from one run.
+#lit cEndL : CSt := (cstepN Sol.Tc.Gemm.body iex decAll 76 (ck 16)).getD cs0
+
+set_option maxRecDepth 100000 in
+#lit tabs : List (List ((Nat × Nat) × List Frame × Option Int × Option Int)) := (List.range 17).map fun j => tabFrom (if j = 16 then 76 else 200) (ck j)
+
+/-- The table of stretch `j`. -/
+def tab (j : Nat) : List ((Nat × Nat) × List Frame × Option Int × Option Int) := tabs.getD j []
+
 end Sol.Tc.GemmRun

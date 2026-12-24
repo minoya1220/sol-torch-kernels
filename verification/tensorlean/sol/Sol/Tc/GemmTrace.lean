@@ -25,9 +25,11 @@ the coded trace from `cs0` reaches, after 3,276 steps, a state with nothing left
 namespace Sol.Tc.GemmRun
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 
-theorem stretches : ∀ j, j < 16 → cstepN Sol.Tc.Gemm.body iex decAll 200 (ck j) = some (ck (j + 1)) := by
+set_option maxRecDepth 100000
+
+theorem stretchTab : ∀ j, j < 16 →
+    stretchTabOK Sol.Tc.Gemm.body iex decAll ginfo 200 (ck j) (ck (j + 1)) (tab j) = true := by
   intro j hj
-  apply stretchOK_eq
   interval_cases j
   · exact stretch_00
   · exact stretch_01
@@ -49,23 +51,35 @@ theorem stretches : ∀ j, j < 16 → cstepN Sol.Tc.Gemm.body iex decAll 200 (ck
 theorem reach_ck : ∀ j, j ≤ 16 → cstepN Sol.Tc.Gemm.body iex decAll (200 * j) cs0 = some (ck j)
   | 0, _ => by rw [cstEq_eq ck_zero]; rfl
   | j + 1, hj => by
-    rw [show 200 * (j + 1) = 200 * j + 200 by ring, cstepN_add, reach_ck j (by omega)]
-    exact stretches j (by omega)
+    have h := (stretchTabOK_eq (stretchTab j (by omega))).1
+    rw [show 200 * (j + 1) = 200 * j + 200 by ring, cstepN_add, reach_ck j (by omega), Option.bind_some]
+    exact h
 
 /-- The trace's end: the state after 3,276 steps. -/
-def cEnd : CSt := (cstepN Sol.Tc.Gemm.body iex decAll 76 (ck 16)).getD cs0
+abbrev cEnd : CSt := cEndL
 
 theorem gemm_run : cstepN Sol.Tc.Gemm.body iex decAll 3276 cs0 = some cEnd ∧ cEnd.fr = [] := by
-  have h16 := stretch_16
-  unfold lastOK at h16
-  unfold cEnd
-  split at h16
-  · next c hc =>
-    rw [hc]
-    refine ⟨?_, by simpa using h16⟩
-    rw [show 3276 = 200 * 16 + 76 by rfl, cstepN_add, reach_ck 16 le_rfl]
-    simpa using hc
-  · cases h16
+  refine ⟨?_, stretch_16.2⟩
+  have h76 := (stretchTabOK_eq stretch_16.1).1
+  rw [show 3276 = 200 * 16 + 76 by rfl, cstepN_add, reach_ck 16 le_rfl, Option.bind_some]
+  exact h76
+
+/-- The table of the trace's places: entry `k` is `ginfo` of the state after `k` steps. -/
+theorem gemm_tab : ∀ k, k < 3276 → ∃ c, cstepN Sol.Tc.Gemm.body iex decAll k cs0 = some c ∧
+    (tab (k / 200))[k % 200]? = some (ginfo c) := by
+  intro k hk
+  have hj : k / 200 ≤ 16 := by omega
+  have hsplit : k = 200 * (k / 200) + k % 200 := by omega
+  have hst : stretchTabOK Sol.Tc.Gemm.body iex decAll ginfo (if k / 200 = 16 then 76 else 200) (ck (k / 200))
+      (if k / 200 = 16 then cEndL else ck (k / 200 + 1)) (tab (k / 200)) = true := by
+    by_cases h16 : k / 200 = 16
+    · simp only [h16, ite_true]; exact stretch_16.1
+    · simp only [h16, ite_false]; exact stretchTab _ (by omega)
+  obtain ⟨_, _, hk'⟩ := stretchTabOK_eq hst
+  obtain ⟨c, hc, ht⟩ := hk' (k % 200) (by split <;> omega)
+  refine ⟨c, ?_, ht⟩
+  rw [hsplit, cstepN_add, reach_ck _ hj, Option.bind_some]
+  exact hc
 
 /-- The GEMM's trace, as `TraceSim` takes it. -/
 def gemmS : Nat → Option TSt := codedS Sol.Tc.Gemm.body iex decAll cs0

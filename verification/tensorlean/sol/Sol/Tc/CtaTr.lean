@@ -1,4 +1,4 @@
-import Sol.Tc.TrWarp
+import Sol.Tc.WarpShfl
 import Sol.Tc.CtaTc
 
 /-! # The CTA obligation on the trace simulation (`CTAAuxSound.ofTrace`)
@@ -20,6 +20,19 @@ open PtxSem.Symbolic.Reconstruct.WarpBfly (laneState_waiting)
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
+
+/-- The warp collectives the trace CTA proof handles: `TcCollOK`'s, and the broadcast shuffle
+`shfl.sync.idx.b32 d, a, 0, 31, -1`. -/
+def TrCollOK (i : Instr) : Prop :=
+  TcCollOK i ∨ ∃ d a z, i = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) ∧ z % 2 ^ 32 = 2 ^ 32 - 1
+
+theorem pairAt_false_of_tr {ws : List (Nat × Waiting 𝕜)} {q : Nat × Waiting 𝕜} {ws' : List (Nat × Waiting 𝕜)}
+    (hws : ws = q :: ws') (h : TrCollOK q.2.instr) : pairAt ws = false := by
+  rcases h with h | ⟨d, a, z, he, _⟩
+  · exact pairAt_false_of_ok hws h
+  · subst hws
+    simp only [pairAt, List.head?_cons]
+    rw [he]
 
 section Tr
 
@@ -50,7 +63,7 @@ def CTAAuxSound.ofTrace
     (hn : n % 32 = 0)
     (P : (Fin n → SThread 𝕜) → CTALocal 𝕜 → Prop)
     (hcoll : ∀ ths loc, P ths loc → ∀ i g k, (ths i).cont = .instr g :: k → g.instr.collective?.isSome = true →
-      TcCollOK g.instr)
+      TrCollOK g.instr)
     (huniq : ∀ ths loc, P ths loc → ∀ i j : Fin n, i.val / 32 = j.val / 32 → ∀ g k g' k',
       (ths i).cont = .instr g :: k → (ths j).cont = .instr g' :: k' → g.site = g'.site → g = g')
     (hldm : ∀ (s : SCTAConfig 𝕜 n) (σ : ∀ i : Fin n, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).State)
@@ -89,6 +102,17 @@ def CTAAuxSound.ofTrace
           ∀ j v, ((List.range 4).map fun k =>
             (Val.num .fp32 (↑(mmaAcc xa xb xc (i.val % 32) k) : ExtReal 𝕜) : Val 𝕜))[j]? = some v →
           ∀ u, envV i (tcVar g0.site 6 j m) = some u → Val.Agree .w32 u v ∧ u.IntFits .w32))
+    (hshfl : ∀ (s : SCTAConfig 𝕜 n) (σ : ∀ i : Fin n, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).State)
+      (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ht0 : t₀ < n) (g0 : GInstr) (k0 : List Stmt)
+      (d : Reg B32) (a : Operand B32) (z : Int),
+      (∀ i, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv (σ i) (s.threads i)) → P s.threads s.sh.toCTALocal →
+      group s.laneState t₀ = .ok (some ws) →
+      (s.threads ⟨t₀, ht0⟩).cont = .instr g0 :: k0 → g0.instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) →
+      (∀ t : Fin n, t.val / 32 = t₀ / 32 → ∀ g k, (s.threads t).cont = .instr g :: k →
+        g.instr.collective?.isSome = true → g = g0) ∧
+      (∀ t : Fin n, t.val / 32 = t₀ / 32 → (s.threads t).th.status ≠ .exited ∧ (s.threads t).cont ≠ []) ∧
+      ∀ (hb : t₀ / 32 * 32 < n) (i : Fin n), i.val / 32 = t₀ / 32 → ∀ u, envV i (.warpValue g0.site 0 0) = some u →
+        Val.Agree .w32 u ((s.threads ⟨t₀ / 32 * 32, hb⟩).th.eval a) ∧ u.IntFits .w32)
     (hthread_copies : ∀ (s : SCTAConfig 𝕜 n) (i : Fin n) (σ : (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).State)
       (t' : SThread 𝕜) (sh' : CTAShared 𝕜),
       (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv σ (s.threads i) →
@@ -150,19 +174,25 @@ def CTAAuxSound.ofTrace
             | none => s.threads i)) ∧
           (∀ i sw, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ' i) sw ↔
             (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
-      rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
-      · obtain ⟨q, p, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg
-        obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
-          hmb hv henv
+      rcases hok with hok | ⟨d, a, z, hg, hz⟩
+      · rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
+        · obtain ⟨q, p, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg
+          obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
+            hmb hv henv
+          subst hsh
+          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+        · obtain ⟨xa, xb, xc, hA, hB, hC, henv⟩ := hmma s σ t₀ ws ht0 g0 k0 d a b c hinv hcta.1 hgrp hc0 hg
+          obtain ⟨hsh, hσ⟩ := warp_sound_mma_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq xa xb xc
+            hA hB hC henv
+          subst hsh
+          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+        · obtain ⟨hglob, hshd, hinf, hσ⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
+          exact ⟨⟨hglob, hshd, hinf⟩, hσ⟩
+      · obtain ⟨hcol, hnoex, henv⟩ := hshfl s σ t₀ ws ht0 g0 k0 d a z hinv hcta.1 hgrp hc0 hg
+        obtain ⟨hsh, hσ⟩ := warp_sound_shfl_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hz
+          hcol hnoex (henv (by omega))
         subst hsh
         exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
-      · obtain ⟨xa, xb, xc, hA, hB, hC, henv⟩ := hmma s σ t₀ ws ht0 g0 k0 d a b c hinv hcta.1 hgrp hc0 hg
-        obtain ⟨hsh, hσ⟩ := warp_sound_mma_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq xa xb xc
-          hA hB hC henv
-        subst hsh
-        exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
-      · obtain ⟨hglob, hshd, hinf, hσ⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
-        exact ⟨⟨hglob, hshd, hinf⟩, hσ⟩
     obtain ⟨⟨hglob, _, hinf⟩, hσ⟩ := key
     refine ⟨hglob, fun op hop => hloc op ?_, hσ⟩
     show op ∈ s.sh.inflight
@@ -179,7 +209,7 @@ def CTAAuxSound.ofTrace
       have hq := PtxSem.Symbolic.Reconstruct.FootprintCert.group_mem_waiting hgrp q (by rw [hws]; exact List.mem_cons_self)
       obtain ⟨htq, gq, kq, hcq, _, hcolq, hwq⟩ := laneState_waiting hq
       have hokq := hcoll s.threads _ hcta.1 ⟨q.1, htq⟩ gq kq hcq hcolq
-      have hpa : pairAt ws = false := pairAt_false_of_ok hws (by rw [hwq]; exact hokq)
+      have hpa : pairAt ws = false := pairAt_false_of_tr hws (by rw [hwq]; exact hokq)
       rw [hws] at hpair hpa
       simp [PtxSem.Semantics.pairEarly, hpa] at hpair
   async_sound := fun s σ j op rs sh' hloc hinv hreads hin _ hperf => by
@@ -216,7 +246,7 @@ def CTAAuxSound.ofTrace
       have hq := PtxSem.Symbolic.Reconstruct.FootprintCert.group_mem_waiting hgrp q (by rw [hws]; exact List.mem_cons_self)
       obtain ⟨htq, gq, kq, hcq, _, hcolq, hwq⟩ := laneState_waiting hq
       have hokq := hcoll s.threads _ hcta.1 ⟨q.1, htq⟩ gq kq hcq hcolq
-      have hpa : pairAt ws = false := pairAt_false_of_ok hws (by rw [hwq]; exact hokq)
+      have hpa : pairAt ws = false := pairAt_false_of_tr hws (by rw [hwq]; exact hokq)
       rw [hws] at hpair hpa
       simp [PtxSem.Semantics.pairEarly, hpa] at hpair
   warp_cta := fun s σ t₀ ws ths sh' hinv hcta hgrp hearly hexec => by
@@ -238,19 +268,25 @@ def CTAAuxSound.ofTrace
             | none => s.threads i)) ∧
           (∀ i sw, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ' i) sw ↔
             (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
-      rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
-      · obtain ⟨q, p, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg
-        obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
-          hmb hv henv
+      rcases hok with hok | ⟨d, a, z, hg, hz⟩
+      · rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
+        · obtain ⟨q, p, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg
+          obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
+            hmb hv henv
+          subst hsh
+          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+        · obtain ⟨xa, xb, xc, hA, hB, hC, henv⟩ := hmma s σ t₀ ws ht0 g0 k0 d a b c hinv hcta.1 hgrp hc0 hg
+          obtain ⟨hsh, hσ⟩ := warp_sound_mma_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq xa xb xc
+            hA hB hC henv
+          subst hsh
+          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+        · obtain ⟨hglob, hshd, hinf, hσ⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
+          exact ⟨⟨hglob, hshd, hinf⟩, hσ⟩
+      · obtain ⟨hcol, hnoex, henv⟩ := hshfl s σ t₀ ws ht0 g0 k0 d a z hinv hcta.1 hgrp hc0 hg
+        obtain ⟨hsh, hσ⟩ := warp_sound_shfl_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hz
+          hcol hnoex (henv (by omega))
         subst hsh
         exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
-      · obtain ⟨xa, xb, xc, hA, hB, hC, henv⟩ := hmma s σ t₀ ws ht0 g0 k0 d a b c hinv hcta.1 hgrp hc0 hg
-        obtain ⟨hsh, hσ⟩ := warp_sound_mma_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq xa xb xc
-          hA hB hC henv
-        subst hsh
-        exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
-      · obtain ⟨hglob, hshd, hinf, hσ⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
-        exact ⟨⟨hglob, hshd, hinf⟩, hσ⟩
     obtain ⟨⟨_, hshd, hinf⟩, _⟩ := key
     refine ⟨hwarp_cta s σ t₀ ws ths sh' hinv hcta.1 hgrp hearly hexec hshd hinf, fun op hop => hcta.2 op ?_⟩
     show op ∈ s.sh.inflight
