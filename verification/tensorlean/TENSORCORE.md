@@ -305,18 +305,41 @@ straddles the C tile's start `cB`.
 - The copies read `[aB, cB)`, so reads and writes are disjoint, and two overlapping writes are the
   same cell.
 
+### The function (2026-12-24)
+
+`Sol.Tc.GemmOut.gemm_correct`: after any finished run from launch, the 4-byte C cell at row `r`,
+columns `cc` and `cc + 1` (`cc` even) holds exactly the pair of bf16 values `Cval r cc` and
+`Cval r (cc + 1)`, where `Cval r cc = Σ_{k<256} A[r][k] · B[cc][k]` over the global bf16 values of
+A and B. So the kernel computes `C = A·Bᵀ` for the 64×64 tile with `K = 256`. Hypotheses: those of
+`gemm_grid`.
+
+This is correctness in TensorLean's exact arithmetic: `mma.sync`, `add.f32` and the
+`cvt` to bf16 are all modelled without rounding ("rounding belongs to its error analysis"). It
+pins down which products are summed and where each sum lands, not the rounding error, which a
+separate error bound would state.
+
+- `GemmFrag`: every `mma` fragment element is the global bf16 cell of the `ldmatrix` row it came
+  from (tables of the copies' sources and the rows' addresses, about 90 s and 10 GB: build alone);
+  each `mma` product is row `RA + r` of A against row `RB + c + 8 bo` of B over its 16-column
+  k-chunk. Each `mma` site and occurrence covers k-chunk `4 n + p` (`p` its place in the loop
+  body), so the 16 chunks of 0..255 are each used once. The last iteration's prefetch `ldmatrix`
+  loads a stale chunk that no `mma` reads.
+- `GemmOutTab`: an add tree's value is its leaves' exact sum; the 16 output writes (`wrLit`); the
+  check that each output column is a tree of 16 products of row `r` of A against row `c` of B, one
+  per k-chunk, run in `GemmOutP0` to `GemmOutP7` (about 40 s each; build one at a time).
+- `GemmCover`: the steps at the output places record exactly those writes, and their 2048
+  addresses are the C tile's 2048 cells.
+- `GemmOut`: each write's value (`out_val`), coverage (`cover`), and `gemm_correct`.
+
 ## What is left for the full GEMM proof, and its size
 
 1. **The CTA obligation**: done (`gemmCtaFull`, above).
 2. **The grid level**: done for the one launch (`gemm_grid`, above).
-3. **The functional statement**: that each output cell's value, the write's symbolic value under
-   `envV`, is the bf16 GEMM with fp32 accumulation in the order the mma chain fixes. This means
-   following the epilogue's terms back through the shared exchange to the accumulators, and the
-   accumulators through the 16 k-steps to the A and B tiles' bf16 values; a few days.
+3. **The functional statement**: done (`gemm_correct`, above).
 4. **Other launches**: several CTAs and other problem shapes, by regenerating the per-kernel parts
    with the shape as a parameter; not estimated yet.
 
-In all, a few days for the one GEMM configuration from here; the other tile
+The one GEMM configuration is done; the other tile
 configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 

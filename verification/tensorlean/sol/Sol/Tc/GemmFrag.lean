@@ -163,7 +163,7 @@ theorem E1_op (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : F
 
 /-- What `opOK` says of one `mma`. -/
 theorem op_info {s n : Nat} {As Bs Cs : List SymTerm} (hl : mmaL.lookup (s, n) = some (As, Bs, Cs)) :
-    ∃ sa na sb nb bo, (bo = 0 ∨ bo = 2) ∧
+    ∃ sa na sb nb bo, opKeys As Bs = some ((sa, na), (sb, nb), bo) ∧ (bo = 0 ∨ bo = 2) ∧
       (∀ j < 4, ∃ t, As[j]? = some t ∧ chosen t = some (tcVar sa 4 j na)) ∧
       (∀ j < 2, ∃ t, Bs[j]? = some t ∧ chosen t = some (tcVar sb 4 (bo + j) nb)) ∧
       isAPlace (ldI sa na) = true ∧ isAPlace (ldI sb nb) = false ∧ ldI sa na < 68 ∧ ldI sb nb < 68 ∧
@@ -178,7 +178,7 @@ theorem op_info {s n : Nat} {As Bs Cs : List SymTerm} (hl : mmaL.lookup (s, n) =
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, List.all_eq_true, List.mem_range,
       Bool.not_eq_true', decide_eq_true_eq] at hok
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨-, -⟩, hbo⟩, hA⟩, hB⟩, hia⟩, hib⟩, hla⟩, hlb⟩, hw⟩ := hok
-    refine ⟨sa, na, sb, nb, bo, hbo, fun j hj => ?_, fun j hj => ?_, hia, hib, hla, hlb, fun w hw4 => ?_⟩
+    refine ⟨sa, na, sb, nb, bo, hk, hbo, fun j hj => ?_, fun j hj => ?_, hia, hib, hla, hlb, fun w hw4 => ?_⟩
     · have := hA j hj
       rcases h : As[j]? with _ | t
       · rw [h] at this; cases this
@@ -288,28 +288,44 @@ theorem foldl_congr' {α β : Type} {f g : α → β → α} : ∀ (l : List β)
 theorem base_eq {x b ch : Nat} (h1 : b ≤ x) (h2 : (x - b) % 2 = 0) (h3 : (x - b) / 2 % 256 = 16 * ch) :
     x = b + 2 * (256 * ((x - b) / 2 / 256) + 16 * ch) := by omega
 
+/-- An `mma`'s operand keys and B's first register, by its key. -/
+def keysOf (s n : Nat) : Option ((Nat × Nat) × (Nat × Nat) × Nat) :=
+  (mmaL.lookup (s, n)).bind fun x => opKeys x.1 x.2.1
+
+/-- The A row of warp `w`'s block at `mma` key `(s, n)`. -/
+def RAf (s n w : Nat) : Nat := match keysOf s n with
+  | some ((sa, na), _, _) => (rowAddr (ldI sa na) (32 * w) - aB.toNat) / 2 / 256
+  | none => 0
+/-- The B row of the block. -/
+def RBf (s n w : Nat) : Nat := match keysOf s n with
+  | some (_, (sb, nb), _) => (rowAddr (ldI sb nb) (32 * w) - bB.toNat) / 2 / 256
+  | none => 0
+/-- B's first register: 0 or 2. -/
+def boF (s n : Nat) : Nat := match keysOf s n with
+  | some (_, _, bo) => bo
+  | none => 0
+
 /-- An `mma`'s product: row `RA + r` of A against row `RB + cc + 8 bo` of B, over the 16 columns of
 its k-chunk. -/
 theorem prod_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) {s n : Nat}
     {As Bs Cs : List SymTerm} (hl : mmaL.lookup (s, n) = some (As, Bs, Cs)) {j : Nat} (hj : j < 4) :
-    ∃ RA RB bo, (bo = 0 ∨ bo = 2) ∧
       mmaAcc (fragA L M₀ c i s n) (fragB L M₀ c i s n) (fragC L M₀ c i s n) (i.val % 32) j =
         (List.range 16).foldl (fun acc k => acc +
-          Aval M₀ (RA + (MmaShape.cAt (i.val % 32) j).1) (16 * chunk s n + k) *
-          Bval M₀ (RB + (MmaShape.cAt (i.val % 32) j).2 + 8 * bo) (16 * chunk s n + k)) 0 := by
-  obtain ⟨sa, na, sb, nb, bo, hbo, hA, hB, hia, hib, hla, hlb, hw⟩ := op_info hl
+          Aval M₀ (RAf s n (i.val / 32) + (MmaShape.cAt (i.val % 32) j).1) (16 * chunk s n + k) *
+          Bval M₀ (RBf s n (i.val / 32) + (MmaShape.cAt (i.val % 32) j).2 + 8 * boF s n) (16 * chunk s n + k)) 0 := by
+  obtain ⟨sa, na, sb, nb, bo, hk, hbo, hA, hB, hia, hib, hla, hlb, hw⟩ := op_info hl
   have hw4 : i.val / 32 < 4 := by omega
   obtain ⟨a1, a2, a3, b1, b2, b3⟩ := hw (i.val / 32) hw4
-  refine ⟨(rowAddr (ldI sa na) (32 * (i.val / 32)) - aB.toNat) / 2 / 256,
-    (rowAddr (ldI sb nb) (32 * (i.val / 32)) - bB.toNat) / 2 / 256, bo, hbo, ?_⟩
+  have hks : keysOf s n = some ((sa, na), (sb, nb), bo) := by simp [keysOf, hl, hk]
+  simp only [RAf, RBf, boF, hks]
   have hcAt := MmaShape.cAt_spec (i.val % 32) (by omega) j hj
   have hr : (MmaShape.cAt (i.val % 32) j).1 < 16 := by rw [hcAt]; omega
   have hc8 : (MmaShape.cAt (i.val % 32) j).2 < 8 := by rw [hcAt]; omega
   unfold mmaAcc
   rw [fragC_eq L M₀ c i hl hj]
   apply foldl_congr'
-  intro acc k hk
-  have hk16 : k < 16 := List.mem_range.mp hk
+  intro acc k hk'
+  have hk16 : k < 16 := List.mem_range.mp hk'
   generalize hR : (MmaShape.cAt (i.val % 32) j).1 = r at hr ⊢
   generalize hC : (MmaShape.cAt (i.val % 32) j).2 = cc at hc8 ⊢
   obtain ⟨la, ia, ra, ca, ua⟩ := a_arith r hr k hk16
