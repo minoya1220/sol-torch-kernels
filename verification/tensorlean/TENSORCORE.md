@@ -269,7 +269,7 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
    instruction step: the launch fits the kernel summary, the recorded tables evaluate as the
    valuation says, the register map and the constant environment are sound), `hdec`, `hinit`,
    `hW`/`hWc`, and the read footprint `hR`; a few days.
-4. **The grid level**: tile bounds, several CTAs and other shapes than the one launch,
+3. **The grid level**: tile bounds, several CTAs and other shapes than the one launch,
    `GridSoundVal`'s final theorem; about a week.
 
 In all, roughly ten days for the one GEMM configuration from here; the other tile
