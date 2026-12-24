@@ -202,14 +202,31 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
   kernel (`decide +kernel`) in 17 stretches; `Sol/Tc/GemmTrace.lean` puts them together
   (`gemm_run`, axioms `propext` and `Quot.sound`) and states the trace facts for `gemmS`.
 
+### The CTA invariant, structural part (2026-12-24)
+
+* `Sol/Tc/GemmInv.lean`: `GInv`, the invariant over the 128 threads by their places `ks i` in the
+  trace: each thread at its place (`TInv`, or the start), its copy-group count the commits before
+  its place plus a fixed offset, all threads in one barrier phase (between two barriers, or arrived
+  at the next and waiting) with the barrier's round listing the warps that arrived, every copy in
+  flight the latest to its 16-byte chunk in a group not yet waited for, and, until the epilogue, a
+  chunk whose latest copy is done holding the global data it read. The places of each kind are
+  checked against the kernel-checked table.
+* `Sol/Tc/GemmThread.lean` (`thread_step`), `Sol/Tc/GemmCta.lean` (`bar_cta`, `copy_cta`,
+  `cluster_cta`, `thread_copies`), `Sol/Tc/GemmWarp.lean` (`warp_cta`): every kind of CTA step
+  keeps it. `Sol/Tc/MemWin.lean`: a load inside a 16-byte-aligned window reads only the cells that
+  start and end in it, so a 16-byte copy gives its destination the source's loads and copies away
+  from a window leave its loads alone.
+* `Sol/Tc/GemmCtaSound.lean`: `gemmCta`, the GEMM's `CTAAuxSound` from `CTAAuxSound.ofTrace`.
+  Axioms: `propext`, `Classical.choice`, `Quot.sound`. Its hypotheses are the data facts: the
+  `ldmatrix`, `mma.sync` and shuffle values (`hldm`, `hmma`, `hshfl`), the epilogue's shared loads
+  (`hshl`), the copies' addresses (`hcpa`: what `cp.async` issues; aligned and disjoint per thread
+  and chunk; in the read footprint), and the trace simulation's own (`hinit`, `hinstr`, `hdec`).
+
 ## What is left for the full GEMM proof, and its size
 
-1. **The GEMM's invariant** (`P` for `CTAAuxSound.ofTc`): where each warp stands in the
-   pipeline relative to the barriers and `cp.async.wait_group`, that the lanes of a warp meet at a
-   collective in the same iteration, and what each stage's shared cells hold by k-tile as the
-   3 stages are refilled, plus the epilogue's exchange of the output tile through shared memory.
-   It is specific to the kernel and is the largest part: about 2,000 to 4,000 lines, one to two
-   weeks.
+1. **The GEMM's invariant**: the structural part is done (above). Left: the data facts it takes,
+   which need the addresses and values by place and thread, and the epilogue's exchange of the
+   output tile through shared memory; with item 3, about a week.
 2. **The derivation in the kernel**: done for the trace (above). Left: the side conditions of
    `pathExecT_sound` for each instruction step (the launch, the read footprint's values, the
    branch decisions' soundness for every lane) and the initial registers; a few days.

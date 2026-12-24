@@ -180,19 +180,22 @@ def CTAAuxSound.ofTrace
           obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
             hmb hv henv
           subst hsh
-          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+          obtain ⟨σ', h1, h2, -⟩ := hσ
+          exact ⟨⟨rfl, rfl, rfl⟩, σ', h1, h2⟩
         · obtain ⟨xa, xb, xc, hA, hB, hC, henv⟩ := hmma s σ t₀ ws ht0 g0 k0 d a b c hinv hcta.1 hgrp hc0 hg
           obtain ⟨hsh, hσ⟩ := warp_sound_mma_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq xa xb xc
             hA hB hC henv
           subst hsh
-          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
-        · obtain ⟨hglob, hshd, hinf, hσ⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
-          exact ⟨⟨hglob, hshd, hinf⟩, hσ⟩
+          obtain ⟨σ', h1, h2, -⟩ := hσ
+          exact ⟨⟨rfl, rfl, rfl⟩, σ', h1, h2⟩
+        · obtain ⟨hglob, hshd, hinf, σ', h1, h2, -⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
+          exact ⟨⟨hglob, hshd, hinf⟩, σ', h1, h2⟩
       · obtain ⟨hcol, hnoex, henv⟩ := hshfl s σ t₀ ws ht0 g0 k0 d a z hinv hcta.1 hgrp hc0 hg
         obtain ⟨hsh, hσ⟩ := warp_sound_shfl_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hz
           hcol hnoex (henv (by omega))
         subst hsh
-        exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+        obtain ⟨σ', h1, h2, -⟩ := hσ
+        exact ⟨⟨rfl, rfl, rfl⟩, σ', h1, h2⟩
     obtain ⟨⟨hglob, _, hinf⟩, hσ⟩ := key
     refine ⟨hglob, fun op hop => hloc op ?_, hσ⟩
     show op ∈ s.sh.inflight
@@ -274,19 +277,22 @@ def CTAAuxSound.ofTrace
           obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
             hmb hv henv
           subst hsh
-          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+          obtain ⟨σ', h1, h2, -⟩ := hσ
+          exact ⟨⟨rfl, rfl, rfl⟩, σ', h1, h2⟩
         · obtain ⟨xa, xb, xc, hA, hB, hC, henv⟩ := hmma s σ t₀ ws ht0 g0 k0 d a b c hinv hcta.1 hgrp hc0 hg
           obtain ⟨hsh, hσ⟩ := warp_sound_mma_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq xa xb xc
             hA hB hC henv
           subst hsh
-          exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
-        · obtain ⟨hglob, hshd, hinf, hσ⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
-          exact ⟨⟨hglob, hshd, hinf⟩, hσ⟩
+          obtain ⟨σ', h1, h2, -⟩ := hσ
+          exact ⟨⟨rfl, rfl, rfl⟩, σ', h1, h2⟩
+        · obtain ⟨hglob, hshd, hinf, σ', h1, h2, -⟩ := warp_sound_bar_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hgrp hexec ht0 hc0 hg huq
+          exact ⟨⟨hglob, hshd, hinf⟩, σ', h1, h2⟩
       · obtain ⟨hcol, hnoex, henv⟩ := hshfl s σ t₀ ws ht0 g0 k0 d a z hinv hcta.1 hgrp hc0 hg
         obtain ⟨hsh, hσ⟩ := warp_sound_shfl_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hz
           hcol hnoex (henv (by omega))
         subst hsh
-        exact ⟨⟨rfl, rfl, rfl⟩, hσ⟩
+        obtain ⟨σ', h1, h2, -⟩ := hσ
+        exact ⟨⟨rfl, rfl, rfl⟩, σ', h1, h2⟩
     obtain ⟨⟨_, hshd, hinf⟩, _⟩ := key
     refine ⟨hwarp_cta s σ t₀ ws ths sh' hinv hcta.1 hgrp hearly hexec hshd hinf, fun op hop => hcta.2 op ?_⟩
     show op ∈ s.sh.inflight

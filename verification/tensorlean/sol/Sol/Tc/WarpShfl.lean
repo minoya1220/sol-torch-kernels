@@ -166,6 +166,18 @@ variable {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var → Option (Val 𝕜)
   (hW : ∀ (i : Fin n) k sw, sw ∈ writesAt iexec dec S k → sw ∈ W_all i)
   (hWc : ∀ (i : Fin n), ∀ sw ∈ W_all i, ∃ k, sw ∈ writesAt iexec dec S k)
 
+theorem lookup_isSome_of_mem {α β : Type} [BEq α] [LawfulBEq α] {l : List (α × β)} {p : α × β}
+    (h : p ∈ l) : (l.lookup p.1).isSome := by
+  induction l with
+  | nil => cases h
+  | cons q l ih =>
+    rcases List.mem_cons.mp h with rfl | h
+    · simp [List.lookup]
+    · simp only [List.lookup]
+      split
+      · rfl
+      · exact ih h
+
 include hinit hnext hend hafter hexc hinstr hdec hW hWc in
 /-- One warp step at the broadcast shuffle `shfl.sync.idx.b32 d, a, 0, 31, -1` (trace simulation):
 no data changes, and each lane of the warp is one place further on, its `d` holding lane 0's `a`. -/
@@ -190,7 +202,12 @@ theorem warp_sound_shfl_tr {s : SCTAConfig 𝕜 n}
           | some th => { th := th, cont := (s.threads i).cont.tail }
           | none => s.threads i)) ∧
         (∀ i sw, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ' i) sw ↔
-          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
+          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) ∧
+        (∀ i, (σ' i).1 = (σ i).1 + (if (ws.lookup i.val).isSome then 1 else 0)) ∧
+        (∀ i th, ths.lookup i.val = some th →
+          th.cpGroups = (s.threads i).th.cpGroups ∧ th.status = (s.threads i).th.status) ∧
+        (∀ i : Fin n, ((ws.lookup i.val).isSome ↔ i.val / 32 = t₀ / 32)) ∧
+        (∀ i : Fin n, ws.lookup i.val = none → ths.lookup i.val = none) := by
   set base := t₀ / 32 * 32 with hbase
   have hb32 : base % 32 = 0 := by omega
   have hw0 : ∃ w₀, s.laneState t₀ = .waiting w₀ := by
@@ -271,11 +288,15 @@ theorem warp_sound_shfl_tr {s : SCTAConfig 𝕜 n}
   have hlaneF : ∀ i : Fin n, ∃ σi : Nat × (SymGlobalWrite → Prop),
       (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv σi (match ths.lookup i.val with
         | some th => { th := th, cont := (s.threads i).cont.tail }
-        | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
+        | none => s.threads i) ∧ (∀ sw, σi.2 sw ↔ (σ i).2 sw) ∧
+        σi.1 = (σ i).1 + (if (ws.lookup i.val).isSome then 1 else 0) ∧
+        (∀ th, ths.lookup i.val = some th →
+          th.cpGroups = (s.threads i).th.cpGroups ∧ th.status = (s.threads i).th.status) ∧
+        (ws.lookup i.val = none → ths.lookup i.val = none) := by
     intro i
     rw [hths, ← hres1, lookup_map_snd, lookup_map_snd]
     cases hlk : ws.lookup i.val with
-    | none => exact ⟨σ i, hinv i, fun _ => Iff.rfl⟩
+    | none => exact ⟨σ i, hinv i, fun _ => Iff.rfl, by simp, fun th hth => by simp at hth, fun _ => rfl⟩
     | some w =>
       simp only [Option.map_some]
       have hpm := lookup_some_mem hlk
@@ -288,7 +309,8 @@ theorem warp_sound_shfl_tr {s : SCTAConfig 𝕜 n}
       simp only [hct, List.tail_cons, hWi, hW0]
       have hnb : ∀ tgt, g0.instr ≠ .bra tgt := by intro tgt h; rw [hg0] at h; cases h
       refine ⟨((σ i).1 + 1, (σ i).2), tinv_after_coll hnext hend hexc (hinstr i) (hinv i) hct hnb ?_ ?_ ?_,
-        fun _ => Iff.rfl⟩
+        fun _ => Iff.rfl, by simp, fun th hth => by obtain rfl := Option.some.inj hth; exact ⟨rfl, rfl⟩,
+        fun h => by cases h⟩
       · intro s1 r1 _ hs hr
         obtain ⟨h1, h2, h3, _, h5⟩ := symStmtT_shfl_inv hs hg0
         refine ⟨h1, h2, h3, h5 _ ?_⟩
@@ -300,7 +322,15 @@ theorem warp_sound_shfl_tr {s : SCTAConfig 𝕜 n}
       · show (s.threads i).th.status ≠ .exited
         rw [hrun]; simp
   choose σ' hσ' using hlaneF
-  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
+  refine ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2.1 sw, fun i => (hσ' i).2.2.1, fun i => (hσ' i).2.2.2.1,
+    fun i => ⟨fun h => ?_, fun h => ?_⟩, fun i => (hσ' i).2.2.2.2⟩
+  · obtain ⟨w, hw⟩ := Option.isSome_iff_exists.mp h
+    have := hsame _ (lookup_some_mem hw)
+    simpa using this
+  · obtain ⟨p, hp, hpe⟩ := hall (i.val % 32) (Nat.mod_lt _ (by omega))
+    have hpe' : p.1 = i.val := by omega
+    have hl := lookup_isSome_of_mem hp
+    rwa [hpe'] at hl
 
 end Tr
 

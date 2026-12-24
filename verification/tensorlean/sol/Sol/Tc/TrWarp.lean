@@ -78,7 +78,11 @@ theorem warp_sound_ldm_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
           | some th => { th := th, cont := (s.threads i).cont.tail }
           | none => s.threads i)) ∧
         (∀ i sw, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ' i) sw ↔
-          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
+          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) ∧
+        (∀ i, (σ' i).1 = (σ i).1 + (if i.val / 32 = t₀ / 32 then 1 else 0)) ∧
+        (∀ i : Fin n, i.val / 32 = t₀ / 32 → ∃ th, ths.lookup i.val = some th ∧
+          th.cpGroups = (s.threads i).th.cpGroups ∧ th.status = (s.threads i).th.status) ∧
+        (∀ i : Fin n, i.val / 32 ≠ t₀ / 32 → ths.lookup i.val = none) := by
   have hkind : isLdmMma g0.instr = true := by rw [hg0]; rfl
   obtain ⟨W, hws, hWi, hWt⟩ := warp_lanes hn hgrp ht0 hc0 hkind huniq
   set base := t₀ / 32 * 32 with hbase
@@ -104,7 +108,11 @@ theorem warp_sound_ldm_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
   have hlane : ∀ i : Fin n, ∃ σi : Nat × (SymGlobalWrite → Prop),
       (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv σi (match ths.lookup i.val with
         | some th => { th := th, cont := (s.threads i).cont.tail }
-        | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
+        | none => s.threads i) ∧ (∀ sw, σi.2 sw ↔ (σ i).2 sw) ∧
+        σi.1 = (σ i).1 + (if i.val / 32 = t₀ / 32 then 1 else 0) ∧
+        (i.val / 32 = t₀ / 32 → ∃ th, ths.lookup i.val = some th ∧
+          th.cpGroups = (s.threads i).th.cpGroups ∧ th.status = (s.threads i).th.status) ∧
+        (i.val / 32 ≠ t₀ / 32 → ths.lookup i.val = none) := by
     intro i
     have hlk : ths.lookup i.val = if base ≤ i.val ∧ i.val < base + 32 then
         some { setAll (W (i.val - base)).th ds ((List.range 4).map (ldx4Val V (i.val - base))) with
@@ -124,7 +132,10 @@ theorem warp_sound_ldm_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
       obtain ⟨s0, r0, hS0, _, hs0, _, _, _⟩ := tinv_instr hend hexc (hinstr i) (hinv i) hct hnb
       obtain ⟨_, _, _, m, hocc, _, _⟩ := symStmtT_ldm_inv hs0 hg0
       refine ⟨((σ i).1 + 1, (σ i).2), tinv_after_coll hnext hend hexc (hinstr i) (hinv i) hct hnb ?_ ?_ ?_,
-        fun _ => Iff.rfl⟩
+        fun _ => Iff.rfl, by simp [hiw], fun _ => ⟨_, rfl, ?_, ?_⟩, fun h => absurd hiw h⟩
+      rotate_left 3
+      · simp only [setAll]; rw [thread_fold_set, hth]
+      · simp only [setAll]; rw [thread_fold_set, hth]
       · intro s1 r1 hS hs hr
         obtain rfl : s0 = s1 := Option.some.inj (hS0.symm.trans hS)
         obtain ⟨h1, h2, h3, m', hocc', _, h6⟩ := symStmtT_ldm_inv hs hg0
@@ -137,9 +148,10 @@ theorem warp_sound_ldm_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
     · have hout : ¬ (base ≤ i.val ∧ i.val < base + 32) := by omega
       rw [if_neg hout] at hlk
       rw [hlk]
-      exact ⟨σ i, hinv i, fun _ => Iff.rfl⟩
+      exact ⟨σ i, hinv i, fun _ => Iff.rfl, by simp [hiw], fun h => absurd h hiw, fun _ => rfl⟩
   choose σ' hσ' using hlane
-  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
+  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2.1 sw, fun i => (hσ' i).2.2.1,
+    fun i => (hσ' i).2.2.2.1, fun i => (hσ' i).2.2.2.2⟩
 
 include hinit hnext hend hafter hexc hinstr hdec hW hWc in
 /-- One warp step at an `mma.sync.m16n8k16` (bf16, f32 accumulators): shared memory is unchanged and,
@@ -172,7 +184,11 @@ theorem warp_sound_mma_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
           | some th => { th := th, cont := (s.threads i).cont.tail }
           | none => s.threads i)) ∧
         (∀ i sw, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ' i) sw ↔
-          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
+          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) ∧
+        (∀ i, (σ' i).1 = (σ i).1 + (if i.val / 32 = t₀ / 32 then 1 else 0)) ∧
+        (∀ i : Fin n, i.val / 32 = t₀ / 32 → ∃ th, ths.lookup i.val = some th ∧
+          th.cpGroups = (s.threads i).th.cpGroups ∧ th.status = (s.threads i).th.status) ∧
+        (∀ i : Fin n, i.val / 32 ≠ t₀ / 32 → ths.lookup i.val = none) := by
   have hkind : isLdmMma g0.instr = true := by rw [hg0]; rfl
   obtain ⟨W, hws, hWi, hWt⟩ := warp_lanes hn hgrp ht0 hc0 hkind huniq
   set base := t₀ / 32 * 32 with hbase
@@ -200,7 +216,11 @@ theorem warp_sound_mma_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
   have hlane : ∀ i : Fin n, ∃ σi : Nat × (SymGlobalWrite → Prop),
       (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv σi (match ths.lookup i.val with
         | some th => { th := th, cont := (s.threads i).cont.tail }
-        | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
+        | none => s.threads i) ∧ (∀ sw, σi.2 sw ↔ (σ i).2 sw) ∧
+        σi.1 = (σ i).1 + (if i.val / 32 = t₀ / 32 then 1 else 0) ∧
+        (i.val / 32 = t₀ / 32 → ∃ th, ths.lookup i.val = some th ∧
+          th.cpGroups = (s.threads i).th.cpGroups ∧ th.status = (s.threads i).th.status) ∧
+        (i.val / 32 ≠ t₀ / 32 → ths.lookup i.val = none) := by
     intro i
     have hlk : ths.lookup i.val = if base ≤ i.val ∧ i.val < base + 32 then
         some { (d.zip ((List.range 4).map fun k => (Val.num .fp32 (↑(mmaAcc xa xb xc (i.val - base) k) : ExtReal 𝕜) : Val 𝕜))).foldl
@@ -224,7 +244,12 @@ theorem warp_sound_mma_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
       have hfold := thread_fold_set d ((List.range 4).map fun k =>
         (Val.num .fp32 (↑(mmaAcc xa xb xc (i.val % 32) k) : ExtReal 𝕜) : Val 𝕜)) (W (i.val % 32)).th
       refine ⟨((σ i).1 + 1, (σ i).2), tinv_after_coll hnext hend hexc (hinstr i) (hinv i) hct hnb ?_ ?_ ?_,
-        fun _ => Iff.rfl⟩
+        fun _ => Iff.rfl, by simp [hiw], fun _ => ⟨_, rfl, ?_, ?_⟩, fun h => absurd hiw h⟩
+      rotate_left 3
+      · show ((d.zip _).foldl (fun (th : Thread 𝕜) (x : Reg B32 × Val 𝕜) => th.set x.1 x.2) _).cpGroups = _
+        rw [hfold, hth]
+      · show ((d.zip _).foldl (fun (th : Thread 𝕜) (x : Reg B32 × Val 𝕜) => th.set x.1 x.2) _).status = _
+        rw [hfold, hth]
       · intro s1 r1 hS hs hr
         obtain rfl : s0 = s1 := Option.some.inj (hS0.symm.trans hS)
         obtain ⟨h1, h2, h3, m', hocc', _, _, _, h6⟩ := symStmtT_mma_inv hs hg0
@@ -241,9 +266,10 @@ theorem warp_sound_mma_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
     · have hout : ¬ (base ≤ i.val ∧ i.val < base + 32) := by omega
       rw [if_neg hout] at hlk
       rw [hlk]
-      exact ⟨σ i, hinv i, fun _ => Iff.rfl⟩
+      exact ⟨σ i, hinv i, fun _ => Iff.rfl, by simp [hiw], fun h => absurd h hiw, fun _ => rfl⟩
   choose σ' hσ' using hlane
-  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
+  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2.1 sw, fun i => (hσ' i).2.2.1,
+    fun i => (hσ' i).2.2.2.1, fun i => (hσ' i).2.2.2.2⟩
 
 include hinit hnext hend hafter hexc hinstr hdec hW hWc in
 /-- One warp step at `bar.sync` (trace simulation). -/
@@ -262,7 +288,8 @@ theorem warp_sound_bar_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
           | some th => { th := th, cont := (s.threads i).cont.tail }
           | none => s.threads i)) ∧
         (∀ i sw, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ' i) sw ↔
-          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
+          (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) ∧
+        (∀ i, (σ' i).1 = (σ i).1 + (if (ws.lookup i.val).isSome then 1 else 0)) := by
   have hw0 : ∃ w₀, s.laneState t₀ = .waiting w₀ := by
     cases hl : s.laneState t₀ with
     | waiting w => exact ⟨w, rfl⟩
@@ -305,11 +332,12 @@ theorem warp_sound_bar_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
   have hlane : ∀ i : Fin n, ∃ σi : Nat × (SymGlobalWrite → Prop),
       (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv σi (match ths.lookup i.val with
         | some th => { th := th, cont := (s.threads i).cont.tail }
-        | none => s.threads i) ∧ ∀ sw, σi.2 sw ↔ (σ i).2 sw := by
+        | none => s.threads i) ∧ (∀ sw, σi.2 sw ↔ (σ i).2 sw) ∧
+        σi.1 = (σ i).1 + (if (ws.lookup i.val).isSome then 1 else 0) := by
     intro i
     rw [hths, hres, lookup_map_snd, lookup_map_snd]
     cases hlk : ws.lookup i.val with
-    | none => exact ⟨σ i, hinv i, fun _ => Iff.rfl⟩
+    | none => exact ⟨σ i, hinv i, fun _ => Iff.rfl, by simp⟩
     | some w =>
       simp only [Option.map_some]
       have hpm := lookup_some_mem hlk
@@ -321,12 +349,12 @@ theorem warp_sound_bar_tr {s : SCTAConfig 𝕜 n} {σ : ∀ i : Fin n, (trSim hi
       subst hwe
       have hnb : ∀ tgt, g0.instr ≠ .bra tgt := by intro tgt h; rw [hg0] at h; cases h
       refine ⟨((σ i).1 + 1, (σ i).2), tinv_after_coll hnext hend hexc (hinstr i) (hinv i) hct hnb ?_ rfl
-        (by simp), fun _ => Iff.rfl⟩
+        (by simp), fun _ => Iff.rfl, by simp⟩
       intro s1 r1 _ hs hr
       obtain ⟨h1, h2, h3, h4⟩ := symStmtT_bar_inv hs hg0
       exact ⟨h1, h2, h3, h4 _ hr⟩
   choose σ' hσ' using hlane
-  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2 sw⟩
+  exact ⟨σ', fun i => (hσ' i).1, fun i sw => (hσ' i).2.1 sw, fun i => (hσ' i).2.2⟩
 
 
 end Tr
