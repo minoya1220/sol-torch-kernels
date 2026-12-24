@@ -222,21 +222,44 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
   (`hshl`), the copies' addresses (`hcpa`: what `cp.async` issues; aligned and disjoint per thread
   and chunk; in the read footprint), and the trace simulation's own (`hinit`, `hinstr`, `hdec`).
 
+### The main loop's data facts (2026-12-24)
+
+* `Sol/Tc/GemmAddr.lean`, `Sol/Tc/GemmCpa.lean`: each copy's shared and global addresses by thread
+  and place, from the checker's recorded terms. Kernel checks over the 128 threads: 16-byte
+  aligned, and distinct threads or stage chunks write distinct 16-byte chunks. `cpa_issue`: what a
+  copy issues (`hcpa`).
+* `Sol/Tc/GemmLdTab.lean`, `Sol/Tc/GemmRead.lean`: for each of the 68 `ldmatrix` places and each
+  thread, the copy that wrote the row it names, with the pipeline's conditions checked by the
+  kernel (issued and waited for before the phase's opening barrier, not overwritten before its
+  closing one); `ld_holds`: under the invariant the row holds that copy's global values.
+* `Sol/Tc/LdmExec.lean`: a performed warp `ldmatrix` gives each lane's row address, cell and
+  columns, so `hldm` now takes them from the warp step.
+* `Sol/Tc/GemmEnv.lean`: the valuation, by layers: the shuffle (0), the rows from global memory
+  through the copy table, the tid-only addresses and sizes, the `mma` operands as their recorded
+  terms value them, and the products. It agrees with the checker's recorded terms (`hcpaT`,
+  `hldmT`, `hmmaT`).
+* `Sol/Tc/GemmLdmData.lean` (`ldm_data`), `Sol/Tc/GemmMmaTab.lean` and `Sol/Tc/GemmMmaData.lean`
+  (`mma_data`), `Sol/Tc/GemmShflTab.lean` and `Sol/Tc/GemmShflData.lean` (`shfl_data`): `hldm`,
+  `hmma` and `hshfl`. A lane's occurrence is the same at its trace place and its invariant place
+  (an integer agrees with a register value in one way only), and a site's places lie in distinct
+  phases, so a warp's lanes share one place.
+* Assumed of the launch and memory so far: not clustered; the 16-bit loads of global memory fit
+  16 bits; each copy's global source holds finite bf16 values.
+
 ## What is left for the full GEMM proof, and its size
 
-1. **The GEMM's invariant**: the structural part is done (above). Left: the data facts it takes,
-   which need the addresses and values by place and thread, and the epilogue's exchange of the
-   output tile through shared memory; with item 3, about a week.
+1. **The GEMM's invariant**: structural part and the main loop's data facts done (above). Left:
+   the epilogue's exchange of the output tile through shared memory (`hshl`, and its stores' and
+   loads' items in the valuation), and the copies' read footprint (`hR`); a few days.
 2. **The derivation in the kernel**: done for the trace (above). Left: the side conditions of
    `pathExecT_sound` for each instruction step (the launch, the read footprint's values, the
    branch decisions' soundness for every lane) and the initial registers; a few days.
-3. **The valuation**: the items' values (rows read, products, shared exchanges) by occurrence,
-   built stage by stage as `Sol/WarpEnv.lean` does for shuffles, and the facts `hldm` and `hmma`
-   ask for, from the k-step lemmas of the first milestone; a few days.
+3. **The valuation**: done for the main loop (rows, products, the shuffle; above). Left: the
+   epilogue's stores and loads, with item 1.
 4. **The grid level**: tile bounds, several CTAs and other shapes than the one launch,
    `GridSoundVal`'s final theorem; about a week.
 
-In all, roughly two to three weeks for the one GEMM configuration from here; the other tile
+In all, roughly two weeks for the one GEMM configuration from here; the other tile
 configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 
