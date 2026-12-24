@@ -246,20 +246,33 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
 * Assumed of the launch and memory so far: not clustered; the 16-bit loads of global memory fit
   16 bits; each copy's global source holds finite bf16 values.
 
+### The epilogue's exchange, and the obligation with its valuation (2026-12-24)
+
+* `Sol/Tc/GemmInv.lean`: `GInv` gets `epi` (`EpiOK`): each `st.shared.b64` a thread has made left
+  its 64-bit cell at the address the valuation gives the store, no cell starting inside it, and the
+  valuation's value. `Sol/Tc/StCell.lean`: what a 64-bit store leaves in memory.
+  `Sol/Tc/GemmEpi.lean` (`epi_thread`): a thread step keeps it; barrier, cluster, copy and warp steps
+  keep it in `GemmCta.lean` and `GemmWarp.lean` (no copy is in flight from phase 7 on).
+* `Sol/Tc/GemmEpiTab.lean`: the stores' and loads' addresses by thread and site, kernel-checked: the
+  stores 8-aligned and 8 bytes apart, each load element inside the cell of the store `wrT` names.
+* `Sol/Tc/GemmEnv.lean`: the valuation `envV` is the main loop's (`envP`) with the epilogue's items
+  on top. `Sol/Tc/GemmEpiData.lean`: `shl_data` (`hshl`) and the store address facts.
+* `Sol/Tc/GemmCtaV.lean`: `gemmCtaV`, the GEMM's `CTAAuxSound` for `envV` with every data fact
+  discharged. Axioms: `propext`, `Classical.choice`, `Quot.sound`. It takes: the launch is not
+  clustered; global memory's 16-bit loads fit 16 bits; each copy's source holds finite bf16 values;
+  the trace simulation's facts `hinit`, `hinstr`, `hdec`, `hW`, `hWc`; and the read footprint `hR`.
+
 ## What is left for the full GEMM proof, and its size
 
-1. **The GEMM's invariant**: structural part and the main loop's data facts done (above). Left:
-   the epilogue's exchange of the output tile through shared memory (`hshl`, and its stores' and
-   loads' items in the valuation), and the copies' read footprint (`hR`); a few days.
-2. **The derivation in the kernel**: done for the trace (above). Left: the side conditions of
-   `pathExecT_sound` for each instruction step (the launch, the read footprint's values, the
-   branch decisions' soundness for every lane) and the initial registers; a few days.
-3. **The valuation**: done for the main loop (rows, products, the shuffle; above). Left: the
-   epilogue's stores and loads, with item 1.
+1. **The CTA obligation**: done for the valuation (`gemmCtaV`, above), given the facts below.
+2. **The trace simulation's facts**: `hinstr` (the side conditions of `pathExecT_sound` for each
+   instruction step: the launch fits the kernel summary, the recorded tables evaluate as the
+   valuation says, the register map and the constant environment are sound), `hdec`, `hinit`,
+   `hW`/`hWc`, and the read footprint `hR`; a few days.
 4. **The grid level**: tile bounds, several CTAs and other shapes than the one launch,
    `GridSoundVal`'s final theorem; about a week.
 
-In all, roughly two weeks for the one GEMM configuration from here; the other tile
+In all, roughly ten days for the one GEMM configuration from here; the other tile
 configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 
