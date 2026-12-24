@@ -1,0 +1,13 @@
+import Sol.Tc.GemmLit
+
+/-! Kernel-checked stretch 9 of the GEMM's trace: steps 1800 to 2000. -/
+
+namespace Sol.Tc.GemmRun
+open Sol.Tc.SymTc
+
+set_option maxRecDepth 100000
+
+set_option maxHeartbeats 0 in
+theorem stretch_09 : stretchOK Sol.Tc.Gemm.body iex decAll 200 (ck 9) (ck 10) = true := by decide +kernel
+
+end Sol.Tc.GemmRun

@@ -181,6 +181,27 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
   and `chk`, the proved checker on those tables with branch decisions every one of the 128 lanes
   takes the same way. Evaluated, `chk` accepts the whole body, prologue to epilogue.
 
+### The trace, kernel-checked (2026-12-24)
+
+* `Sol/Tc/TraceSim.lean`: `traceSim`, a `ThreadSim` along one fixed trace `S` of the body (each
+  state a continuation, symbolic registers, exited or not). A thread's simulation state is its
+  place `k` in the trace, so the CTA invariant can say where each thread stands. Proved from
+  hypotheses on `S` (it starts at the body, steps by `tstep`, ends with nothing left to run) and a
+  `SymStmtT` derivation for each instruction step.
+* `Sol/Tc/TrWarp.lean`, `Sol/Tc/CtaTr.lean`: the `ldmatrix`, `mma.sync` and `bar.sync` warp steps
+  and the CTA obligation (`CTAAuxSound.ofTrace`) with each lane's simulation the trace one.
+* `Sol/Tc/CodedTrace.lean`: the trace with each continuation statement stored as its place in the
+  body (`Frame`), proved to step as `tstep` does (`ctstep_sound`); `stretchOK` checks that `n`
+  steps from one stored state reach another, and the trace facts `TraceSim` needs follow from a
+  run that ends with an empty continuation (`codedS_next`, `codedS_end`, `codedS_after`,
+  `codedS_exc`).
+* `Sol/Tc/Lit.lean`: `#lit`, which evaluates a term and defines its value as a literal.
+  `Sol/Tc/GemmLit.lean` records the checker's tables and the trace's states every 200 steps as
+  literals, so the kernel reads them instead of recomputing the recording run.
+* `Sol/Tc/GemmTr00.lean` … `GemmTr16.lean`: the 3,276 steps of the GEMM's trace checked by the
+  kernel (`decide +kernel`) in 17 stretches; `Sol/Tc/GemmTrace.lean` puts them together
+  (`gemm_run`, axioms `propext` and `Quot.sound`) and states the trace facts for `gemmS`.
+
 ## What is left for the full GEMM proof, and its size
 
 1. **The GEMM's invariant** (`P` for `CTAAuxSound.ofTc`): where each warp stands in the
@@ -189,10 +210,9 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
    3 stages are refilled, plus the epilogue's exchange of the output tile through shared memory.
    It is specific to the kernel and is the largest part: about 2,000 to 4,000 lines, one to two
    weeks.
-2. **The derivation in the kernel**: `chk = some _` by evaluation in Lean's kernel, which may need
-   the run split by stretch as the fork's other kernels split theirs, and the side conditions of
-   `pathExecT_sound` (the launch, the read footprint's values). The #eval takes about a minute;
-   how long the kernel takes is not yet measured, and it is the main risk in this item. A few days.
+2. **The derivation in the kernel**: done for the trace (above). Left: the side conditions of
+   `pathExecT_sound` for each instruction step (the launch, the read footprint's values, the
+   branch decisions' soundness for every lane) and the initial registers; a few days.
 3. **The valuation**: the items' values (rows read, products, shared exchanges) by occurrence,
    built stage by stage as `Sol/WarpEnv.lean` does for shuffles, and the facts `hldm` and `hmma`
    ask for, from the k-step lemmas of the first milestone; a few days.
@@ -207,9 +227,11 @@ online softmax and a second mma chain, and reuses the framework above.
 
 As in `VERIFICATION.md` (TensorLean at 6d255d5, `tensorlean-divsafe.patch`, `tensorlean-fork.patch`,
 Lean 4.34.1), then `tensorlean-async-reads.patch`, `tensorlean-cta-shared.patch` and
-`tensorlean-ldv-shared.patch` in that order (for `SymTc` and the modules after it), then from `sol/`:
+`tensorlean-ldv-shared.patch` in that order (for `SymTc` and the modules after it; PR 37's
+`tensorlean-fork.patch` at 1ea1404 already holds all three, so with it they are not applied again), then from `sol/`:
 `lake build Sol.Tc.KStep Sol.Tc.CtaTc Sol.Tc.GemmRun` (the 12 `KStepW*S*` modules
-take about 70 s each and 2.5 GB). `Sol.Tc.TcCalibSwzMask`, `Sol.Tc.TcCalibBFrag` and
+take about 70 s each and 2.5 GB). Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` one at a time
+(each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalibSwzMask`, `Sol.Tc.TcCalibBFrag` and
 `Sol.Tc.TcCalibAccReg` fail by design. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean` and
 `gen/gen_tc_kstep.py items.txt W S Sol/Tc/KStepW<W>S<S>.lean` for each warp and stage.
