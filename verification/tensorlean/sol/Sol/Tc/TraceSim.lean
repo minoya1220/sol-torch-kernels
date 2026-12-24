@@ -288,6 +288,61 @@ theorem tinv_step {k : Nat} {ex : SymGlobalWrite → Prop} {st st' : SThread �
             · exact Or.inl (Or.inr ⟨a', w', v', hop⟩)
             · simp at h
 
+include hend hexc hinstr in
+/-- A thread at place `k` whose next statement is an instruction (not a branch): the trace's
+derivation for it. -/
+theorem tinv_instr {k : Nat} {ex : SymGlobalWrite → Prop} {st : SThread 𝕜} {g : GInstr} {kᵢ : List Stmt}
+    (hinv : TInv L tid envV M₀ iexec dec S W_all k ex st) (hc : st.cont = .instr g :: kᵢ)
+    (hnb : ∀ tgt, g.instr ≠ .bra tgt) :
+    ∃ s r, S k = some s ∧ iexec s.regs g = some r ∧
+      SymStmtT L tid envV M₀ R_env K s.regs.toSymRegs (.instr g) r.regs.toSymRegs r.writes r.mayExit ∧
+      s.regs.toSymRegs.DescribesVal envV M₀ st.th.regs ∧ s.regs.toSymRegs.BaseReadsVal envV M₀ st.th ∧
+      tstep iexec dec s = tinstr iexec s g kᵢ := by
+  obtain ⟨s, hSk, hcont, hr, hbase, hexit, hcov⟩ := hinv
+  rw [hc] at hcont
+  have hnex : s.exited = false := by
+    cases h : s.exited
+    · rfl
+    · have := hexc k s hSk h; rw [this] at hcont; cases hcont
+  have hts := tstep_instr (iexec := iexec) (dec := dec) hnex hcont.symm hnb
+  cases hie : iexec s.regs g with
+  | none =>
+    exfalso
+    have hn : tstep iexec dec s = none := by rw [hts]; simp [tinstr, hie]
+    rcases hend k s hSk hn with h | h
+    · rw [h] at hcont; cases hcont
+    · rw [hnex] at h; cases h
+  | some r => exact ⟨s, r, hSk, hie, hinstr k s g kᵢ r hSk hcont.symm hie, hr, hbase, hts⟩
+
+include hnext hend hexc hinstr in
+/-- A thread at place `k` at a collective instruction, after the warp step: at place `k + 1`, given
+that the step's result registers describe its new registers. -/
+theorem tinv_after_coll {k : Nat} {ex : SymGlobalWrite → Prop} {st : SThread 𝕜} {g : GInstr}
+    {kᵢ : List Stmt} (hinv : TInv L tid envV M₀ iexec dec S W_all k ex st) (hc : st.cont = .instr g :: kᵢ)
+    (hnb : ∀ tgt, g.instr ≠ .bra tgt) {th' : Thread 𝕜}
+    (hpost : ∀ (s : TSt) (r : PureExecResult), S k = some s →
+      SymStmtT L tid envV M₀ R_env K s.regs.toSymRegs (.instr g) r.regs.toSymRegs r.writes r.mayExit →
+      s.regs.toSymRegs.DescribesVal envV M₀ st.th.regs →
+      r.writes = [] ∧ r.mayExit = false ∧ r.regs.toSymRegs.base = s.regs.toSymRegs.base ∧
+        r.regs.toSymRegs.DescribesVal envV M₀ th'.regs)
+    (hsb : th'.sharedBase = st.th.sharedBase) (hstat : th'.status ≠ .exited) :
+    TInv L tid envV M₀ iexec dec S W_all (k + 1) ex { th := th', cont := kᵢ } := by
+  obtain ⟨s, r, hSk, hie, hs, hr, hbase, hts⟩ := tinv_instr hend hexc hinstr hinv hc hnb
+  obtain ⟨hw, hm, hb, hr'⟩ := hpost s r hSk hs hr
+  obtain ⟨s0, hS0, _, _, _, _, hcov⟩ := hinv
+  rw [hSk] at hS0; cases hS0
+  have hts' : tstep iexec dec s = some (⟨kᵢ, r.regs, false⟩, r) := by
+    rw [hts]; simp [tinstr, hie, hm]
+  have hW : writesAt iexec dec S k = [] := by simp [writesAt, hSk, hts', hw]
+  refine ⟨_, hnext k s _ r hSk hts', rfl, hr', baseReadsVal_congr hbase hb hsb,
+    fun h => absurd h hstat, fun sw hsw a hra => ?_⟩
+  rcases hcov sw hsw a hra with h | ⟨k', hk', hin⟩
+  · exact Or.inl h
+  · rcases Nat.lt_or_ge k k' with hlt | hge
+    · exact Or.inr ⟨k', hlt, hin⟩
+    · have : k' = k := by omega
+      subst this; rw [hW] at hin; cases hin
+
 include hinit hnext hend hafter hexc hinstr hdec hW hWc in
 /-- The thread simulation along the trace `S`. -/
 def traceSim : ThreadSim L tid envV M₀ R_env W_all body where
