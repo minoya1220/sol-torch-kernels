@@ -136,4 +136,54 @@ theorem execG_cpGroups {L : Launch 𝕜} {tid : Nat} {gi : GInstr} {th th' : Thr
   · next th₁ sh₁ he => cases h; simpa using exec_cpGroups hi he
   · next o hne => cases o <;> simp_all
 
+set_option hygiene false in
+macro "bars_tac" : tactic => `(tactic| (
+  simp only [exec, withInt, withIntOr, withAddr, withSome, withCell, Launch.read] at h ⊢
+  (repeat' split at h) <;> (try (cases h; done)) <;>
+    (first | (injection h with h1 h2; subst h2) | skip) <;>
+    (try simp only [CTAShared.write, CTAShared.store, Launch.spaceAt] at *) <;> (try subst_vars) <;>
+    (try simp_all) ))
+
+theorem foldlM_write_bars (sp : Space) (l : List (Nat × Val 𝕜)) (b c : Nat) (w : Width) :
+    ∀ (sh sh' : CTAShared 𝕜), l.foldlM (fun (sh : CTAShared 𝕜) (x : Nat × Val 𝕜) => sh.write sp (b + x.1 * c) w x.2) sh = some sh' →
+      sh'.bars = sh.bars ∧ sh'.mbar = sh.mbar := by
+  induction l with
+  | nil => intro sh sh' h; simp at h; subst h; exact ⟨rfl, rfl⟩
+  | cons e l ih =>
+    intro sh sh' h
+    simp only [List.foldlM_cons] at h
+    cases sp <;> simp only [CTAShared.write] at h <;>
+      (try (cases h; done)) <;>
+      (first
+        | (obtain ⟨h1, h2⟩ := ih _ _ h; exact ⟨h1, h2⟩)
+        | skip)
+
+set_option maxHeartbeats 4000000 in
+/-- `okI`'s forms leave the barriers and the mbarriers as they are. -/
+theorem exec_bars {L : Launch 𝕜} {tid : Nat} {i : Instr} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (hi : okI i = true) (h : exec L tid i th sh = .next th' sh') : sh'.bars = sh.bars ∧ sh'.mbar = sh.mbar := by
+  cases i
+  case stv sp t w a src =>
+    cases sp <;> simp only [okI] at hi
+    all_goals
+      simp only [exec, withSome] at h
+      (repeat' split at h) <;> (try (cases h; done))
+      injection h with h1 h2; subst h2
+      rename_i hf
+      exact foldlM_write_bars _ _ _ _ _ _ _ hf
+  case st sp _ _ _ _ =>
+    cases sp <;> simp only [okI] at hi <;> (try contradiction)
+    all_goals
+      simp only [exec, withSome, Launch.spaceAt, CTAShared.write] at h
+      (repeat' split at h) <;> (try (cases h; done))
+      all_goals
+        injection h with h1 h2
+        rw [← h2]
+        exact ⟨rfl, rfl⟩
+  case ld sp _ _ _ _ => cases sp <;> simp only [okI] at hi <;> bars_tac
+  case ldv sp _ _ _ _ => cases sp <;> simp only [okI] at hi <;> bars_tac
+  all_goals simp only [okI] at hi
+  all_goals (try contradiction)
+  all_goals bars_tac
+
 end Sol.Tc.SymTc
