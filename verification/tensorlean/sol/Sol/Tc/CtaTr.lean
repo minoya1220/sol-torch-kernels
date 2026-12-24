@@ -1,3 +1,4 @@
+import Sol.Tc.LdmExec
 import Sol.Tc.WarpShfl
 import Sol.Tc.CtaTc
 
@@ -72,12 +73,10 @@ def CTAAuxSound.ofTrace
       (∀ i, (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).inv (σ i) (s.threads i)) → P s.threads s.sh.toCTALocal →
       group s.laneState t₀ = .ok (some ws) →
       (s.threads ⟨t₀, ht0⟩).cont = .instr g0 :: k0 → g0.instr = .ldmatrix false ds a →
-      ∃ (q p : Nat → Nat) (V : Nat → Nat → Val 𝕜),
-        (∀ t : Fin n, t.val / 32 = t₀ / 32 → (s.threads t).th.addr? a = some (q (t.val % 32))) ∧
-        (∀ j, j < 32 → L.sharedCell (t₀ / 32 * 32 + j) false (q j) = some (p j)) ∧
-        (∀ j, j < 32 → p j % 16 = 0) ∧
-        (∀ j, j < 32 → s.sh.mbarIn (p j) 16 = false) ∧
-        (∀ j, j < 32 → ∀ c, c < 8 → s.sh.shared.load (p j + 2 * c) .w16 = some (V j c)) ∧
+      ∀ (q p : Nat → Nat) (V : Nat → Nat → Val 𝕜),
+        (∀ t : Fin n, t.val / 32 = t₀ / 32 → (s.threads t).th.addr? a = some (q (t.val % 32))) →
+        (∀ j, j < 32 → L.sharedCell (t₀ / 32 * 32 + j) false (q j) = some (p j)) →
+        (∀ j, j < 32 → ∀ c, c < 8 → s.sh.shared.load (p j + 2 * c) .w16 = some (V j c)) →
         (∀ i : Fin n, i.val / 32 = t₀ / 32 → ∀ s0, S (σ i).1 = some s0 →
           ∀ m, OccIs (envV i) M₀ K g0.site s0.regs.toSymRegs m →
           ∀ j v, ((List.range 4).map (ldx4Val V (i.val % 32)))[j]? = some v →
@@ -176,7 +175,8 @@ def CTAAuxSound.ofTrace
             (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
       rcases hok with hok | ⟨d, a, z, hg, hz⟩
       · rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
-        · obtain ⟨q, p, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg
+        · obtain ⟨q, p, V, hq, hp, hal, hmb, hv⟩ := ldm_lane_facts hn' hgrp hexec ht0 hc0 hg hlen huq
+          have henv := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg q p V hq hp hv
           obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
             hmb hv henv
           subst hsh
@@ -273,7 +273,8 @@ def CTAAuxSound.ofTrace
             (trSim hinit hnext hend hafter hexc hinstr hdec hW hWc i).execd (σ i) sw) := by
       rcases hok with hok | ⟨d, a, z, hg, hz⟩
       · rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
-        · obtain ⟨q, p, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg
+        · obtain ⟨q, p, V, hq, hp, hal, hmb, hv⟩ := ldm_lane_facts hn' hgrp hexec ht0 hc0 hg hlen huq
+          have henv := hldm s σ t₀ ws ht0 g0 k0 ds a hinv hcta.1 hgrp hc0 hg q p V hq hp hv
           obtain ⟨hsh, hσ⟩ := warp_sound_ldm_tr hinit hnext hend hafter hexc hinstr hdec hW hWc hinv hn' hgrp hexec ht0 hc0 hg hlen huq q p V hq hp hal
             hmb hv henv
           subst hsh

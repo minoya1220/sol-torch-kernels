@@ -345,12 +345,10 @@ theorem warp_cta (hcl : L.clustered = false)
       (∀ i, (TS i).inv (σ i) (s.threads i)) → PInv L envV M₀ W_all src dst s.threads s.sh.toCTALocal →
       group s.laneState t₀ = .ok (some ws) →
       (s.threads ⟨t₀, ht0⟩).cont = .instr g0 :: k0 → g0.instr = .ldmatrix false ds a →
-      ∃ (q p : Nat → Nat) (V : Nat → Nat → Val 𝕜),
-        (∀ t : Fin 128, t.val / 32 = t₀ / 32 → (s.threads t).th.addr? a = some (q (t.val % 32))) ∧
-        (∀ j, j < 32 → L.sharedCell (t₀ / 32 * 32 + j) false (q j) = some (p j)) ∧
-        (∀ j, j < 32 → p j % 16 = 0) ∧
-        (∀ j, j < 32 → s.sh.mbarIn (p j) 16 = false) ∧
-        (∀ j, j < 32 → ∀ c, c < 8 → s.sh.shared.load (p j + 2 * c) .w16 = some (V j c)) ∧
+      ∀ (q p : Nat → Nat) (V : Nat → Nat → Val 𝕜),
+        (∀ t : Fin 128, t.val / 32 = t₀ / 32 → (s.threads t).th.addr? a = some (q (t.val % 32))) →
+        (∀ j, j < 32 → L.sharedCell (t₀ / 32 * 32 + j) false (q j) = some (p j)) →
+        (∀ j, j < 32 → ∀ c, c < 8 → s.sh.shared.load (p j + 2 * c) .w16 = some (V j c)) →
         (∀ i : Fin 128, i.val / 32 = t₀ / 32 → ∀ s0, gemmS (σ i).1 = some s0 →
           ∀ m, OccIs (envV i) M₀ K g0.site s0.regs.toSymRegs m →
           ∀ j v, ((List.range 4).map (ldx4Val V (i.val % 32)))[j]? = some v →
@@ -432,7 +430,8 @@ theorem warp_cta (hcl : L.clustered = false)
   rcases hok with hok | ⟨d, a, z, hg, hz⟩
   · rcases tcCollOK_cases hok with ⟨ds, a, hg, hlen⟩ | ⟨d, a, b, c, hg, hlen⟩ | ⟨a, b, hg⟩
     · -- ldmatrix
-      obtain ⟨q, pp, V, hq, hp, hal, hmb, hv, henv⟩ := hldm s σP t₀ ws ht0 g0 k0 ds a hinvP hP hgrp hc0 hg
+      obtain ⟨q, pp, V, hq, hp, hal, hmb, hv⟩ := ldm_lane_facts hn' hgrp hexec ht0 hc0 hg hlen huq
+      have henv := hldm s σP t₀ ws ht0 g0 k0 ds a hinvP hP hgrp hc0 hg q pp V hq hp hv
       obtain ⟨hsh, σ', hinv', -, hpos', hlane', hnon'⟩ := warp_sound_ldm_tr hinit gemmS_next gemmS_end
         gemmS_after gemmS_exc hinstr hdec hW hWc hinvP hn' hgrp hexec ht0 hc0 hg hlen huq q pp V hq hp hal hmb hv henv
       have hkind : isLdmMma g0.instr = true := by rw [hg]; rfl
