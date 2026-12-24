@@ -21,9 +21,9 @@ theorem ginv_congr {ths : Fin 128 → SThread 𝕜} {loc loc' : CTALocal 𝕜} {
     (hG : GInv L envV M₀ W_all src dst ths loc ks δ p) (h1 : loc'.shared = loc.shared)
     (h2 : loc'.bars = loc.bars) (h3 : loc'.inflight = loc.inflight) :
     GInv L envV M₀ W_all src dst ths loc' ks δ p := by
-  obtain ⟨hpos, hle, hgrp, hple, hst, hb0, hbO, hinf, hcells⟩ := hG
+  obtain ⟨hpos, hle, hgrp, hple, hst, hb0, hbO, hinf, hcells, hepi⟩ := hG
   refine ⟨hpos, hle, hgrp, hple, hst, by rw [h2]; exact hb0, by rw [h2]; exact hbO,
-    by rw [h3]; exact hinf, by rw [h1, h3]; exact hcells⟩
+    by rw [h3]; exact hinf, by rw [h1, h3]; exact hcells, by rw [h1]; exact hepi⟩
 
 /-- The cluster barrier's release keeps the invariant. -/
 theorem cluster_cta {s : SCTAConfig 𝕜 128} (hP : PInv L envV M₀ W_all src dst s.threads s.sh.toCTALocal) :
@@ -110,7 +110,7 @@ theorem bar_cta (hcl : L.clustered = false) {s : SCTAConfig 𝕜 128} {key : Nat
     intro j
     simp [SCTAConfig.releaseBar, (harr j).1, hrank]
   refine ⟨ks, δ, p + 1, ⟨fun j => ?_, hG.le, fun j => ?_, by omega, fun j => ?_, ⟨?_, fun w' => ?_⟩,
-    fun key hk => ?_, ?_, ?_⟩⟩
+    fun key hk => ?_, ?_, ?_, hG.epi⟩⟩
   · rw [hthr]
     rcases hG.pos j with ⟨h0, -⟩ | hT
     · exfalso; have := (harr j).2; omega
@@ -215,7 +215,10 @@ theorem copy_cta
   simp only [opOf, AsyncOp.asyncCopy.injEq] at hop
   obtain ⟨rfl, rfl, rfl, rfl, rfl, -⟩ := hop
   refine ⟨ks, δ, p, ⟨hG.pos, hG.le, hG.grp, hG.ple, hG.stand, hG.bars0, hG.barsO, fun op hop => ?_,
-    fun hpre o' q' hq' hqk' hlat' hnot' => ?_⟩⟩
+    fun hpre o' q' hq' hqk' hlat' hnot' => ?_, fun o' q' hq' hqk' => ?_⟩⟩
+  rotate_right
+  · have := infl_nil hG (epi_late hG hq' hqk')
+    rw [this] at hmem; cases hmem
   · exact hG.infl op (List.mem_of_mem_eraseIdx hop)
   · rw [afterCopy_shared, Nat.sub_self]
     by_cases hsame : o' = o ∧ keyOf q' = keyOf q

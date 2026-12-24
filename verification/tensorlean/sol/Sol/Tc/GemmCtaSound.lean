@@ -1,4 +1,5 @@
 import Sol.Tc.GemmWarp
+import Sol.Tc.GemmEpi
 
 /-! # The GEMM's CTA obligation
 
@@ -10,7 +11,7 @@ set_option linter.unusedSectionVars false
 namespace Sol.Tc.GemmSound
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRun Sol.Tc.GemmPos Sol.Tc.GemmInv Sol.Tc.GemmThread Sol.Tc.GemmCta
-open Sol.Tc.GemmWarp
+open Sol.Tc.GemmWarp Sol.Tc.GemmEpi
 open Sol.Tc.Gemm (body flat)
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
@@ -92,7 +93,12 @@ def gemmCta (hcl : L.clustered = false)
     (hdisj : ∀ o q o' q', q ∈ cpaPos → q' ∈ cpaPos → ¬ (o' = o ∧ keyOf q' = keyOf q) →
       dst o q + 16 ≤ dst o' q' ∨ dst o' q' + 16 ≤ dst o q)
     (hsal : ∀ o q, q ∈ cpaPos → src o q % 16 = 0)
-    (hR : ∀ o q c, q ∈ cpaPos → c < 8 → R_env o (src o q + 2 * c) .w16) :
+    (hR : ∀ o q c, q ∈ cpaPos → c < 8 → R_env o (src o q + 2 * c) .w16)
+    (hstA : ∀ (o : Fin 128) (q a : Nat), kdAt q = .stsh →
+      envV o (.warpValue (stSite q) 3 1) = some (.int a) → a % 8 = 0)
+    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), kdAt q = .stsh → kdAt q' = .stsh → (o = o' → q ≠ q') →
+      envV o (.warpValue (stSite q) 3 1) = some (.int a) → envV o' (.warpValue (stSite q') 3 1) = some (.int a') →
+      a + 8 ≤ a' ∨ a' + 8 ≤ a) :
     CTAAuxSound L envV M₀ R_env W_all body (fun i => TS i) :=
   CTAAuxSound.ofTrace hinit gemmS_next gemmS_end gemmS_after gemmS_exc hinstr hdec hW hWc (by decide)
     (PInv L envV M₀ W_all src dst)
@@ -112,7 +118,8 @@ def gemmCta (hcl : L.clustered = false)
       · next hrun =>
         obtain ⟨ks, δ, p, hG⟩ := hP
         exact ⟨_, δ, p, thread_step hinstr hdec hcpa hG hrun ⟨σ.1, σ.2, hinv⟩
-          (fun gi k hc => hshl s i ⟨ks, δ, p, hG⟩ hrun gi k hc) hstep⟩
+          (fun gi k hc => hshl s i ⟨ks, δ, p, hG⟩ hrun gi k hc) hstep
+          (epi_thread hcl hinstr hstA hstD hG ⟨σ.1, σ.2, hinv⟩ hstep)⟩
       · cases hstep)
     (fun _ _ hP hd => bar_cta hcl hP hd)
     (fun _ hP _ => cluster_cta hP)

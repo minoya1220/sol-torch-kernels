@@ -109,7 +109,18 @@ theorem ginv_warp {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal �
       · rw [hsame i hli]; exact h i hi
       · have := h i hi; rw [(hl i hli).2.2.1] at this; cases this
   refine ⟨fun i => ?_, fun i => ?_, fun i => ?_, hG.ple, fun i => ?_, ⟨?_, fun w => ?_⟩, fun key hk => ?_,
-    fun op hop' => ?_, fun hpre o q hq hqk hlq hnot => ?_⟩
+    fun op hop' => ?_, fun hpre o q hq hqk hlq hnot => ?_, ?_⟩
+  rotate_right
+  · rw [hsh]
+    refine epi_frame hG.epi (fun o q hq hqk => ?_)
+    rcases (Bool.eq_false_or_eq_true (lane o)).symm with ho | ho
+    · rw [hks' o ho] at hqk; exact hqk
+    · rw [hks o ho] at hqk
+      by_contra hn
+      have he : q = ks o := by omega
+      obtain ⟨-, hw, -⟩ := hl o ho
+      rw [← he, hq] at hw
+      rcases hw with h | h | h <;> cases h
   · rcases (Bool.eq_false_or_eq_true (lane i)).symm with hli | hli
     · rw [hks' i hli, hsame i hli]; exact hG.pos i
     · rw [hks i hli]; exact .inr (hpos i hli)
@@ -212,7 +223,17 @@ theorem ginv_warp_bar {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal
     · rw [hks o ho]; obtain ⟨hk, hb, -⟩ := hl o ho; exact (bar_facts hk hb).2.1
     · rw [hks' o ho]
   refine ⟨fun i => ?_, fun i => ?_, fun i => ?_, hG.ple, fun i => ?_, ⟨?_, fun w' => ?_⟩, fun key hk => ?_,
-    fun op hop' => ?_, fun hpre o q hq hqk hlq hnot => ?_⟩
+    fun op hop' => ?_, fun hpre o q hq hqk hlq hnot => ?_, ?_⟩
+  rotate_right
+  · rw [hsh]
+    refine epi_frame hG.epi (fun o q hq hqk => ?_)
+    by_cases ho : o.val / 32 = w
+    · rw [hks o ho] at hqk
+      by_contra hn
+      have he : q = ks o := by omega
+      obtain ⟨-, hb, -⟩ := hl o ho
+      rw [← he, hq] at hb; cases hb
+    · rw [hks' o ho] at hqk; exact hqk
   · by_cases hi : i.val / 32 = w
     · rw [hks i hi]; exact .inr (hpos i hi)
     · rw [hks' i hi, hsame i hi]; exact hG.pos i

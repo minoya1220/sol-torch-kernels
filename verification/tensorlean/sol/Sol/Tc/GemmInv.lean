@@ -13,7 +13,9 @@ each thread's place `ks i` in the trace:
   next one and waiting, and the barrier's round lists the warps that arrived;
 * every copy in flight is one a thread issued before its place, the latest to its 16-byte chunk,
   in a group not yet waited for;
-* until the epilogue, a chunk whose latest copy is done holds the global data the copy read.
+* until the epilogue, a chunk whose latest copy is done holds the global data the copy read;
+* each epilogue store a thread has made left its 64-bit cell, with the value the valuation gives
+  the store (`EpiOK`).
 
 The places of each kind (barriers, commits, waits, copies) are the trace's, checked against the
 kernel-checked table (`placesOK`). -/
@@ -142,6 +144,23 @@ global memory. -/
 def ChunkHolds (sh : Mem 𝕜) (d s : Nat) : Prop :=
   ∀ c : Nat, c < 8 → sh.load (d + 2 * c) .w16 = M₀.load (s + 2 * c) .w16
 
+/-- The site of the instruction at place `q`. -/
+def stSite (q : Nat) : Nat := (tabAt q).1.1 - 1
+
+/-- The epilogue store at site `s` of a thread valued by `E` left its cell in `sh`: a 64-bit cell at
+the store's address, no cell starting inside it, no 128-bit pair cell 8 bytes below it when it is
+the upper half of a 16-byte block (a later store there would split it), and the value the
+valuation gives the stored operand. -/
+def StCell (E : Var → Option (Val 𝕜)) (sh : Mem 𝕜) (s : Nat) : Prop :=
+  ∃ (a : Nat) (v : Val 𝕜), E (.warpValue s 3 1) = some (.int a) ∧ sh.rd a = some ⟨.w64, v⟩ ∧
+    (∀ k : Nat, 0 < k → k < 8 → sh.rd (a + k) = none) ∧
+    (a % 16 = 8 → ∀ lo hi, sh.rd (a - 8) ≠ some ⟨.w128, .pair lo hi⟩) ∧
+    ∀ u, E (.warpValue s 3 0) = some u → Val.Agree .w64 u v ∧ u.IntFits .w64
+
+/-- Every epilogue store each thread has made left its cell. -/
+def EpiOK (sh : Mem 𝕜) (ks : Fin 128 → Nat) : Prop :=
+  ∀ (o : Fin 128) (q : Nat), kdAt q = .stsh → q < ks o → StCell (envV o) sh (stSite q)
+
 /-- The CTA invariant at places `ks`, copy-group offsets `δ` and phase `p`. -/
 structure GInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) (ks : Fin 128 → Nat) (δ : Fin 128 → Nat)
     (p : Nat) : Prop where
@@ -157,6 +176,7 @@ structure GInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) (ks : Fin 
     op = opOf src dst δ o q (ks o) ∧ Latest q (ks o) ∧ (cm q < cm (ks o) → lw (ks o) ≤ cm q)
   cells : (∀ i, ks i < epiStart) → ∀ (o : Fin 128) (q : Nat), q ∈ cpaPos → q < ks o → Latest q (ks o) →
     opOf src dst δ o q (ks o) ∉ loc.inflight → ChunkHolds M₀ loc.shared (dst o q) (src o q)
+  epi : EpiOK envV loc.shared ks
 
 /-- The CTA invariant. -/
 def PInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) : Prop :=
@@ -167,7 +187,8 @@ theorem init_cta (ths : Fin 128 → SThread 𝕜) (h : ∀ i, (ths i).cont = [bo
     PInv L envV M₀ W_all src dst ths { shared := Mem.empty, mbar := fun _ => none } := by
   refine ⟨fun _ => 0, fun i => (ths i).th.cpGroups, 0, ⟨fun i => .inl ⟨rfl, (h i).1⟩, fun _ => by decide,
     fun i => by simp [cm, cmsL], by decide, fun i => .inl ⟨by decide, fun _ => by decide, .inl (h i).2⟩,
-    ⟨rfl, fun w => ?_⟩, fun _ _ => rfl, fun op hop => by simp at hop, fun _ o q _ hq => absurd hq (by omega)⟩⟩
+    ⟨rfl, fun w => ?_⟩, fun _ _ => rfl, fun op hop => by simp at hop, fun _ o q _ hq => absurd hq (by omega),
+    fun o q _ hq => absurd hq (by omega)⟩⟩
   simp only [List.not_mem_nil, false_iff, not_and]
   intro hw hall
   have h0 := hall ⟨w * 32, by omega⟩ (by simp)
@@ -207,5 +228,77 @@ theorem cta_uniq {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} (hP : PI
   exact (Option.some.inj h1).symm
 
 end Inv
+
+section Epi
+
+variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
+  [Spec.Transcendental 𝕜] {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
+  {W_all : Fin 128 → List SymGlobalWrite} {src dst : Fin 128 → Nat → Nat}
+
+/-! ## The epilogue's phase -/
+
+/-- Phase 7 or later is from place 3013 on. -/
+def ph7OK : Bool := (List.range 3277).all fun k => decide (7 ≤ ph k) == decide (3013 ≤ k)
+
+theorem ph7OK_ok : ph7OK = true := by decide +kernel
+
+theorem ph7 {k : Nat} (hk : k ≤ 3276) : 7 ≤ ph k ↔ 3013 ≤ k := by
+  have := List.all_eq_true.mp ph7OK_ok k (List.mem_range.mpr (by omega))
+  simpa using this
+
+/-- From place 3013 on, all six commits are made and waited for; every copy comes before. -/
+def lateOK : Bool := ((List.range 264).all fun j => cm (3013 + j) == 6 && lw (3013 + j) == 6) &&
+  cpaPos.all fun q => decide (cm q < 6)
+
+theorem lateOK_ok : lateOK = true := by decide +kernel
+
+theorem stsh_ge {q : Nat} (hq : q < 3276) (h : kdAt q = .stsh) : epiStart ≤ q := by
+  have := List.all_eq_true.mp placesOK_ok q (List.mem_range.mpr hq)
+  simp only [Bool.and_eq_true, beq_iff_eq] at this
+  have h5 := this.1.2
+  simp only [h, decide_true] at h5
+  exact (of_decide_eq_true h5.symm).1
+
+/-- Once a thread has made an epilogue store, every thread is in phase 7 or later. -/
+theorem epi_late {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
+    (hG : GInv L envV M₀ W_all src dst ths loc ks δ p) {o : Fin 128} {q : Nat} (hq : kdAt q = .stsh)
+    (hqk : q < ks o) : ∀ j, 3013 ≤ ks j := by
+  have hko := hG.le o
+  have hq3 : epiStart ≤ q := stsh_ge (by simp only [endPos] at hko; omega) hq
+  simp only [epiStart] at hq3
+  have hp7 : 7 ≤ p := by
+    rcases hG.stand o with ⟨hph, -, -⟩ | ⟨hp8, hk, -⟩
+    · rw [← hph]; exact (ph7 (by simp only [endPos] at hko; omega)).mpr (by omega)
+    · interval_cases p <;> simp [barsL] at hk <;> omega
+  intro j
+  have hkj := hG.le j
+  rcases hG.stand j with ⟨hph, -, -⟩ | ⟨hp8, hk, -⟩
+  · exact (ph7 (by simp only [endPos] at hkj; omega)).mp (by omega)
+  · interval_cases p <;> simp [barsL] at hk <;> omega
+
+/-- In phase 7 or later no copy is in flight. -/
+theorem infl_nil {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
+    (hG : GInv L envV M₀ W_all src dst ths loc ks δ p) (hl : ∀ j, 3013 ≤ ks j) : loc.inflight = [] := by
+  rcases hinf : loc.inflight with _ | ⟨op, rest⟩
+  · rfl
+  · exfalso
+    obtain ⟨o, q, hq, -, -, -, hlw⟩ := hG.infl op (by rw [hinf]; exact List.mem_cons_self ..)
+    have hok := lateOK_ok
+    simp only [lateOK, Bool.and_eq_true, List.all_eq_true, List.mem_range, beq_iff_eq,
+      decide_eq_true_eq] at hok
+    have hko := hG.le o
+    simp only [endPos] at hko
+    obtain ⟨hc, hw⟩ := hok.1 (ks o - 3013) (by have := hl o; omega)
+    rw [show 3013 + (ks o - 3013) = ks o by have := hl o; omega] at hc hw
+    have hq6 := hok.2 q hq
+    have := hlw (by omega)
+    omega
+
+/-- The epilogue stores stay when shared memory does and the places only move past other kinds. -/
+theorem epi_frame {sh : Mem 𝕜} {ks ks' : Fin 128 → Nat} (h : EpiOK envV sh ks)
+    (hks : ∀ o q, kdAt q = .stsh → q < ks' o → q < ks o) : EpiOK envV sh ks' :=
+  fun o q hq hqk => h o q hq (hks o q hq hqk)
+
+end Epi
 
 end Sol.Tc.GemmInv

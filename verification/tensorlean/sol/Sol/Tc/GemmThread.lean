@@ -568,7 +568,8 @@ theorem thread_step {ths : Fin 128 → SThread 𝕜} {ks δ : Fin 128 → Nat} {
     (hrun : (ths i).th.status = .running)
     (hσ : ∃ k ex, TInv L i.val (envV i) M₀ iex decAll gemmS (W_all i) k ex (ths i))
     (hshl : ∀ gi rest, (ths i).cont = .instr gi :: rest → ShLoadAt L i.val (envV i) gi (ths i).th sh)
-    (hstep : sexec L i.val (ths i) sh = some (.next t' sh')) :
+    (hstep : sexec L i.val (ths i) sh = some (.next t' sh'))
+    (hepi : EpiOK envV sh'.shared (upd ks i (ks i + 1))) :
     GInv L envV M₀ W_all src dst (upd ths i t') sh'.toCTALocal (upd ks i (ks i + 1)) δ p := by
   have hT : TInv L i.val (envV i) M₀ iex decAll gemmS (W_all i) (ks i) (fun _ => True) (ths i) := by
     rcases hG.pos i with ⟨hk0, hc⟩ | hT
@@ -593,7 +594,7 @@ theorem thread_step {ths : Fin 128 → SThread 𝕜} {ks δ : Fin 128 → Nat} {
   have hcm_nc : kdAt k ≠ .commit → cm (k + 1) = cm k := fun h => by simp [hcm, h]
   have hnc_cpa : kdAt k = .cpa → kdAt k ≠ .commit := fun h h' => by rw [h] at h'; cases h'
   refine ⟨fun j => ?_, fun j => ?_, fun j => ?_, hG.ple, fun j => ?_, ⟨?_, fun w => ?_⟩, fun key hkey => ?_,
-    fun op hop => ?_, fun hpre o q hq hqk hlat hnot => ?_⟩
+    fun op hop => ?_, fun hpre o q hq hqk hlat hnot => ?_, hepi⟩
   -- pos
   · by_cases hj : j = i
     · rw [hj, hupd_i, hupd_i]; exact .inr hT'
