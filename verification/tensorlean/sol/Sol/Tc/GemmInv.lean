@@ -140,7 +140,7 @@ def opOf (δ : Fin 128 → Nat) (o : Fin 128) (q k : Nat) : AsyncOp :=
 /-- The 16-byte chunk at `d` of shared memory holds the eight 16-bit values at `s` in the launch's
 global memory. -/
 def ChunkHolds (sh : Mem 𝕜) (d s : Nat) : Prop :=
-  ∀ c, c < 8 → sh.load (d + 2 * c) .w16 = M₀.load (s + 2 * c) .w16
+  ∀ c : Nat, c < 8 → sh.load (d + 2 * c) .w16 = M₀.load (s + 2 * c) .w16
 
 /-- The CTA invariant at places `ks`, copy-group offsets `δ` and phase `p`. -/
 structure GInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) (ks : Fin 128 → Nat) (δ : Fin 128 → Nat)
