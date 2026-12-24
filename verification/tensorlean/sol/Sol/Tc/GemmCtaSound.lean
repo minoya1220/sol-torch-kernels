@@ -94,9 +94,10 @@ def gemmCta (hcl : L.clustered = false)
       dst o q + 16 ≤ dst o' q' ∨ dst o' q' + 16 ≤ dst o q)
     (hsal : ∀ o q, q ∈ cpaPos → src o q % 16 = 0)
     (hR : ∀ o q c, q ∈ cpaPos → c < 8 → R_env o (src o q + 2 * c) .w16)
-    (hstA : ∀ (o : Fin 128) (q a : Nat), kdAt q = .stsh →
+    (hstA : ∀ (o : Fin 128) (q a : Nat), q < 3276 → kdAt q = .stsh →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → a % 8 = 0)
-    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), kdAt q = .stsh → kdAt q' = .stsh → (o = o' → q ≠ q') →
+    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < 3276 → q' < 3276 → kdAt q = .stsh → kdAt q' = .stsh →
+      (o = o' → q ≠ q') →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → envV o' (.warpValue (stSite q') 3 1) = some (.int a') →
       a + 8 ≤ a' ∨ a' + 8 ≤ a) :
     CTAAuxSound L envV M₀ R_env W_all body (fun i => TS i) :=

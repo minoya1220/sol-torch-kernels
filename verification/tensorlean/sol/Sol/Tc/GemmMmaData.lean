@@ -352,7 +352,7 @@ theorem mma_data
     obtain ⟨r, hr⟩ := hel (decide (e % 2 = 1))
     rw [hr]
     simp only [fragA, laneOf_self (show t.val / 32 = i₀.val / 32 from ht)]
-    rw [← envV_E1 L M₀ c t g0.site 7 (e / 2) n₀ (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
+    rw [← envV_E1 L M₀ c t g0.site 7 (e / 2) n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
       realOf_coe]
   · -- B
     intro t ht e he
@@ -372,7 +372,7 @@ theorem mma_data
     obtain ⟨r, hr⟩ := hel (decide (e % 2 = 1))
     rw [hr]
     simp only [fragB, laneOf_self (show t.val / 32 = i₀.val / 32 from ht)]
-    rw [← envV_E1 L M₀ c t g0.site 8 (e / 2) n₀ (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
+    rw [← envV_E1 L M₀ c t g0.site 8 (e / 2) n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
       realOf_coe]
   · -- C
     intro t ht e he
@@ -387,7 +387,7 @@ theorem mma_data
     have hreg : (s.threads t).th.regs.get cr[e] = (s.threads t).th.regs.get (⟨cr[e].idx⟩ : Reg B32) := rfl
     rw [hreg, ← hag.ofVal_eq (F := .fp32) (by decide), ofVal_zero]
     simp only [fragC, laneOf_self (show t.val / 32 = i₀.val / 32 from ht)]
-    rw [← envV_E1 L M₀ c t g0.site 9 e n₀ (by omega) (by omega) (by omega), hu, Option.getD_some, ofVal_zero,
+    rw [← envV_E1 L M₀ c t g0.site 9 e n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, ofVal_zero,
       realOf_coe]
   · -- the products
     intro i hi s0 hs0 m hocc j v hjv u hu

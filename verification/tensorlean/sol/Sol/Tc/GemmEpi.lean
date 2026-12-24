@@ -131,9 +131,10 @@ variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ 
 theorem epi_thread (hcl : L.clustered = false)
     (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmS k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
       SymStmtT L i.val (envV i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
-    (hstA : ∀ (o : Fin 128) (q a : Nat), kdAt q = .stsh →
+    (hstA : ∀ (o : Fin 128) (q a : Nat), q < 3276 → kdAt q = .stsh →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → a % 8 = 0)
-    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), kdAt q = .stsh → kdAt q' = .stsh → (o = o' → q ≠ q') →
+    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < 3276 → q' < 3276 → kdAt q = .stsh → kdAt q' = .stsh →
+      (o = o' → q ≠ q') →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → envV o' (.warpValue (stSite q') 3 1) = some (.int a') →
       a + 8 ≤ a' ∨ a' + 8 ≤ a)
     {ths : Fin 128 → SThread 𝕜} {ks δ : Fin 128 → Nat} {p : Nat} {i : Fin 128} {t' : SThread 𝕜}
@@ -209,7 +210,7 @@ theorem epi_thread (hcl : L.clustered = false)
       Val.Agree .w64 u ((ths i).th.eval v) ∧ u.IntFits .w64 :=
     fun u hu => (hdesc.opnd hbase v).direct u (hval.trans hu)
   have hkS : kdAt (ks i) = .stsh := hkd ▸ hS
-  have hal : qa % 8 = 0 := hstA i (ks i) qa hkS (hsite ▸ hA)
+  have hal : qa % 8 = 0 := hstA i (ks i) qa hk hkS (hsite ▸ hA)
   intro o q hq hqk
   rw [hsh']
   by_cases hnew : o = i ∧ q = ks i
@@ -218,9 +219,10 @@ theorem epi_thread (hcl : L.clustered = false)
     refine ⟨qa, _, hA, store_self _ _ _, fun k h0 h8 => store_near _ _ _ h0 h8,
       fun h16 lo hi => store_below _ _ h16 lo hi, hVal⟩
   · have hqk0 := hupd o q hqk hnew
+    have hq3 : q < 3276 := by have := hG.le o; simp only [endPos] at this; omega
     obtain ⟨a₀, v₀, hA₀, hrd, hnear, hbelow, hval₀⟩ := hepi o q hq hqk0
-    have hal₀ := hstA o q a₀ hq hA₀
-    have hd := hstD o i q (ks i) a₀ qa hq hkS (fun ho he => hnew ⟨ho, he⟩) hA₀ (hsite ▸ hA)
+    have hal₀ := hstA o q a₀ hq3 hq hA₀
+    have hd := hstD o i q (ks i) a₀ qa hq3 hk hq hkS (fun ho he => hnew ⟨ho, he⟩) hA₀ (hsite ▸ hA)
     have hsp : (∀ lo hi, sh.shared.rd (qa - qa % 16) ≠ some ⟨.w128, .pair lo hi⟩) ∨
         (a₀ ≠ qa - qa % 16 ∧ a₀ ≠ qa - qa % 16 + 8) := by
       by_cases h1 : a₀ = qa - qa % 16

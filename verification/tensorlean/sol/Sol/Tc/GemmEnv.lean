@@ -1,4 +1,5 @@
 import Sol.Tc.GemmRead
+import Sol.Tc.GemmEpiTab
 import Sol.WarpEnv
 
 /-! # The GEMM's valuation
@@ -9,7 +10,7 @@ the `mma` operands as their recorded terms value them, and the products. -/
 
 namespace Sol.Tc.GemmEnv
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRun Sol.Tc.GemmPos
-  Sol.Tc.GemmInv Sol.Tc.GemmAddr
+  Sol.Tc.GemmInv Sol.Tc.GemmAddr Sol.Tc.GemmEpiTab
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.GridBridge
 
 /-- The place index of `ldmatrix` key `(site, n)`. -/
@@ -75,8 +76,8 @@ def fragB (i : Fin 128) (s n l e : Nat) : 𝕜 :=
 def fragC (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (FP.ofVal .fp32 ((E1 L M₀ c (laneOf i l) (tcVar s 9 e n)).getD (.int 0)))
 
-/-- The valuation: the products on top of the second layer. -/
-def envV (i : Fin 128) (v : Var) : Option (Val 𝕜) :=
+/-- The main loop's valuation: the products on top of the second layer. -/
+def envP (i : Fin 128) (v : Var) : Option (Val 𝕜) :=
   match v with
   | .warpValue s p 0 =>
     if p % 16 = 6 then
@@ -84,6 +85,42 @@ def envV (i : Fin 128) (v : Var) : Option (Val 𝕜) :=
         (fragC L M₀ c i s (p / 256)) (i.val % 32) (p / 16 % 16) : 𝕜) : ExtReal 𝕜))
     else E1 L M₀ c i v
   | _ => E1 L M₀ c i v
+
+/-- The value thread `i` stores at epilogue site `s`: the recorded operand term, valued by the
+main loop's valuation. -/
+def stwV (i : Fin 128) (s : Nat) : Option (Val 𝕜) :=
+  (stwL.lookup s).bind fun x => x.2.evalVal (envP L M₀ c i) M₀
+
+/-- The epilogue's items: the stores' addresses (`3, 1`) and values (`3, 0`), the loads' addresses
+(`2, 1`), and each load element (`2, 2 + j`), the half of the stored pair it reads, from the store
+`wrT` names. -/
+def epiV (i : Fin 128) (s p m : Nat) : Option (Val 𝕜) :=
+  if p = 3 ∧ m = 1 then (stwL.lookup s).bind fun x => (evalTidOnly i.val x.1).map .int
+  else if p = 3 ∧ m = 0 then stwV L M₀ c i s
+  else if p = 2 ∧ m = 1 then (ldvL.lookup s).bind fun A => (evalTidOnly i.val A).map .int
+  else if p = 2 ∧ 2 ≤ m ∧ m < 6 ∧ 749 ≤ s ∧ s < 757 then
+    (stwV L M₀ c ⟨wrT.getD (32 * i.val + 4 * (s - 749) + (m - 2)) 0 / 16 % 128, Nat.mod_lt _ (by omega)⟩
+      (711 + wrT.getD (32 * i.val + 4 * (s - 749) + (m - 2)) 0 % 16)).bind
+      (Val.partAt 1 ((ldA i.val s + 4 * (m - 2)) % 8 / 4))
+  else none
+
+/-- The valuation: the epilogue's items on top of the main loop's. -/
+def envV (i : Fin 128) (v : Var) : Option (Val 𝕜) :=
+  match v with
+  | .warpValue s p m => if p = 2 ∨ p = 3 then epiV L M₀ c i s p m else envP L M₀ c i v
+  | _ => envP L M₀ c i v
+
+theorem envV_P (i : Fin 128) (s p m : Nat) (hp : p ≠ 2 ∧ p ≠ 3) :
+    envV L M₀ c i (.warpValue s p m) = envP L M₀ c i (.warpValue s p m) := by
+  simp only [envV]; rw [if_neg (by omega)]
+
+theorem envV_tcP (i : Fin 128) (s role j n : Nat) (hr : 4 ≤ role) :
+    envV L M₀ c i (tcVar s role j n) = envP L M₀ c i (tcVar s role j n) :=
+  envV_P L M₀ c i _ _ _ (by omega)
+
+theorem envV_epi (i : Fin 128) (s p m : Nat) (hp : p = 2 ∨ p = 3) :
+    envV L M₀ c i (.warpValue s p m) = epiV L M₀ c i s p m := by
+  simp only [envV]; rw [if_pos hp]
 
 /-! ## The items' values -/
 
@@ -96,19 +133,22 @@ theorem envV_nonwarp (i : Fin 128) (v : Var) (hv : ∀ s p m, v ≠ .warpValue s
   cases v <;> first | (exact absurd rfl (hv _ _ _)) | rfl
 
 theorem envV_shfl (i : Fin 128) : envV L M₀ c i (.warpValue shflSite 0 0) = some (.int 0) := by
-  simp [envV, E1, E0, w0]
+  rw [envV_P L M₀ c i _ _ _ (by omega)]
+  simp [envP, E1, E0, w0]
 
 theorem envV_ldm (i : Fin 128) (s j n : Nat) (hj : j < 16) :
     envV L M₀ c i (tcVar s 4 j n) = some (ldmV M₀ i.val s j n) := by
   obtain ⟨h1, h2, h3⟩ := tcVar_p 4 j n (by omega) hj
-  simp only [tcVar, envV, E1, E0, w0, h1, h2, h3]
+  rw [envV_tcP L M₀ c i _ _ _ _ (by omega)]
+  simp only [tcVar, envP, E1, E0, w0, h1, h2, h3]
   have : ¬ (s = shflSite ∧ 4 + 16 * j + 256 * n ≤ 1) := by omega
   simp [this]
 
 theorem envV_ldmAddr (i : Fin 128) (s n : Nat) :
     envV L M₀ c i (tcVar s 5 0 n) = (ldmL.lookup (s, n)).bind fun A => (evalTidOnly i.val A).map .int := by
   obtain ⟨h1, h2, h3⟩ := tcVar_p 5 0 n (by omega) (by omega)
-  simp only [tcVar, envV, E1, E0, w0, h1, h2, h3]
+  rw [envV_tcP L M₀ c i _ _ _ _ (by omega)]
+  simp only [tcVar, envP, E1, E0, w0, h1, h2, h3]
   have : ¬ (s = shflSite ∧ 5 + 16 * 0 + 256 * n ≤ 1) := by omega
   simp [this]
 
@@ -119,8 +159,9 @@ theorem envV_tc0 (i : Fin 128) (s role n : Nat) (hr : 4 < role) (hr16 : role < 1
     (h7 : role ≠ 7) (h8 : role ≠ 8) (h9 : role ≠ 9) :
     envV L M₀ c i (tcVar s role 0 n) = w0 M₀ i.val s (role + 256 * n) := by
   obtain ⟨h1, -, -⟩ := tcVar_p role 0 n hr16 (by omega)
+  rw [envV_tcP L M₀ c i _ _ _ _ (by omega)]
   simp only [tcVar, Nat.mul_zero, Nat.add_zero] at h1 ⊢
-  simp only [envV, E1, E0, h1]
+  simp only [envP, E1, E0, h1]
   simp [h6, h7, h8, h9]
 
 theorem envV_cpa (i : Fin 128) (s n : Nat) :
@@ -162,13 +203,15 @@ theorem envV_ldmT (i : Fin 128) (key : Nat × Nat) (A : SymTerm) (h : ldmL.looku
 
 /-- The shuffle's operand item. -/
 theorem envV_shflOp (i : Fin 128) : envV L M₀ c i (.warpValue shflSite 1 0) = some (.int 0) := by
-  simp [envV, E1, E0, w0]
+  rw [envV_P L M₀ c i _ _ _ (by omega)]
+  simp [envP, E1, E0, w0]
 
 /-! ## The `mma` operands -/
 
 /-- The items of the second layer and above. -/
 def P1 : Var → Bool
-  | .warpValue _ p 0 => p % 16 = 6 || p % 16 = 7 || p % 16 = 8 || p % 16 = 9
+  | .warpValue _ p 0 => p = 2 || p = 3 || p % 16 = 6 || p % 16 = 7 || p % 16 = 8 || p % 16 = 9
+  | .warpValue _ p _ => p = 2 || p = 3
   | _ => false
 
 /-- The recorded operand terms: at most four of each, reading no environment-dependent function and
@@ -184,12 +227,16 @@ theorem envV_E0 (i : Fin 128) (v : Var) (hv : P1 v = false) : envV L M₀ c i v 
   | warpValue s p m =>
     rcases Nat.eq_zero_or_pos m with rfl | hm
     · simp only [P1, Bool.or_eq_false_iff, decide_eq_false_iff_not] at hv
-      obtain ⟨⟨⟨h6, h7⟩, h8⟩, h9⟩ := hv
-      simp [envV, E1, h6, h7, h8, h9]
+      obtain ⟨⟨⟨⟨⟨h2, h3⟩, h6⟩, h7⟩, h8⟩, h9⟩ := hv
+      rw [envV_P L M₀ c i _ _ _ ⟨h2, h3⟩]
+      simp [envP, E1, h6, h7, h8, h9]
     · have : m ≠ 0 := by omega
       cases m with
       | zero => omega
-      | succ m => simp [envV, E1]
+      | succ m =>
+        simp only [P1, Bool.or_eq_false_iff, decide_eq_false_iff_not] at hv
+        rw [envV_P L M₀ c i _ _ _ hv]
+        simp [envP, E1]
   | _ => rfl
 
 theorem envV_mmaOp (i : Fin 128) (s role j n : Nat) (hr : role = 7 ∨ role = 8 ∨ role = 9) (hj : j < 16) :
@@ -197,7 +244,8 @@ theorem envV_mmaOp (i : Fin 128) (s role j n : Nat) (hr : role = 7 ∨ role = 8 
       ((mmaL.lookup (s, n)).bind (opTerm role j)).bind fun t => t.evalVal (E0 L M₀ c i) M₀ := by
   obtain ⟨h1, h2, h3⟩ := tcVar_p role j n (by omega) hj
   have h6 : role ≠ 6 := by omega
-  simp only [tcVar, envV, E1, h1, h2, h3, h6, if_false]
+  rw [envV_tcP L M₀ c i _ _ _ _ (by omega)]
+  simp only [tcVar, envP, E1, h1, h2, h3, h6, if_false]
   simp [hr]
 
 /-- The `mma` operands as the trace checker takes them (`hmmaT`). -/
@@ -227,16 +275,18 @@ theorem envV_mmaT (i : Fin 128) (key : Nat × Nat) (As Bs Cs : List SymTerm)
     simp only [Option.bind_some, opTerm, show (9 : Nat) ≠ 7 by omega, show (9 : Nat) ≠ 8 by omega, if_false, hj]
     exact hcong t (by simp [List.mem_of_getElem? hj])
 
-theorem envV_E1 (i : Fin 128) (s role j n : Nat) (hr : role < 16) (hj : j < 16) (h6 : role ≠ 6) :
+theorem envV_E1 (i : Fin 128) (s role j n : Nat) (hr : role < 16) (hj : j < 16) (h6 : role ≠ 6) (h4 : 4 ≤ role) :
     envV L M₀ c i (tcVar s role j n) = E1 L M₀ c i (tcVar s role j n) := by
   obtain ⟨h1, -, -⟩ := tcVar_p role j n hr hj
-  simp only [tcVar, envV, h1, h6, if_false]
+  rw [envV_tcP L M₀ c i _ _ _ _ h4]
+  simp only [tcVar, envP, h1, h6, if_false]
 
 theorem envV_prod (i : Fin 128) (s j n : Nat) (hj : j < 16) :
     envV L M₀ c i (tcVar s 6 j n) = some (.num .fp32 ((Sol.Tc.mmaAcc (fragA L M₀ c i s n) (fragB L M₀ c i s n)
       (fragC L M₀ c i s n) (i.val % 32) j : 𝕜) : ExtReal 𝕜)) := by
   obtain ⟨h1, h2, h3⟩ := tcVar_p 6 j n (by omega) hj
-  simp only [tcVar, envV, h1, h2, h3, if_true]
+  rw [envV_tcP L M₀ c i _ _ _ _ (by omega)]
+  simp only [tcVar, envP, h1, h2, h3, if_true]
 
 theorem laneOf_warp {i i' : Fin 128} (h : i.val / 32 = i'.val / 32) : laneOf i = laneOf i' := by
   funext l; simp only [laneOf, h]
