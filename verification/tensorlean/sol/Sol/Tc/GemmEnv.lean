@@ -61,8 +61,8 @@ def E1 (i : Fin 128) (v : Var) : Option (Val 𝕜) :=
     else E0 L M₀ c i v
   | _ => E0 L M₀ c i v
 
-/-- Lane `l` of thread `i`'s warp. -/
-def laneOf (i : Fin 128) (l : Nat) : Fin 128 := if h : i.val / 32 * 32 + l < 128 then ⟨_, h⟩ else i
+/-- Lane `l` (modulo 32) of thread `i`'s warp. -/
+def laneOf (i : Fin 128) (l : Nat) : Fin 128 := ⟨i.val / 32 * 32 + l % 32, by omega⟩
 
 /-- The real a value of a format decodes to (0 if none). -/
 def realOf (x : Option (ExtReal 𝕜)) : 𝕜 := (x.bind ExtReal.toReal?).getD 0
@@ -226,5 +226,22 @@ theorem envV_mmaT (i : Fin 128) (key : Nat × Nat) (As Bs Cs : List SymTerm)
     rw [envV_mmaOp L M₀ c i _ 9 j _ (by omega) (by omega), h]
     simp only [Option.bind_some, opTerm, show (9 : Nat) ≠ 7 by omega, show (9 : Nat) ≠ 8 by omega, if_false, hj]
     exact hcong t (by simp [List.mem_of_getElem? hj])
+
+theorem envV_E1 (i : Fin 128) (s role j n : Nat) (hr : role < 16) (hj : j < 16) (h6 : role ≠ 6) :
+    envV L M₀ c i (tcVar s role j n) = E1 L M₀ c i (tcVar s role j n) := by
+  obtain ⟨h1, -, -⟩ := tcVar_p role j n hr hj
+  simp only [tcVar, envV, h1, h6, if_false]
+
+theorem envV_prod (i : Fin 128) (s j n : Nat) (hj : j < 16) :
+    envV L M₀ c i (tcVar s 6 j n) = some (.num .fp32 ((Sol.Tc.mmaAcc (fragA L M₀ c i s n) (fragB L M₀ c i s n)
+      (fragC L M₀ c i s n) (i.val % 32) j : 𝕜) : ExtReal 𝕜)) := by
+  obtain ⟨h1, h2, h3⟩ := tcVar_p 6 j n (by omega) hj
+  simp only [tcVar, envV, h1, h2, h3, if_true]
+
+theorem laneOf_warp {i i' : Fin 128} (h : i.val / 32 = i'.val / 32) : laneOf i = laneOf i' := by
+  funext l; simp only [laneOf, h]
+
+theorem laneOf_self {i t : Fin 128} (h : t.val / 32 = i.val / 32) : laneOf i (t.val % 32) = t := by
+  apply Fin.ext; simp only [laneOf]; omega
 
 end Sol.Tc.GemmEnv
