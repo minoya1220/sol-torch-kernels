@@ -262,17 +262,41 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
   clustered; global memory's 16-bit loads fit 16 bits; each copy's source holds finite bf16 values;
   the trace simulation's facts `hinit`, `hinstr`, `hdec`, `hW`, `hWc`; and the read footprint `hR`.
 
+### The CTA obligation closed (2026-12-24)
+
+`Sol.Tc.GemmInstr.gemmCtaFull` is `CTAAuxSound` for CTA `c` of the launch, with the valuation
+`envV`, the read footprint `R_env` and the write list `W_all`, and every fact of the trace
+simulation proved. Its only hypotheses are on the launch and the input memory:
+
+- `FixedLaunch Lg`: one CTA of 128 threads, no clusters, and the parameter bytes that `pval`
+  names (the problem shape).
+- `hM16`: a 16-bit load from global memory gives a value that fits 16 bits.
+- `hMb`: each copy's source cells hold finite bf16 values.
+
+The pieces:
+
+- `GemmLaunch`: the fixed launch fits the kernel summary; the decoded constants, the register map
+  (`hce`) and the branch decisions (`hdec`) are sound.
+- `GemmIex`: each instruction's executor result has no `ite` guards, and has reads or store ranges
+  only at a `cp.async` or a `st.global.v`.
+- `GemmFoot`: each copy's 8 cells are its source plus `2c`, the source below `2^60`; the four
+  output stores' address terms are below `2^60` and their ranges at most 64 bytes (from the trace
+  state at chunk 16).
+- `GemmInstr`: the recorded shuffle, `ld.shared.v` and `st.shared` terms evaluate as `envV` says;
+  `envV` extends the grid valuation; every read of the trace lies in `R_env i`, thread `i`'s copy
+  source cells; then `hinstr` is `pathExecT_sound` with the footprint widened (`SymStmtT.mono_R`).
+  `hinit` comes from the initial registers, and `W_all` is the union of the trace's writes over its
+  3277 places.
+
 ## What is left for the full GEMM proof, and its size
 
-1. **The CTA obligation**: done for the valuation (`gemmCtaV`, above), given the facts below.
-2. **The trace simulation's facts**: `hinstr` (the side conditions of `pathExecT_sound` for each
-   instruction step: the launch fits the kernel summary, the recorded tables evaluate as the
-   valuation says, the register map and the constant environment are sound), `hdec`, `hinit`,
-   `hW`/`hWc`, and the read footprint `hR`; a few days.
-3. **The grid level**: tile bounds, several CTAs and other shapes than the one launch,
-   `GridSoundVal`'s final theorem; about a week.
+1. **The CTA obligation**: done (`gemmCtaFull`, above).
+2. **The grid level**: compose the CTA obligation into `GridSoundVal`'s final theorem for the one
+   launch (the read footprint disjoint from the output writes, the output tile's bounds), then
+   the functional statement: the written C tile equals the bf16 GEMM with fp32 accumulation, up
+   to the accumulation order the mma chain fixes; about a week.
 
-In all, roughly ten days for the one GEMM configuration from here; the other tile
+In all, about a week for the one GEMM configuration from here; the other tile
 configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 

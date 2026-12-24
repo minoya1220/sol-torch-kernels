@@ -40,7 +40,8 @@ def stvAt (m : Nat) : Bool :=
   | some c => match cdecode Sol.Tc.Gemm.body c with
     | some s => match s.cont with
       | .instr gi :: _ => match iex s.regs gi with
-        | some r => r.stvBases.all fun b => isTidOnlyIntTerm b.addr && (List.range 128).all fun t =>
+        | some r => r.stvBases.all fun b => isTidOnlyIntTerm b.addr && decide (b.len * b.width.bytes ≤ 64) &&
+            (List.range 128).all fun t =>
             match evalTidOnly t b.addr with
             | some x => decide (0 ≤ x) && decide (x + 64 < 2 ^ 60)
             | none => false
@@ -97,7 +98,7 @@ theorem gemmS_late {m : Nat} : gemmS (3200 + m) = (cstepN Sol.Tc.Gemm.body iex d
 
 theorem stv_of {m : Nat} (hm : stvAt m = true) {s : TSt} (hs : gemmS (3200 + m) = some s) {gi : GInstr}
     {rest : List Stmt} (hc : s.cont = .instr gi :: rest) {r : PureExecResult} (hie : iex s.regs gi = some r) :
-    ∀ b ∈ r.stvBases, isTidOnlyIntTerm b.addr = true ∧
+    ∀ b ∈ r.stvBases, isTidOnlyIntTerm b.addr = true ∧ b.len * b.width.bytes ≤ 64 ∧
       ∀ t < 128, ∃ x, evalTidOnly t b.addr = some x ∧ 0 ≤ x ∧ x + 64 < 2 ^ 60 := by
   rw [gemmS_late] at hs
   rcases hcs : cstepN Sol.Tc.Gemm.body iex decAll m (ck 16) with _ | c
@@ -108,8 +109,8 @@ theorem stv_of {m : Nat} (hm : stvAt m = true) {s : TSt} (hs : gemmS (3200 + m) 
   simp only [hs, hc, hie] at hm
   intro b hb
   have := List.all_eq_true.mp hm b hb
-  simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range] at this
-  refine ⟨this.1, fun t ht => ?_⟩
+  simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range, decide_eq_true_eq] at this
+  refine ⟨this.1.1, this.1.2, fun t ht => ?_⟩
   have h2 := this.2 t ht
   rcases hx : evalTidOnly t b.addr with _ | x
   · rw [hx] at h2; cases h2
@@ -122,7 +123,7 @@ values in `[0, 2^60)`. -/
 theorem stv_bound {k : Nat} {s : TSt} (hs : gemmS k = some s) {gi : GInstr} {rest : List Stmt}
     (hc : s.cont = .instr gi :: rest) {t w : _} {a : _} {vs : _} (hgi : gi.instr = .stv .global t w a vs)
     {r : PureExecResult} (hie : iex s.regs gi = some r) :
-    ∀ b ∈ r.stvBases, isTidOnlyIntTerm b.addr = true ∧
+    ∀ b ∈ r.stvBases, isTidOnlyIntTerm b.addr = true ∧ b.len * b.width.bytes ≤ 64 ∧
       ∀ t < 128, ∃ x, evalTidOnly t b.addr = some x ∧ 0 ≤ x ∧ x + 64 < 2 ^ 60 := by
   obtain ⟨hk, htab, hmem, -⟩ := head_info hs hc
   have hok := stvPlOK_ok
