@@ -99,7 +99,7 @@ def fail {α} (gi : GInstr) (msg : String) : M α :=
 
 def D (r : Rec) : ExecCfg := { packD := true, shfls := r.shfls }
 
-partial def loopR (f : PureRegs → M PureExecResult) (g : PureRegs → Option Bool) :
+def loopR (f : PureRegs → M PureExecResult) (g : PureRegs → Option Bool) :
     Nat → PureRegs → M PureExecResult
   | 0, _ => throw "loop fuel"
   | n + 1, pr => do
@@ -113,7 +113,7 @@ partial def loopR (f : PureRegs → M PureExecResult) (g : PureRegs → Option B
 
 def nilRes (pr : PureRegs) : PureExecResult := ⟨pr, [], [], [], [], false⟩
 
-partial def run (pr : PureRegs) : Stmt → M PureExecResult
+def run (pr : PureRegs) : Stmt → M PureExecResult
   | .skip => pure (nilRes pr)
   | .instr gi => do
     let rc ← get

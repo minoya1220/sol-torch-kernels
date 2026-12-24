@@ -578,7 +578,7 @@ private theorem foldl_stv_ops_eq {gTerm aTerm : SymTerm} {t : ITy} {w : Width} {
         exact ih (n + 1) xs (by simpa using hlen) _
   simpa using hgen 0 vs xs hlen gm
 
-private theorem guard_bool_eq_of_readsVal {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
+theorem guard_bool_eq_of_readsVal {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
     {t : SymTerm} {b p : Bool}
     (h : ReadsVal envV M₀ .pred t p) (hb : t.evalVal envV M₀ = some (.int (if b then 1 else 0))) :
     b = p := by
@@ -588,7 +588,7 @@ private theorem guard_bool_eq_of_readsVal {envV : Var → Option (Val 𝕜)} {M�
 /-- Core small-step soundness lemma for `SymStmtT`: taking ONE concrete `sexec` step on the head of
 a `SymContT` produces a new `SymContT` preserving `DescribesVal`, `BaseReadsVal`, exact global-memory
 updates, and completeness of enabled writes! -/
-private theorem sexec_step_symStmtT {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
+theorem sexec_step_symStmtT {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
     {R_env : Nat → Width → Prop} {K : Nat → Option Nat} {r₀ r₁ : SymRegs} {s : Stmt}
     {ws₁ : List SymGlobalWrite} {e : Bool}
     (hs : SymStmtT L tid envV M₀ R_env K r₀ s r₁ ws₁ e) :
@@ -1055,6 +1055,80 @@ private theorem sexec_step_symStmtT {L : Launch 𝕜} {tid : Nat} {envV : Var �
   | weaken hbase_w hpost_w hs_inner ih =>
     intro r₁' r_end k ws_k th st' sh sh' hbase_eq hpost hk hexit hr hbase hstat hreads _hsh hstep
     exact ih (hbase_eq.trans hbase_w) (fun rf hrf => hpost rf (hpost_w rf hrf)) hk hexit hr hbase hstat hreads _hsh hstep
+
+/-- An instruction whose derivation does not exit leaves the thread not exited. -/
+theorem instr_status_ne_exited {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
+    {R_env : Nat → Width → Prop} {K : Nat → Option Nat} {r r' : SymRegs} {gi : GInstr}
+    {ws : List SymGlobalWrite}
+    (hs : SymStmtT L tid envV M₀ R_env K r (.instr gi) r' ws false)
+    {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (hr : r.DescribesVal envV M₀ th.regs) (hbase : r.BaseReadsVal envV M₀ th) (hstat : th.status = .running)
+    (hreads : ∀ a_r w_r, R_env a_r w_r → sh.global.load a_r w_r = M₀.load a_r w_r)
+    (hge : execG L tid gi th sh = .next th' sh') : th'.status ≠ .exited := by
+  generalize hS : Stmt.instr gi = S at hs
+  generalize he : false = e at hs
+  induction hs generalizing th with
+  | instr_pure _ _ _ _ _ _ _ _ hstep_i =>
+    cases hS; exact (hstep_i th th' sh sh' hr hbase hstat hreads hge).2
+  | weaken hb hp _ ih => exact ih hr hbase hstat hge hS he
+  | instr_ret => cases hS; cases he
+  | instr_shfl hgi hguard =>
+    cases hS
+    rcases execG_next_full hge with ⟨_, th'', h2, _⟩ | ⟨hgf, _, _⟩
+    · rw [hgi] at h2; exact (exec_shfl_ne_next h2).elim
+    · rw [hguard] at hgf; cases hgf
+  | instr_bar hgi hguard =>
+    cases hS
+    rcases execG_next_full hge with ⟨_, th'', h2, _⟩ | ⟨hgf, _, _⟩
+    · rw [hgi] at h2; exact (exec_bar_ne_next h2).elim
+    · rw [hguard] at hgf; cases hgf
+  | instr_ldm hgi hguard =>
+    cases hS
+    rcases execG_next_full hge with ⟨_, th'', h2, _⟩ | ⟨hgf, _, _⟩
+    · rw [hgi] at h2; exact (exec_ldm_ne_next h2).elim
+    · rw [hguard] at hgf; cases hgf
+  | instr_mma hgi hguard =>
+    cases hS
+    rcases execG_next_full hge with ⟨_, th'', h2, _⟩ | ⟨hgf, _, _⟩
+    · rw [hgi] at h2; exact (exec_mma_ne_next h2).elim
+    · rw [hguard] at hgf; cases hgf
+  | instr_ldsh hgi =>
+    cases hS
+    have := execG_status_eq (fun th2 sh2 he2 => by
+      rw [hgi] at he2; obtain ⟨_, _, _, _, _, _, _, _, rfl, _⟩ := exec_ldsh_next he2; rfl) hge
+    rw [this, hstat]; simp
+  | instr_ldvsh hgi =>
+    cases hS
+    have := execG_status_eq (fun th2 sh2 he2 => by
+      rw [hgi] at he2
+      obtain ⟨_, _, _, _, _, _, _, _, rfl, _⟩ := exec_ldvsh_next he2
+      rw [thread_fold_regs]; rfl) hge
+    rw [this, hstat]; simp
+  | instr_stsh hgi =>
+    cases hS
+    rw [(execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge), hstat]; simp
+  | instr_stshw hgi =>
+    cases hS
+    rw [(execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge), hstat]; simp
+  | instr_st hgi =>
+    cases hS
+    rw [(execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge), hstat]; simp
+  | instr_st8 hgi =>
+    cases hS
+    rw [(execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_st_status_eq he2) hge), hstat]; simp
+  | instr_stv hgi =>
+    cases hS
+    rw [(execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact exec_stv_status_eq he2) hge), hstat]; simp
+  | instr_cpa hgi =>
+    cases hS
+    rw [(execG_status_eq (fun _ _ he2 => by rw [hgi] at he2; exact (exec_cpa_next he2).2.1) hge), hstat]; simp
+  | skip => cases hS
+  | seq => cases hS
+  | ite_true => cases hS
+  | ite_false => cases hS
+  | ite_merge => cases hS
+  | doWhile_base => cases hS
+  | doWhile_step => cases hS
 
 /-- Compile any compositional `SymStmtT` derivation for `body : Stmt` directly into a small-step
 `ThreadSim` ready for CTA & Grid interleaving composition (`sgrid_finished_finalMem_sound`)! -/
