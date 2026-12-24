@@ -212,22 +212,22 @@ theorem mma_uniq {k k' : Nat} (hk : k ∈ mmaPosL) (hk' : k' ∈ mmaPosL) (hs : 
   exact List.inj_on_of_nodup_map hnd hk hk' (by rw [hs, hp])
 
 section Lane
-variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
+variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
   {src dst : Fin 128 → Nat → Nat}
 
 set_option maxRecDepth 20000 in
 /-- A running thread at an `mma.sync`: its place is an `mma.sync` place of the phase, keyed by the
 instruction's site and its occurrence there, with the recorded operand terms. -/
 theorem lane_mma {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
-    (hG : GInv L (envV L M₀ c) M₀ W_all src dst ths loc ks δ p) (t : Fin 128) {g : GInstr} {k : List Stmt}
+    (hG : GInv L (envV Lg M₀ c) M₀ W_all src dst ths loc ks δ p) (t : Fin 128) {g : GInstr} {k : List Stmt}
     {sp : MmaShape} {ty : WgElem} {d a b cr : List (Reg B32)} {f : Bool}
     (hc : (ths t).cont = .instr g :: k) (hrun : (ths t).th.status = .running)
     (hg : g.instr = .mmaSync sp ty d a b cr f) :
     ∃ st0 n0 r0 As Bs Cs, gemmS (ks t) = some st0 ∧ st0.cont = .instr g :: k ∧
-      st0.regs.toSymRegs.DescribesVal (envV L M₀ c t) M₀ (ths t).th.regs ∧
-      st0.regs.toSymRegs.BaseReadsVal (envV L M₀ c t) M₀ (ths t).th ∧
+      st0.regs.toSymRegs.DescribesVal (envV Lg M₀ c t) M₀ (ths t).th.regs ∧
+      st0.regs.toSymRegs.BaseReadsVal (envV Lg M₀ c t) M₀ (ths t).th ∧
       ks t ∈ mmaPosL ∧ ph (ks t) = p ∧ keyAt (ks t) = (g.site, n0) ∧
-      OccIs (envV L M₀ c t) M₀ K g.site st0.regs.toSymRegs n0 ∧ iex st0.regs g = some r0 ∧
+      OccIs (envV Lg M₀ c t) M₀ K g.site st0.regs.toSymRegs n0 ∧ iex st0.regs g = some r0 ∧
       mmaL.lookup (g.site, n0) = some (As, Bs, Cs) ∧ a.length = As.length ∧ b.length = Bs.length ∧
       cr.length = Cs.length := by
   obtain ⟨st0, hS0, hcont, hr0, hb0, -, -⟩ := tinv_at hG t hc
@@ -247,7 +247,7 @@ theorem lane_mma {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ :
 end Lane
 
 section Mma
-variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
+variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
   {R_env : Fin 128 → Nat → Width → Prop}
 
 set_option maxRecDepth 20000 in
@@ -256,12 +256,12 @@ product items are the warp's products of them. -/
 theorem mma_data
     (hMb : ∀ o q c, o < 128 → q ∈ cpaPos → c < 8 → ∃ r : 𝕜, M₀.load (srcN o q + 2 * c) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmS k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
-      SymStmtT L i.val (envV L M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
+      SymStmtT L i.val (envV Lg M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
     (s : SCTAConfig 𝕜 128) (σ : Fin 128 → Nat × (SymGlobalWrite → Prop))
     (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ht0 : t₀ < 128) (g0 : GInstr) (k0 : List Stmt)
     (d a b cr : List (Reg B32))
-    (hinv : ∀ i, TInv L i.val (envV L M₀ c i) M₀ iex decAll gemmS (W_all i) (σ i).1 (σ i).2 (s.threads i))
-    (hP : PInv L (envV L M₀ c) M₀ W_all (fun o q => srcN o.val q) (fun o q => dstN o.val q) s.threads
+    (hinv : ∀ i, TInv L i.val (envV Lg M₀ c i) M₀ iex decAll gemmS (W_all i) (σ i).1 (σ i).2 (s.threads i))
+    (hP : PInv L (envV Lg M₀ c) M₀ W_all (fun o q => srcN o.val q) (fun o q => dstN o.val q) s.threads
       s.sh.toCTALocal)
     (hgrp : group s.laneState t₀ = .ok (some ws))
     (hc0 : (s.threads ⟨t₀, ht0⟩).cont = .instr g0 :: k0) (hg : g0.instr = .mmaSync .m16n8k16 .bf16 d a b cr false) :
@@ -275,22 +275,22 @@ theorem mma_data
       (∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∀ i, i < 4 → (cr[i]?).bind
         (fun r => FP.ofVal .fp32 ((s.threads t).th.regs.get r)) = some (xc (t.val % 32) i : ExtReal 𝕜)) ∧
       (∀ i : Fin 128, i.val / 32 = t₀ / 32 → ∀ s0, gemmS (σ i).1 = some s0 →
-        ∀ m, OccIs (envV L M₀ c i) M₀ K g0.site s0.regs.toSymRegs m →
+        ∀ m, OccIs (envV Lg M₀ c i) M₀ K g0.site s0.regs.toSymRegs m →
         ∀ j v, ((List.range 4).map fun k =>
           (Val.num .fp32 (↑(Sol.Tc.mmaAcc xa xb xc (i.val % 32) k) : ExtReal 𝕜) : Val 𝕜))[j]? = some v →
-        ∀ u, envV L M₀ c i (tcVar g0.site 6 j m) = some u → Val.Agree .w32 u v ∧ u.IntFits .w32) := by
+        ∀ u, envV Lg M₀ c i (tcVar g0.site 6 j m) = some u → Val.Agree .w32 u v ∧ u.IntFits .w32) := by
   obtain ⟨ks, δ, pph, hG⟩ := hP
   have huq : ∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∀ g k, (s.threads t).cont = .instr g :: k →
       g.site = g0.site → g = g0 :=
-    fun t _ g k hc hs => cta_uniq L (envV L M₀ c) M₀ W_all _ _ ⟨ks, δ, pph, hG⟩ t ⟨t₀, ht0⟩ g k g0 k0 hc hc0 hs
+    fun t _ g k hc hs => cta_uniq L (envV Lg M₀ c) M₀ W_all _ _ ⟨ks, δ, pph, hG⟩ t ⟨t₀, ht0⟩ g k g0 k0 hc hc0 hs
   have hkind : isLdmMma g0.instr = true := by rw [hg]; rfl
   obtain ⟨W, -, -, hWt⟩ := warp_lanes (by omega) hgrp ht0 hc0 hkind huq
   have hlane : ∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∃ kt st0 n0 r0 As Bs Cs,
       (s.threads t).cont = .instr g0 :: kt ∧ gemmS (ks t) = some st0 ∧ st0.cont = .instr g0 :: kt ∧
-      st0.regs.toSymRegs.DescribesVal (envV L M₀ c t) M₀ (s.threads t).th.regs ∧
-      st0.regs.toSymRegs.BaseReadsVal (envV L M₀ c t) M₀ (s.threads t).th ∧
+      st0.regs.toSymRegs.DescribesVal (envV Lg M₀ c t) M₀ (s.threads t).th.regs ∧
+      st0.regs.toSymRegs.BaseReadsVal (envV Lg M₀ c t) M₀ (s.threads t).th ∧
       ks t ∈ mmaPosL ∧ ph (ks t) = pph ∧ keyAt (ks t) = (g0.site, n0) ∧
-      OccIs (envV L M₀ c t) M₀ K g0.site st0.regs.toSymRegs n0 ∧ iex st0.regs g0 = some r0 ∧
+      OccIs (envV Lg M₀ c t) M₀ K g0.site st0.regs.toSymRegs n0 ∧ iex st0.regs g0 = some r0 ∧
       mmaL.lookup (g0.site, n0) = some (As, Bs, Cs) ∧ a.length = As.length ∧ b.length = Bs.length ∧
       cr.length = Cs.length := by
     intro t ht
@@ -305,16 +305,16 @@ theorem mma_data
     exact mma_uniq hk hk₀ (by rw [hkey, hkey₀]) (by rw [hph, hph₀])
   -- each lane: at the common place and occurrence, its operands as the valuation's items
   have hops : ∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∃ st0 As Bs Cs,
-      st0.regs.toSymRegs.DescribesVal (envV L M₀ c t) M₀ (s.threads t).th.regs ∧
-      gemmS kst = some st0 ∧ OccIs (envV L M₀ c t) M₀ K g0.site st0.regs.toSymRegs n₀ ∧
+      st0.regs.toSymRegs.DescribesVal (envV Lg M₀ c t) M₀ (s.threads t).th.regs ∧
+      gemmS kst = some st0 ∧ OccIs (envV Lg M₀ c t) M₀ K g0.site st0.regs.toSymRegs n₀ ∧
       mmaL.lookup (g0.site, n₀) = some (As, Bs, Cs) ∧ a.length = As.length ∧ b.length = Bs.length ∧
       cr.length = Cs.length ∧
-      (∀ j (x : Reg B32), a[j]? = some x → (st0.regs.toSymRegs.get B32 x.idx).evalVal (envV L M₀ c t) M₀ =
-        envV L M₀ c t (tcVar g0.site 7 j n₀)) ∧
-      (∀ j (x : Reg B32), b[j]? = some x → (st0.regs.toSymRegs.get B32 x.idx).evalVal (envV L M₀ c t) M₀ =
-        envV L M₀ c t (tcVar g0.site 8 j n₀)) ∧
-      (∀ j (x : Reg B32), cr[j]? = some x → (st0.regs.toSymRegs.get B32 x.idx).evalVal (envV L M₀ c t) M₀ =
-        envV L M₀ c t (tcVar g0.site 9 j n₀)) := by
+      (∀ j (x : Reg B32), a[j]? = some x → (st0.regs.toSymRegs.get B32 x.idx).evalVal (envV Lg M₀ c t) M₀ =
+        envV Lg M₀ c t (tcVar g0.site 7 j n₀)) ∧
+      (∀ j (x : Reg B32), b[j]? = some x → (st0.regs.toSymRegs.get B32 x.idx).evalVal (envV Lg M₀ c t) M₀ =
+        envV Lg M₀ c t (tcVar g0.site 8 j n₀)) ∧
+      (∀ j (x : Reg B32), cr[j]? = some x → (st0.regs.toSymRegs.get B32 x.idx).evalVal (envV Lg M₀ c t) M₀ =
+        envV Lg M₀ c t (tcVar g0.site 9 j n₀)) := by
     intro t ht
     obtain ⟨kt, st0, n0, r0, As, Bs, Cs, _, hS0, hsc, hr0, _, _, _, hkey, hocc0, hie, hl, hla, hlb, hlc⟩ :=
       hlane t ht
@@ -333,7 +333,7 @@ theorem mma_data
     simp only [Bool.and_eq_true, beq_iff_eq] at hc
     exact ⟨by omega, by omega, by omega⟩
   set i₀ : Fin 128 := ⟨t₀, ht0⟩ with hi₀
-  refine ⟨fragA L M₀ c i₀ g0.site n₀, fragB L M₀ c i₀ g0.site n₀, fragC L M₀ c i₀ g0.site n₀,
+  refine ⟨fragA Lg M₀ c i₀ g0.site n₀, fragB Lg M₀ c i₀ g0.site n₀, fragC Lg M₀ c i₀ g0.site n₀,
     ?_, ?_, ?_, ?_⟩
   · -- A
     intro t ht e he
@@ -342,7 +342,7 @@ theorem mma_data
     have hx' : a[e / 2]? = some a[e / 2] := List.getElem?_eq_getElem hx
     have hAs : opTerm 7 (e / 2) (As, Bs, Cs) = some As[e / 2] := by
       simp only [opTerm, if_true]; exact List.getElem?_eq_getElem (by omega)
-    obtain ⟨u, hu, hel⟩ := envV_opAB L M₀ c hMb t g0.site n₀ 7 (e / 2) (by omega) hl hAs
+    obtain ⟨u, hu, hel⟩ := envV_opAB Lg M₀ c hMb t g0.site n₀ 7 (e / 2) (by omega) hl hAs
     have hev := ha (e / 2) a[e / 2] hx'
     rw [hu] at hev
     obtain ⟨hag, hfit⟩ := (hr0 B32 a[e / 2].idx).direct u hev
@@ -352,7 +352,7 @@ theorem mma_data
     obtain ⟨r, hr⟩ := hel (decide (e % 2 = 1))
     rw [hr]
     simp only [fragA, laneOf_self (show t.val / 32 = i₀.val / 32 from ht)]
-    rw [← envV_E1 L M₀ c t g0.site 7 (e / 2) n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
+    rw [← envV_E1 Lg M₀ c t g0.site 7 (e / 2) n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
       realOf_coe]
   · -- B
     intro t ht e he
@@ -362,7 +362,7 @@ theorem mma_data
     have hBs : opTerm 8 (e / 2) (As, Bs, Cs) = some Bs[e / 2] := by
       simp only [opTerm, show (8 : Nat) ≠ 7 by omega, if_false, if_true]
       exact List.getElem?_eq_getElem (by omega)
-    obtain ⟨u, hu, hel⟩ := envV_opAB L M₀ c hMb t g0.site n₀ 8 (e / 2) (by omega) hl hBs
+    obtain ⟨u, hu, hel⟩ := envV_opAB Lg M₀ c hMb t g0.site n₀ 8 (e / 2) (by omega) hl hBs
     have hev := hb (e / 2) b[e / 2] hx'
     rw [hu] at hev
     obtain ⟨hag, hfit⟩ := (hr0 B32 b[e / 2].idx).direct u hev
@@ -372,14 +372,14 @@ theorem mma_data
     obtain ⟨r, hr⟩ := hel (decide (e % 2 = 1))
     rw [hr]
     simp only [fragB, laneOf_self (show t.val / 32 = i₀.val / 32 from ht)]
-    rw [← envV_E1 L M₀ c t g0.site 8 (e / 2) n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
+    rw [← envV_E1 Lg M₀ c t g0.site 8 (e / 2) n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, hr,
       realOf_coe]
   · -- C
     intro t ht e he
     obtain ⟨st0, As, Bs, Cs, hr0, -, -, hl, -, -, hlc, -, -, hc⟩ := hops t ht
     have hx : e < cr.length := by omega
     have hx' : cr[e]? = some cr[e] := List.getElem?_eq_getElem hx
-    have hu := envV_opC L M₀ c t g0.site n₀ e hl he
+    have hu := envV_opC Lg M₀ c t g0.site n₀ e hl he
     have hev := hc e cr[e] hx'
     rw [hu] at hev
     obtain ⟨hag, -⟩ := (hr0 B32 cr[e].idx).direct _ hev
@@ -387,7 +387,7 @@ theorem mma_data
     have hreg : (s.threads t).th.regs.get cr[e] = (s.threads t).th.regs.get (⟨cr[e].idx⟩ : Reg B32) := rfl
     rw [hreg, ← hag.ofVal_eq (F := .fp32) (by decide), ofVal_zero]
     simp only [fragC, laneOf_self (show t.val / 32 = i₀.val / 32 from ht)]
-    rw [← envV_E1 L M₀ c t g0.site 9 e n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, ofVal_zero,
+    rw [← envV_E1 Lg M₀ c t g0.site 9 e n₀ (by omega) (by omega) (by omega) (by omega), hu, Option.getD_some, ofVal_zero,
       realOf_coe]
   · -- the products
     intro i hi s0 hs0 m hocc j v hjv u hu
@@ -399,13 +399,13 @@ theorem mma_data
     subst hm
     have hj : j < 4 := by
       have := (List.getElem?_eq_some_iff.mp hjv).1; simpa using this
-    rw [envV_prod L M₀ c i _ j _ (by omega), Option.some.injEq] at hu
+    rw [envV_prod Lg M₀ c i _ j _ (by omega), Option.some.injEq] at hu
     simp only [List.getElem?_map, List.getElem?_range hj, Option.map_some, Option.some.injEq] at hjv
     subst hu; subst hjv
     have hw : laneOf i = laneOf i₀ := laneOf_warp hi
-    have e1 : fragA L M₀ c i g0.site m = fragA L M₀ c i₀ g0.site m := by unfold fragA; rw [hw]
-    have e2 : fragB L M₀ c i g0.site m = fragB L M₀ c i₀ g0.site m := by unfold fragB; rw [hw]
-    have e3 : fragC L M₀ c i g0.site m = fragC L M₀ c i₀ g0.site m := by unfold fragC; rw [hw]
+    have e1 : fragA Lg M₀ c i g0.site m = fragA Lg M₀ c i₀ g0.site m := by unfold fragA; rw [hw]
+    have e2 : fragB Lg M₀ c i g0.site m = fragB Lg M₀ c i₀ g0.site m := by unfold fragB; rw [hw]
+    have e3 : fragC Lg M₀ c i g0.site m = fragC Lg M₀ c i₀ g0.site m := by unfold fragC; rw [hw]
     rw [e1, e2, e3]
     exact ⟨.refl _ _, trivial⟩
 end Mma

@@ -112,14 +112,14 @@ theorem ld_uniq {k k' : Nat} (hk : k ∈ ldmPosL) (hk' : k' ∈ ldmPosL) (hs : (
   exact this (by rw [hs, hp])
 
 section Lane
-variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
+variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
   {src dst : Fin 128 → Nat → Nat}
 
 /-- A thread at an instruction stands at its invariant's place in the trace. -/
 theorem tinv_at {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
-    (hG : GInv L (envV L M₀ c) M₀ W_all src dst ths loc ks δ p) (t : Fin 128) {g : GInstr} {k : List Stmt}
+    (hG : GInv L (envV Lg M₀ c) M₀ W_all src dst ths loc ks δ p) (t : Fin 128) {g : GInstr} {k : List Stmt}
     (hc : (ths t).cont = .instr g :: k) :
-    TInv L t.val (envV L M₀ c t) M₀ iex decAll gemmS (W_all t) (ks t) (fun _ => True) (ths t) := by
+    TInv L t.val (envV Lg M₀ c t) M₀ iex decAll gemmS (W_all t) (ks t) (fun _ => True) (ths t) := by
   rcases hG.pos t with ⟨-, h0⟩ | hT
   · rw [hc] at h0
     have hb : body = .instr g := (List.cons.inj h0).1.symm
@@ -132,15 +132,15 @@ set_option maxRecDepth 20000 in
 /-- A running thread at an `ldmatrix`: its place is an `ldmatrix` place of the phase, keyed by the
 instruction's site and its occurrence there. -/
 theorem lane_ld {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
-    (hG : GInv L (envV L M₀ c) M₀ W_all src dst ths loc ks δ p) (t : Fin 128) {g : GInstr} {k : List Stmt}
+    (hG : GInv L (envV Lg M₀ c) M₀ W_all src dst ths loc ks δ p) (t : Fin 128) {g : GInstr} {k : List Stmt}
     {ds : List (Reg B32)} {a : Address B32}
     (hc : (ths t).cont = .instr g :: k) (hrun : (ths t).th.status = .running)
     (hg : g.instr = .ldmatrix false ds a) :
     ∃ st0 n0 r0, gemmS (ks t) = some st0 ∧ st0.cont = .instr g :: k ∧
-      st0.regs.toSymRegs.DescribesVal (envV L M₀ c t) M₀ (ths t).th.regs ∧
-      st0.regs.toSymRegs.BaseReadsVal (envV L M₀ c t) M₀ (ths t).th ∧
+      st0.regs.toSymRegs.DescribesVal (envV Lg M₀ c t) M₀ (ths t).th.regs ∧
+      st0.regs.toSymRegs.BaseReadsVal (envV Lg M₀ c t) M₀ (ths t).th ∧
       ks t ∈ ldmPosL ∧ ph (ks t) = p ∧ keyAt (ks t) = (g.site, n0) ∧
-      OccIs (envV L M₀ c t) M₀ K g.site st0.regs.toSymRegs n0 ∧ iex st0.regs g = some r0 := by
+      OccIs (envV Lg M₀ c t) M₀ K g.site st0.regs.toSymRegs n0 ∧ iex st0.regs g = some r0 := by
   obtain ⟨st0, hS0, hcont, hr0, hb0, -, -⟩ := tinv_at hG t hc
   have hsc : st0.cont = .instr g :: k := by rw [← hcont, hc]
   obtain ⟨hk, htab, -, hkd⟩ := head_info hS0 hsc
@@ -157,7 +157,7 @@ theorem lane_ld {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : 
 end Lane
 
 section Ldm
-variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
+variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
   {R_env : Fin 128 → Nat → Width → Prop}
 
 set_option maxRecDepth 20000 in
@@ -165,12 +165,12 @@ set_option maxRecDepth 20000 in
 theorem ldm_data (hcl : L.clustered = false)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
     (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmS k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
-      SymStmtT L i.val (envV L M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
+      SymStmtT L i.val (envV Lg M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
     (s : SCTAConfig 𝕜 128) (σ : Fin 128 → Nat × (SymGlobalWrite → Prop))
     (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ht0 : t₀ < 128) (g0 : GInstr) (k0 : List Stmt)
     (ds : List (Reg B32)) (a : Address B32)
-    (hinv : ∀ i, TInv L i.val (envV L M₀ c i) M₀ iex decAll gemmS (W_all i) (σ i).1 (σ i).2 (s.threads i))
-    (hP : PInv L (envV L M₀ c) M₀ W_all (fun o q => srcN o.val q) (fun o q => dstN o.val q) s.threads
+    (hinv : ∀ i, TInv L i.val (envV Lg M₀ c i) M₀ iex decAll gemmS (W_all i) (σ i).1 (σ i).2 (s.threads i))
+    (hP : PInv L (envV Lg M₀ c) M₀ W_all (fun o q => srcN o.val q) (fun o q => dstN o.val q) s.threads
       s.sh.toCTALocal)
     (hgrp : group s.laneState t₀ = .ok (some ws))
     (hc0 : (s.threads ⟨t₀, ht0⟩).cont = .instr g0 :: k0) (hg : g0.instr = .ldmatrix false ds a)
@@ -179,23 +179,23 @@ theorem ldm_data (hcl : L.clustered = false)
     (hp : ∀ j, j < 32 → L.sharedCell (t₀ / 32 * 32 + j) false (q j) = some (p j))
     (hv : ∀ j, j < 32 → ∀ c, c < 8 → s.sh.shared.load (p j + 2 * c) .w16 = some (V j c)) :
     ∀ i : Fin 128, i.val / 32 = t₀ / 32 → ∀ s0, gemmS (σ i).1 = some s0 →
-      ∀ m, OccIs (envV L M₀ c i) M₀ K g0.site s0.regs.toSymRegs m →
+      ∀ m, OccIs (envV Lg M₀ c i) M₀ K g0.site s0.regs.toSymRegs m →
       ∀ j v, ((List.range 4).map (ldx4Val V (i.val % 32)))[j]? = some v →
-      ∀ u, envV L M₀ c i (tcVar g0.site 4 j m) = some u → Val.Agree .w32 u v ∧ u.IntFits .w32 := by
+      ∀ u, envV Lg M₀ c i (tcVar g0.site 4 j m) = some u → Val.Agree .w32 u v ∧ u.IntFits .w32 := by
   intro i hi s0 hs0 m hocc j v hjv u hu
   obtain ⟨ks, δ, pph, hG⟩ := hP
   have huq : ∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∀ g k, (s.threads t).cont = .instr g :: k →
       g.site = g0.site → g = g0 :=
-    fun t _ g k hc hs => cta_uniq L (envV L M₀ c) M₀ W_all _ _ ⟨ks, δ, pph, hG⟩ t ⟨t₀, ht0⟩ g k g0 k0 hc hc0 hs
+    fun t _ g k hc hs => cta_uniq L (envV Lg M₀ c) M₀ W_all _ _ ⟨ks, δ, pph, hG⟩ t ⟨t₀, ht0⟩ g k g0 k0 hc hc0 hs
   have hkind : isLdmMma g0.instr = true := by rw [hg]; rfl
   obtain ⟨W, -, -, hWt⟩ := warp_lanes (by omega) hgrp ht0 hc0 hkind huq
   -- the lanes' common place
   have hlane : ∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∃ kt st0 n0 r0, (s.threads t).cont = .instr g0 :: kt ∧
       gemmS (ks t) = some st0 ∧ st0.cont = .instr g0 :: kt ∧
-      st0.regs.toSymRegs.DescribesVal (envV L M₀ c t) M₀ (s.threads t).th.regs ∧
-      st0.regs.toSymRegs.BaseReadsVal (envV L M₀ c t) M₀ (s.threads t).th ∧
+      st0.regs.toSymRegs.DescribesVal (envV Lg M₀ c t) M₀ (s.threads t).th.regs ∧
+      st0.regs.toSymRegs.BaseReadsVal (envV Lg M₀ c t) M₀ (s.threads t).th ∧
       ks t ∈ ldmPosL ∧ ph (ks t) = pph ∧ keyAt (ks t) = (g0.site, n0) ∧
-      OccIs (envV L M₀ c t) M₀ K g0.site st0.regs.toSymRegs n0 ∧ iex st0.regs g0 = some r0 := by
+      OccIs (envV Lg M₀ c t) M₀ K g0.site st0.regs.toSymRegs n0 ∧ iex st0.regs g0 = some r0 := by
     intro t ht
     obtain ⟨-, ⟨kt, hct⟩, hrun⟩ := hWt t ht
     obtain ⟨st0, n0, r0, h⟩ := lane_ld hG t hct hrun hg
@@ -209,9 +209,9 @@ theorem ldm_data (hcl : L.clustered = false)
   -- every lane's occurrence is the place's
   have hocc_lane : ∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∃ kt st0 r0, (s.threads t).cont = .instr g0 :: kt ∧
       gemmS kst = some st0 ∧ st0.cont = .instr g0 :: kt ∧
-      st0.regs.toSymRegs.DescribesVal (envV L M₀ c t) M₀ (s.threads t).th.regs ∧
-      st0.regs.toSymRegs.BaseReadsVal (envV L M₀ c t) M₀ (s.threads t).th ∧
-      OccIs (envV L M₀ c t) M₀ K g0.site st0.regs.toSymRegs n₀ ∧ iex st0.regs g0 = some r0 := by
+      st0.regs.toSymRegs.DescribesVal (envV Lg M₀ c t) M₀ (s.threads t).th.regs ∧
+      st0.regs.toSymRegs.BaseReadsVal (envV Lg M₀ c t) M₀ (s.threads t).th ∧
+      OccIs (envV Lg M₀ c t) M₀ K g0.site st0.regs.toSymRegs n₀ ∧ iex st0.regs g0 = some r0 := by
     intro t ht
     obtain ⟨kt, st0, n0, r0, hct, hS0, hsc, hr0, hb0, -, -, hkey, hocc0, hie⟩ := hlane t ht
     rw [hsame t ht] at hS0 hkey
@@ -253,7 +253,7 @@ theorem ldm_data (hcl : L.clustered = false)
     have hkey' : keyAt (ldmPosL.getD pi 0) = (g0.site, n') := by rw [hpik, hkey₀]
     obtain ⟨A, hA⟩ : ∃ A, ldmL.lookup (g0.site, n') = some A := by
       obtain ⟨m1, A, hm1, hl1⟩ := iex_ldm hie hg (guard_none hS0 hsc)
-      have : m1 = n' := occIs_uniq (occOf_sound (envV := envV L M₀ c t) (M₀ := M₀) hm1) hocc0
+      have : m1 = n' := occIs_uniq (occOf_sound (envV := envV Lg M₀ c t) (M₀ := M₀) hm1) hocc0
       subst this
       exact ⟨A, hl1⟩
     have hAc := List.all_eq_true.mp ldmLOK_ok _ (lookup_mem hA)
@@ -281,7 +281,7 @@ theorem ldm_data (hcl : L.clustered = false)
   have hvj : v = ldx4Val V (i.val % 32) j := by
     simp only [List.getElem?_map, List.getElem?_range hj, Option.map_some, Option.some.injEq] at hjv
     exact hjv.symm
-  rw [envV_ldm L M₀ c i _ j m (by omega), Option.some.injEq] at hu
+  rw [envV_ldm Lg M₀ c i _ j m (by omega), Option.some.injEq] at hu
   subst hu; subst hvj
   have hl := Nat.mod_lt i.val (show 32 > 0 by omega)
   have heq : ldmV M₀ i.val g0.site j m = ldx4Val V (i.val % 32) j := by

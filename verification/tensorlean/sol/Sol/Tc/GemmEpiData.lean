@@ -147,7 +147,7 @@ end Items
 /-! ## The loads -/
 
 section Shl
-variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
+variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
   {src dst : Fin 128 → Nat → Nat}
 
 theorem partAt_fits {w u : Val 𝕜} {h : Nat} (hf : w.IntFits .w64) (hp : w.partAt 1 h = some u) : u.IntFits .w32 := by
@@ -164,10 +164,10 @@ theorem partAt_fits {w u : Val 𝕜} {h : Nat} (hf : w.IntFits .w64) (hp : w.par
 /-- The epilogue's shared loads (`hshl`): each load element reads the half of the stored pair the
 valuation gives it. -/
 theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 128)
-    (hP : PInv L (envV L M₀ c) M₀ W_all src dst s.threads s.sh.toCTALocal)
+    (hP : PInv L (envV Lg M₀ c) M₀ W_all src dst s.threads s.sh.toCTALocal)
     (hrun : (s.threads i).th.status = .running) (gi : GInstr) (k : List Stmt)
     (hc : (s.threads i).cont = .instr gi :: k) :
-    ShLoadAt L i.val (envV L M₀ c i) gi (s.threads i).th s.sh := by
+    ShLoadAt L i.val (envV Lg M₀ c i) gi (s.threads i).th s.sh := by
   obtain ⟨ks, δ, p, hG⟩ := hP
   obtain ⟨st, hS, hcont, hr, hb, -, -⟩ := tinv_at hG i hc
   have hsc : st.cont = .instr gi :: k := by rw [← hcont, hc]
@@ -185,13 +185,13 @@ theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 
   obtain ⟨-, -, hAt, hev⟩ := ldv_entry hA
   obtain ⟨x, hx, hx0⟩ := hev i.val i.isLt
   have hpx : x = (pa : ℤ) := by
-    have hu' : (st.regs.toSymRegs.addr a).evalVal (envV L M₀ c i) M₀ = some (.int x) := by
-      rw [PureRegs.toSymRegs_addr, haddrEq, evalVal_of_isTidOnly (envV_tid L M₀ c i) hAt, hx]; rfl
+    have hu' : (st.regs.toSymRegs.addr a).evalVal (envV Lg M₀ c i) M₀ = some (.int x) := by
+      rw [PureRegs.toSymRegs_addr, haddrEq, evalVal_of_isTidOnly (envV_tid Lg M₀ c i) hAt, hx]; rfl
     have hint : isIntOnly (fun v => v == .tid) (st.regs.toSymRegs.addr a) = true := by
       rw [PureRegs.toSymRegs_addr, haddrEq]
       rw [haddrEq] at htot
       exact isIntOnly_tid hAt (isIntOnly_of_isTotalInt htot)
-    have hvar : DefIntSound (envV L M₀ c i) (fun v => v == .tid) := by
+    have hvar : DefIntSound (envV Lg M₀ c i) (fun v => v == .tid) := by
       intro v hv
       simp only [beq_iff_eq] at hv
       subst hv
@@ -226,11 +226,11 @@ theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 
     · omega
   obtain ⟨a₀, v₀, hA₀, hrd, hnear, -, hval₀⟩ := hG.epi o _ hsq hko
   rw [hsite'] at hA₀ hval₀
-  obtain ⟨-, -, hsa⟩ := envV_stAddr L M₀ c hA₀
+  obtain ⟨-, -, hsa⟩ := envV_stAddr Lg M₀ c hA₀
   have hbase : a₀ = (q + 4 * j) - (q + 4 * j) % 8 := by rw [← hsa]; exact hstAe
   have hal₀ : a₀ % 8 = 0 := by rw [← hsa]; exact st_al o.isLt (by omega) (by omega)
   -- the element's item
-  rw [envV_ldEl L M₀ c i hs1 hs2 hj, ← hli, hpl] at hu
+  rw [envV_ldEl Lg M₀ c i hs1 hs2 hj, ← hli, hpl] at hu
   have ho' : (⟨e / 16 % 128, Nat.mod_lt _ (by omega)⟩ : Fin 128) = o := Fin.ext (by simp only [ho]; omega)
   rw [ho'] at hu
   obtain ⟨w, hwv, hpart⟩ := Option.bind_eq_some_iff.mp hu

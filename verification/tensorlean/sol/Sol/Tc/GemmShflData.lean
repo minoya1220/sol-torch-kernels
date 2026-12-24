@@ -42,24 +42,24 @@ theorem pairs_shfl {i : Instr} {mode : ShflMode} {d : Reg B32} {p : Option (Reg 
   cases i <;> simp_all [Instr.pairs, isShfl]
 
 section Shfl
-variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
+variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {W_all : Fin 128 → List SymGlobalWrite}
   {R_env : Fin 128 → Nat → Width → Prop}
 
 set_option maxRecDepth 20000 in
 /-- The shuffle data fact. -/
 theorem shfl_data
     (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmS k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
-      SymStmtT L i.val (envV L M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
+      SymStmtT L i.val (envV Lg M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
     (s : SCTAConfig 𝕜 128) (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ht0 : t₀ < 128) (g0 : GInstr)
     (k0 : List Stmt) (d : Reg B32) (a : Operand B32) (z : Int)
-    (hP : PInv L (envV L M₀ c) M₀ W_all (fun o q => srcN o.val q) (fun o q => dstN o.val q) s.threads
+    (hP : PInv L (envV Lg M₀ c) M₀ W_all (fun o q => srcN o.val q) (fun o q => dstN o.val q) s.threads
       s.sh.toCTALocal)
     (hgrp : group s.laneState t₀ = .ok (some ws))
     (hc0 : (s.threads ⟨t₀, ht0⟩).cont = .instr g0 :: k0) (hg : g0.instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z)) :
     (∀ t : Fin 128, t.val / 32 = t₀ / 32 → ∀ g k, (s.threads t).cont = .instr g :: k →
       g.instr.collective?.isSome = true → g = g0) ∧
     (∀ t : Fin 128, t.val / 32 = t₀ / 32 → (s.threads t).th.status ≠ .exited ∧ (s.threads t).cont ≠ []) ∧
-    ∀ (hb : t₀ / 32 * 32 < 128) (i : Fin 128), i.val / 32 = t₀ / 32 → ∀ u, envV L M₀ c i (.warpValue g0.site 0 0) = some u →
+    ∀ (hb : t₀ / 32 * 32 < 128) (i : Fin 128), i.val / 32 = t₀ / 32 → ∀ u, envV Lg M₀ c i (.warpValue g0.site 0 0) = some u →
       Val.Agree .w32 u ((s.threads ⟨t₀ / 32 * 32, hb⟩).th.eval a) ∧ u.IntFits .w32 := by
   have hP' := hP
   obtain ⟨ks, δ, pph, hG⟩ := hP'
@@ -105,7 +105,7 @@ theorem shfl_data
   -- every lane of the warp waits at the shuffle
   have hsh : w₀.instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) := by rw [hw₀, hg]
   have hz : z % 2 ^ 32 = 2 ^ 32 - 1 := by
-    rcases cta_coll L (envV L M₀ c) M₀ W_all _ _ hP ⟨t₀, ht0⟩ g0 k0 hc0 hcol0 with hok | ⟨d', a', z', hg', hz'⟩
+    rcases cta_coll L (envV Lg M₀ c) M₀ W_all _ _ hP ⟨t₀, ht0⟩ g0 k0 hc0 hcol0 with hok | ⟨d', a', z', hg', hz'⟩
     · rcases tcCollOK_cases hok with ⟨_, _, h, _⟩ | ⟨_, _, _, _, h, _⟩ | ⟨_, _, h⟩ <;> rw [hg] at h <;> cases h
     · rw [hg] at hg'; cases hg'; exact hz'
   have hmask : w₀.mask = some (2 ^ 32 - 1) := by
@@ -147,7 +147,7 @@ theorem shfl_data
     have hsg : isShfl g.instr = true := pairs_shfl hpw
     obtain ⟨st1, hS1, hcont1, -, -, -, -⟩ := tinv_at hG t hc
     obtain ⟨-, -, hmem1, -⟩ := head_info hS1 (by rw [← hcont1, hc])
-    exact cta_uniq L (envV L M₀ c) M₀ W_all _ _ hP t ⟨t₀, ht0⟩ g k g0 k0 hc hc0
+    exact cta_uniq L (envV Lg M₀ c) M₀ W_all _ _ hP t ⟨t₀, ht0⟩ g k g0 k0 hc hc0
       (by rw [shfl_site hmem1 hsg, hsite])
   refine ⟨hcol, hnoex, fun hb i _ u hu => ?_⟩
   -- lane 0's operand reads as 0
