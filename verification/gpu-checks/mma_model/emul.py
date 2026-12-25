@@ -68,7 +68,8 @@ def fda(c, ce, prods, F, rn=False, exp_true=False):
     return round_f32(s, rn)
 
 VARIANTS = ['model F25 RZ'] + [f'F{F} RZ' for F in (22, 23, 24, 26, 27, 28)] + \
-    ['F25 RN', 'F25 RZ true-exp', 'F25 RZ chunks of 8', 'F25 RZ chunks of 4', 'exact RZ', 'exact RN']
+    ['F25 RN', 'F25 RZ true-exp', 'F25 RZ chunks of 8', 'F25 RZ chunks of 4', 'exact RZ', 'exact RN',
+     'F25 RZ out-FTZ', 'F25 RZ in-FTZ', 'F25 RZ no-subnormal-sum']
 
 def variant(name, c, ce, prods):
     if name == 'model F25 RZ':
@@ -87,24 +88,53 @@ def variant(name, c, ce, prods):
                 return acc
             ae = max(ilog2(acc), -126) if acc != 0 else -126
         return acc
+    if name == 'F25 RZ out-FTZ':
+        r = fda(c, ce, prods, 25)
+        return 0 if not isinstance(r, tuple) and r != 0 and abs(r) < 1 << (S - 126) else r
+    if name == 'F25 RZ in-FTZ':
+        return fda(c, ce, [(v, e) if v == 0 or abs(v) >= 1 << (S - 252) else (0, e) for v, e in prods], 25)
+    if name == 'F25 RZ no-subnormal-sum':  # terms cut to 2^(emax-25) but never finer than 2^-149
+        terms = [(c, ce)] if c != 0 else []
+        terms += [(v, e) for v, e in prods if v != 0]
+        if not terms:
+            return 0
+        emax = max(e for _, e in terms)
+        s_ = sum(trunc(v, max(emax - 25, -149)) for v, _ in terms)
+        return round_f32(s_)
     if name == 'exact RZ':
         return fda(c, ce, prods, None)
     if name == 'exact RN':
         return fda(c, ce, prods, None, rn=True)
     raise ValueError(name)
 
+def show(x):
+    if isinstance(x, tuple):
+        return str(x)
+    if x == 0:
+        return '0'
+    from fractions import Fraction
+    return f'{float(Fraction(x, 1 << S)):.9e} = {abs(x) >> (abs(x) & -abs(x)).bit_length() - 1} * 2^{(abs(x) & -abs(x)).bit_length() - 1 - S}' + (' (neg)' if x < 0 else '')
+
 def check_mma(args):
     w, A, B, C, D = args
     a = [dec_bf16(x) for x in A]; b = [dec_bf16(x) for x in B]
-    out = []
+    out = []; miss = []
     for i in range(16):
         for j in range(8):
             prods = [(a[i * 16 + k][0] * b[j * 16 + k][0] >> S, a[i * 16 + k][1] + b[j * 16 + k][1]) for k in range(16)]
             c, ce = dec_f32(C[i * 8 + j])
             dg = dec_f32(D[i * 8 + j])
             got = dg if isinstance(dg[0], str) else dg[0]
-            out.append([variant(v, c, ce, prods) == got for v in VARIANTS])
-    return w, out
+            vals = [variant(v, c, ce, prods) for v in VARIANTS]
+            row = [x == got for x in vals]
+            out.append(row)
+            if not row[0]:
+                miss.append({'w': w, 'i': i, 'j': j, 'A': [f'{x:04x}' for x in A[i * 16:(i + 1) * 16]],
+                             'B': [f'{x:04x}' for x in B[j * 16:(j + 1) * 16]], 'C': f'{C[i * 8 + j]:08x}',
+                             'gpu': f'{D[i * 8 + j]:08x}', 'gpu_val': show(got), 'model': show(vals[0]),
+                             'exact': show(sum(v for v, _ in prods) + c),
+                             'matches': [VARIANTS[k] for k, ok in enumerate(row) if ok]})
+    return w, out, miss
 
 def main(d):
     A = array.array('H'); B = array.array('H'); C = array.array('I'); D = array.array('I')
@@ -115,9 +145,10 @@ def main(d):
     n = len(cats)
     jobs = [(w, A[w * 256:(w + 1) * 256], B[w * 128:(w + 1) * 128], C[w * 128:(w + 1) * 128], D[w * 128:(w + 1) * 128]) for w in range(n)]
     tally = {}
-    first_miss = {}
+    first_miss = {}; misses = []
     with Pool() as p:
-        for w, out in p.imap_unordered(check_mma, jobs, chunksize=8):
+        for w, out, miss in p.imap_unordered(check_mma, jobs, chunksize=8):
+            misses += miss
             t = tally.setdefault(cats[w], [0] * (len(VARIANTS) + 1))
             for e, row in enumerate(out):
                 t[-1] += 1
@@ -126,6 +157,8 @@ def main(d):
                 if not row[0] and cats[w] not in first_miss:
                     first_miss[cats[w]] = (w, e // 8, e % 8)
     res = {'variants': VARIANTS, 'tally': tally, 'first_model_miss': first_miss}
+    with open(f'{d}/misses.json', 'w') as f:
+        json.dump(sorted(misses, key=lambda m: (m['w'], m['i'], m['j'])), f, indent=0)
     print(json.dumps(res, indent=1))
     tot = [sum(t[v] for t in tally.values()) for v in range(len(VARIANTS) + 1)]
     print('ALL', {v: f'{tot[i]}/{tot[-1]}' for i, v in enumerate(VARIANTS)})
