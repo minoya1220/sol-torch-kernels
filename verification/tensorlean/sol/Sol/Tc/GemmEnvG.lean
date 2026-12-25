@@ -44,7 +44,8 @@ def w0 (a : Nat → Int) (M₀ : Mem 𝕜) (i s p : Nat) : Option (Val 𝕜) :=
   else if p % 16 = 12 ∧ p / 16 % 16 = 0 then (cpaL.lookup (s, p / 256)).map fun x => .int x.2.2
   else none
 
-/-- The launch's symbol values for CTA `c`: its index, the tiles after it, the base addresses / 16. -/
+/-- The launch's symbol values for CTA `c`: its index, the tiles after it, the base addresses / 16,
+its batch and the batches after it. -/
 def aOf (L : Launch 𝕜) (c : Fin L.nctaid.size) : Nat → Int := fun j =>
   match j with
   | 0 => (L.nctaid.pos c.val).x
@@ -53,7 +54,10 @@ def aOf (L : Launch 𝕜) (c : Fin L.nctaid.size) : Nat → Int := fun j =>
   | 3 => (L.nctaid.y : Int) - 1 - (L.nctaid.pos c.val).y
   | 4 => (MemRead.intAt? L.param 0 .w64).getD 0 / 16
   | 5 => (MemRead.intAt? L.param 32 .w64).getD 0 / 16
-  | _ => (MemRead.intAt? L.param 64 .w64).getD 0 / 16
+  | 6 => (MemRead.intAt? L.param 64 .w64).getD 0 / 16
+  | 7 => (L.nctaid.pos c.val).z
+  | 8 => (L.nctaid.z : Int) - 1 - (L.nctaid.pos c.val).z
+  | _ => 0
 
 variable (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
 

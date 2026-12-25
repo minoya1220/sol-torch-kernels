@@ -21,8 +21,8 @@ set_option maxRecDepth 100000 in
 theorem cpaKeyOK_ok : cpaKeyOK = true := by decide +kernel
 
 /-- The A tile's base for the CTA (`pA + 2 · 256 · 64 cx`) and the B tile's (`pB + 2 · 256 · 64 cy`). -/
-def baseAP : Sol.Tc.Poly.Poly := add (scale 16 (atom 4)) (scale 32768 (atom 0))
-def baseBP : Sol.Tc.Poly.Poly := add (scale 16 (atom 5)) (scale 32768 (atom 1))
+def baseAP : Sol.Tc.Poly.Poly := add (scale 16 (atom 4)) (add (scale 32768 (atom 0)) (scale 32768 (mul mP (atom 7))))
+def baseBP : Sol.Tc.Poly.Poly := add (scale 16 (atom 5)) (add (scale 32768 (atom 1)) (scale 32768 (mul nP (atom 7))))
 def aBase (a : Nat → Int) : Nat := (eval a baseAP).toNat
 def bBase (a : Nat → Int) : Nat := (eval a baseBP).toNat
 
@@ -60,8 +60,10 @@ theorem srcTOK_ok : srcTOK = true := by decide +kernel
 
 theorem base_nonneg {a : Nat → Int} (ha : InB Bd a) : 0 ≤ eval a baseAP ∧ 0 ≤ eval a baseBP := by
   have h4 := (ha 4).1; have h5 := (ha 5).1; have h0 := (ha 0).1; have h1 := (ha 1).1
-  simp only [baseAP, baseBP, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_atom]
-  constructor <;> omega
+  have h2 := (ha 2).1; have h3 := (ha 3).1; have h7 := (ha 7).1
+  simp only [baseAP, baseBP, mP, nP, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_atom,
+    Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_const]
+  constructor <;> nlinarith
 
 /-- A copy's source: its tile's base plus the table's offset. -/
 theorem srcT_eq {a : Nat → Int} (ha : InB Bd a) {t i : Nat} (ht : t < 128) (hi : i < 32) :

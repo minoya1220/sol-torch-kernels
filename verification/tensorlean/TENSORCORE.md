@@ -331,17 +331,24 @@ separate error bound would state.
   addresses are the C tile's 2048 cells.
 - `GemmOut`: each write's value (`out_val`), coverage (`cover`), and `gemm_correct`.
 
-### Every launch of full tiles (2026-12-25)
+### Every launch of full tiles, with batches (2026-12-25)
 
 `Sol.Tc.GemmOutG.gemm_correct` states the same function for every launch in `LaunchG`: an
-`m × n × 1` grid of CTAs with `1 ≤ m, n ≤ 128`, `K = 256`, A row-major `64m × 256` at `pA`, B
-row-major `64n × 256` at `pB`, C row-major `64m × 64n` at `pC`, the three bases 16-byte aligned and
-below 2^40, the kernel's parameter bytes as `pvalL` lists them, one 128-thread block shape and no
-clusters. After any finished run, C's 4-byte cell at row `R`, columns `Cc` and `Cc + 1` (`Cc` even)
-holds the bf16 pair `CvalG R Cc`, `CvalG R (Cc + 1)`, with
-`CvalG R Cc = Σ_{k<256} A[R][k] · B[Cc][k]` read from global memory. Hypotheses: 16-bit loads fit 16
-bits; A and B hold finite bf16 values; cells disjoint and at most 8 bytes; A and B lie outside C;
+`m × n × l` grid of CTAs with `1 ≤ m, n, l ≤ 128`, `K = 256`, `l` batches stored one after another
+(A row-major `64m × 256` per batch at `pA`, B row-major `64n × 256` per batch at `pB`, C row-major
+`64m × 64n` per batch at `pC`), the three bases 16-byte aligned and below 2^40, the kernel's
+parameter bytes as `pvalL` lists them (batch strides `64m·K`, `64n·K`, `64m·64n` elements), one
+128-thread block shape and no clusters. After any finished run, batch `b`'s C cell at row `R`,
+columns `Cc` and `Cc + 1` (`Cc` even) holds the bf16 pair of row `R` of batch `b` of A against rows
+`Cc` and `Cc + 1` of batch `b` of B, `CvalG R' Cc' = Σ_{k<256} A[R'][k] · B[Cc'][k]` on the stacked
+rows `R' = 64 m b + R`, `Cc' = 64 n b + Cc`, read from global memory. Hypotheses: 16-bit loads fit
+16 bits; A and B hold finite bf16 values; cells disjoint and at most 8 bytes; A and B lie outside C;
 no cell straddles C's bounds. Standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
+
+Batches were added afterwards: two more symbols, the batch index `cz` and the batches after it
+`dz` (bound 127), with `ctaid.z` mapped to `cz`. The re-recorded trace's 17 stretches kept the same
+peak (12.9 GB). The grid module's write and copy-source checks grew past memory in one piece, so
+they run by quarters of the block in `GemmGridP0G` to `GemmGridP3G` (about 60 s and 9.6 GB each).
 
 How the one-tile proof was lifted:
 
@@ -357,28 +364,31 @@ How the one-tile proof was lifted:
   The address, valuation and side-condition modules (`GemmAddrG` to `GemmInstrG`) take the copy
   sources as polynomials; `gemmCtaFull` closes the CTA obligation for every CTA of a `LaunchG`
   launch.
-- `GemmGridG`: every output write is a 4-aligned polynomial inside C and every copy reads A or B,
+- `GemmGridDefG`, `GemmGridP0G` to `GemmGridP3G`, `GemmGridG`: every output write is a 4-aligned
+  polynomial inside C and every copy reads A or B,
   so `gemm_grid` holds for the whole grid. Distinct CTAs' writes are not checked to be disjoint;
   the final step uses instead that every write to a cell carries that cell's value.
-- `GemmFragG`: every copy source is a tile base (`pA + 32768 cx` or `pB + 32768 cy`) plus a
+- `GemmFragG`: every copy source is a tile base (`pA + 32768 (m cz + cx)` or `pB + 32768 (n cz + cy)`) plus a
   constant offset, so each `mma` product is row `RA + r` of the CTA's A tile against row
   `RB + c + 8 bo` of its B tile, as before.
 - `GemmOutTabG`, `GemmOutP0G` to `GemmOutP7G`, `GemmCoverG`: each output address is the polynomial
-  `pC + 2 (64n (64 cx + r) + 64 cy + c)` for its tile row `r` and column `c`, and the 2048 writes
+  `pC + 2 (64n (64 m cz + 64 cx + r) + 64 cy + c)` for its tile row `r` and column `c`, and the 2048 writes
   per CTA cover the tile's 2048 cells (each part about 40 s and 7.7 GB).
-- `GemmOutG`: `out_val`, `cover` and `gemm_correct`. The proof picks CTA `R/64 + m (Cc/64)` for
-  the cell, takes the write that `cover` gives, and reads the final cell through `gemm_grid`.
+- `GemmOutG`: `out_val`, `cover` and `gemm_correct`. The proof picks the CTA at
+  `(R/64, Cc/64, b)` for the cell, takes the write that `cover` gives, and reads the final cell through `gemm_grid`.
 
 ## What is left for the full GEMM proof, and its size
 
 1. **The CTA obligation**: done (`gemmCtaFull`, above).
 2. **The grid level**: done for the one launch (`gemm_grid`, above).
 3. **The functional statement**: done (`gemm_correct`, above).
-4. **Other launches**: done for every grid of full 64×64 tiles up to 128 × 128 CTAs with `K = 256`
-   (`GemmOutG.gemm_correct`, above). Not covered: other `K` (the loop trip count is fixed in the
-   trace), partial edge tiles, `nctaid.z > 1` (batches), and other block shapes. Other `K` means
-   making the trip count a symbol and proving the loop invariant once instead of unrolling 16
-   chunks; roughly the size of the polynomial lift again. Attention adds `ldmatrix.trans`,
+4. **Other launches**: done for every grid of full 64×64 tiles up to 128 × 128 × 128 CTAs with
+   `K = 256`, batches included (`GemmOutG.gemm_correct`, above). Not covered: other `K`, partial
+   edge tiles, other batch strides, and other block shapes. Other `K` needs a looped trace (one
+   checked loop body reused for each iteration, with a proof that the checker treats iterations
+   alike) in place of the unrolled 3,277-step trace: about 2 to 3 times the general-launch work.
+   Partial edge tiles need zero-filled copies (`cp.async` with a source size of 0) in the copy
+   model and per-thread branches at the final stores: about the general-launch work or more. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 
 ## Rebuild
@@ -391,7 +401,7 @@ Lean 4.34.1), then `tensorlean-async-reads.patch`, `tensorlean-cta-shared.patch`
 take about 70 s each and 2.5 GB). Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` one at a time
 (each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalibSwzMask`, `Sol.Tc.TcCalibBFrag` and
 `Sol.Tc.TcCalibAccReg` fail by design. For the general launch: build `Sol.Tc.GemmTrG00` …
-`Sol.Tc.GemmTrG16` one at a time, then `Sol.Tc.GemmOutP0G` … `Sol.Tc.GemmOutP7G` one at a time, then
-`Sol.Tc.GemmOutG`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
+`Sol.Tc.GemmTrG16` one at a time, then `Sol.Tc.GemmGridP0G` … `Sol.Tc.GemmGridP3G` and
+`Sol.Tc.GemmOutP0G` … `Sol.Tc.GemmOutP7G` one at a time, then `Sol.Tc.GemmOutG`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean` and
 `gen/gen_tc_kstep.py items.txt W S Sol/Tc/KStepW<W>S<S>.lean` for each warp and stage.

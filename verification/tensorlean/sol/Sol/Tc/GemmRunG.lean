@@ -13,11 +13,13 @@ and branch decisions `decAllG` come from the polynomial's constant value. -/
 namespace Sol.Tc.GemmRunG
 open Sol.Tc.Gemm Sol.Tc.GemmRun Sol.Tc.Poly
 
-/-- The symbols: 0 `cx`, 1 `cy`, 2 `dm`, 3 `dn`, 4 `pA / 16`, 5 `pB / 16`, 6 `pC / 16`. -/
-def Bd (i : Nat) : Nat := if i < 4 then 127 else 2 ^ 36
+/-- The symbols: 0 `cx`, 1 `cy`, 2 `dm`, 3 `dn`, 4 `pA / 16`, 5 `pB / 16`, 6 `pC / 16`, 7 `cz` (the
+batch), 8 `dz` (the batches after it). -/
+def Bd (i : Nat) : Nat := if i < 4 ∨ i = 7 ∨ i = 8 then 127 else 2 ^ 36
 
 def mP : Poly := add (atom 0) (add (const 1) (atom 2))
 def nP : Poly := add (atom 1) (add (const 1) (atom 3))
+def zP : Poly := add (atom 7) (add (const 1) (atom 8))
 
 def pvalG : Nat → Width → Option Poly
   | 0, .w64 => some (scale 16 (atom 4)) | 8, .w32 => some (scale 64 mP) | 12, .w32 => some (const KK)
@@ -31,7 +33,7 @@ def pvalG : Nat → Width → Option Poly
 /-- Variables other than the thread index. -/
 def vmap0 : Var → Option Poly
   | .param off w => pvalG off w
-  | .sreg .ctaidX => some (atom 0) | .sreg .ctaidY => some (atom 1) | .sreg .ctaidZ => some (const 0)
+  | .sreg .ctaidX => some (atom 0) | .sreg .ctaidY => some (atom 1) | .sreg .ctaidZ => some (atom 7)
   | .warpValue s 0 0 => if s = shflSite then some (const 0) else none
   | _ => none
 
@@ -52,7 +54,9 @@ def atomT : Nat → SymTerm
       (.app2 (.shr ⟨.s, .w32⟩) (.var (.param 40 .w32)) (.const 6)) (.const 1)) (.var (.sreg .ctaidY))
   | 4 => .app2 (.shr ⟨.u, .w64⟩) (.var (.param 0 .w64)) (.const 4)
   | 5 => .app2 (.shr ⟨.u, .w64⟩) (.var (.param 32 .w64)) (.const 4)
-  | _ => .app2 (.shr ⟨.u, .w64⟩) (.var (.param 64 .w64)) (.const 4)
+  | 6 => .app2 (.shr ⟨.u, .w64⟩) (.var (.param 64 .w64)) (.const 4)
+  | 7 => .var (.sreg .ctaidZ)
+  | _ => .var (.sreg .nctaidZ)
 
 def u64 : ITy := ⟨.u, .w64⟩
 

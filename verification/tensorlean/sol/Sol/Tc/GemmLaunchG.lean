@@ -47,7 +47,8 @@ def pvalL (m n pA pB pC : Nat) : Nat → Width → Option ℤ
 structure LaunchG (L : Launch 𝕜) (pA pB pC : Nat) : Prop where
   ntid : L.ntid = some block
   cluster : L.cluster = ⟨1, 1, 1⟩
-  nz : L.nctaid.z = 1
+  z1 : 1 ≤ L.nctaid.z
+  z2 : L.nctaid.z ≤ 128
   m1 : 1 ≤ L.nctaid.x
   m2 : L.nctaid.x ≤ 128
   n1 : 1 ≤ L.nctaid.y
@@ -78,7 +79,7 @@ theorem param_fits {off : Nat} {w : Width} {z : ℤ} (h : pvalL L.nctaid.x L.nct
 
 theorem launchFits : E.LaunchFits block L := by
   have hm := hF.m2; have hn := hF.n2
-  refine ⟨hF.ntid, rfl, by omega, by omega, by rw [hF.nz]; decide, fun p hp => Or.inl ?_⟩
+  refine ⟨hF.ntid, rfl, by omega, by omega, by have := hF.z2; omega, fun p hp => Or.inl ?_⟩
   simp only [E, ps, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hp
   have hmn : L.nctaid.x * L.nctaid.y ≤ 128 * 128 := Nat.mul_le_mul hm hn
   have hA := hF.pAlt; have hB := hF.pBlt; have hC := hF.pClt
@@ -89,14 +90,14 @@ theorem launchFits : E.LaunchFits block L := by
 
 /-- The symbols of CTA `c` are within their bounds. -/
 theorem inB_ok (c : Fin L.nctaid.size) : InB Bd (aOf L c) := by
-  obtain ⟨hx, hy, -⟩ := dim3_pos_lt c.isLt
-  have hm := hF.m2; have hn := hF.n2
+  obtain ⟨hx, hy, hz⟩ := dim3_pos_lt c.isLt
+  have hm := hF.m2; have hn := hF.n2; have hzz := hF.z2
   have h4 := intAt_of hF (off := 0) (w := .w64) (z := pA) rfl
   have h5 := intAt_of hF (off := 32) (w := .w64) (z := pB) rfl
   have h6 := intAt_of hF (off := 64) (w := .w64) (z := pC) rfl
   have hA := hF.pAlt; have hB := hF.pBlt; have hC := hF.pClt
   intro j
-  rcases j with _ | _ | _ | _ | _ | _ | j
+  rcases j with _ | _ | _ | _ | _ | _ | _ | _ | _ | j
   · simp only [aOf]; constructor <;> (try simp [Bd]) <;> omega
   · simp only [aOf]; constructor <;> (try simp [Bd]) <;> omega
   · simp only [aOf]; constructor <;> (try simp [Bd]) <;> omega
@@ -104,6 +105,9 @@ theorem inB_ok (c : Fin L.nctaid.size) : InB Bd (aOf L c) := by
   · simp only [aOf, h4, Option.getD_some]; constructor <;> (try simp [Bd]) <;> omega
   · simp only [aOf, h5, Option.getD_some]; constructor <;> (try simp [Bd]) <;> omega
   · simp only [aOf, h6, Option.getD_some]; constructor <;> (try simp [Bd]) <;> omega
+  · simp only [aOf]; constructor <;> (try simp [Bd]) <;> omega
+  · simp only [aOf]; constructor <;> (try simp [Bd]) <;> omega
+  · simp only [aOf]; constructor <;> (try simp [Bd]) <;> omega
 
 theorem pvalG_eval (c : Fin L.nctaid.size) {off : Nat} {w : Width} {p : Poly} (h : pvalG off w = some p) :
     ∃ z, pvalL L.nctaid.x L.nctaid.y pA pB pC off w = some z ∧ eval (aOf L c) p = z := by
@@ -119,8 +123,6 @@ theorem pvalG_eval (c : Fin L.nctaid.size) {off : Nat} {w : Width} {p : Poly} (h
 
 theorem conc_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
     Sol.ConcSound (ceG i.val (aOf L c)) (envV L M₀ c i) M₀ := by
-  have hz : (L.nctaid.pos c.val).z = 0 := by
-    have := (dim3_pos_lt c.isLt).2.2; rw [hF.nz] at this; omega
   refine ⟨fun x z h => ?_, fun a w z h => by simp [ceG, vmapT, vmap0] at h⟩
   simp only [ceG] at h
   cases x with
@@ -138,7 +140,7 @@ theorem conc_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
   | sreg s =>
     rw [envV_nonwarp L M₀ c i _ (by intros; simp)]
     cases s <;> simp [vmapT, vmap0] at h <;> subst h <;>
-      simp [gridEnvV, threadEnv, aOf, eval_atom, hz]
+      simp [gridEnvV, threadEnv, aOf, eval_atom]
   | warpValue s p m =>
     have hv : vmapT i.val (.warpValue s p m) =
         if s = shflSite ∧ p = 0 ∧ m = 0 then some (const 0) else none := by

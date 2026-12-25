@@ -180,16 +180,17 @@ set_option maxHeartbeats 0 in
 theorem wrLitOK_ok : wrLitOK = true := by decide +kernel
 
 /-- The C cell polynomial of tile row `r`, column `cc`:
-`pC + 2 (64 n (64 cx + r) + 64 cy + cc)`, with `n = nP` tiles across. -/
+`pC + 2 (64 n (64 m cz + 64 cx + r) + 64 cy + cc)`, with `m = mP`, `n = nP` tiles. -/
 def outP (r cc : Nat) : Sol.Tc.Poly.Poly :=
-  add (scale 16 (atom 6)) (add (scale 8192 (mul (atom 0) nP)) (add (scale 128 (atom 1))
-    (add (scale (128 * r) nP) (const (2 * cc)))))
+  add (scale 16 (atom 6)) (add (scale 8192 (mul (mul mP nP) (atom 7))) (add (scale 8192 (mul (atom 0) nP))
+    (add (scale 128 (atom 1)) (add (scale (128 * r) nP) (const (2 * cc))))))
 
 /-- The tile's part of `outP`. -/
 def baseCP : Sol.Tc.Poly.Poly :=
-  add (scale 16 (atom 6)) (add (scale 8192 (mul (atom 0) nP)) (scale 128 (atom 1)))
+  add (scale 16 (atom 6)) (add (scale 8192 (mul (mul mP nP) (atom 7))) (add (scale 8192 (mul (atom 0) nP))
+    (scale 128 (atom 1))))
 
-/-- The tile row and column a write polynomial names, read at `cx = cy = dn = 0` (so `nP = 1`). -/
+/-- The tile row and column a write polynomial names, read at all symbols 0 (so `nP = 1`). -/
 def decRC (p : Sol.Tc.Poly.Poly) : Nat × Nat :=
   let v := (eval (fun _ => 0) (sub p baseCP)).toNat
   (v / 128, v % 128 / 2)
