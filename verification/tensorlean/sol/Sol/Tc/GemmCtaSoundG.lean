@@ -8,7 +8,7 @@ obligation is proved here; what is left are the data facts (the valuation's valu
 collectives, at `cp.async` and at the epilogue's shared loads, and the copies' addresses). -/
 
 set_option linter.unusedSectionVars false
-namespace Sol.Tc.GemmSound
+namespace Sol.Tc.GemmSoundG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.GemmCtaG
 open Sol.Tc.GemmWarpG Sol.Tc.GemmEpiG
@@ -128,4 +128,4 @@ def gemmCta (hcl : L.clustered = false)
     (fun s σ t₀ ws ths sh' hinv hP hgrp _ hexec hshd hinf =>
       warp_cta hinit hinstr hdec hW hWc hcl hldm hmma hshfl s σ t₀ ws ths sh' hinv hP hgrp hexec hshd hinf)
 
-end Sol.Tc.GemmSound
+end Sol.Tc.GemmSoundG
