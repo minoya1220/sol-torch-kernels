@@ -6,7 +6,7 @@ import Sol.Tc.GemmOutG
 `Sol.Tc.GemmOutG.gemm_correct` gives C exactly in TensorLean's semantics, where every float
 operation is exact. Here each output write's value is taken as the hardware computes it
 (`SymTerm.hwVal`, TensorLean's error analysis): each `mma` by MMA-Sim's model of the tensor core
-(`Unspecified.TensorCoreModel`), each `add.f32` and the `cvt` to bf16 rounded to nearest. The
+(`MmaBf16`: MMA-Sim's model or the sm_120 one), each `add.f32` and the `cvt` to bf16 rounded to nearest. The
 written bf16 pair is within `tolC` of the exact elements of C (`gemm_tol`). -/
 
 namespace Sol.Tc.GemmErrG
@@ -142,20 +142,13 @@ theorem cvtOK_ok : cvtOK = true := by decide +kernel
 
 /-- An `mma` element on the hardware, with a zero accumulator and elements at most `amax`
 (`amax ≤ 2^40`): within `rhoM` of its products' magnitudes and `tauM` of their exact sum. -/
-theorem mma_leaf2 (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (Pr : List (𝕜 × 𝕜)) (hlen : Pr.length = 16)
+theorem mma_leaf2 (U : Unspecified 𝕜) (htc : MmaBf16 U) (Pr : List (𝕜 × 𝕜)) (hlen : Pr.length = 16)
     (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ)) (hA : ∀ p ∈ Pr, |p.1| ≤ amax) (hB : ∀ p ∈ Pr, |p.2| ≤ amax)
     (hS : (Pr.map fun p => |p.1 * p.2|).sum ≤ 2 ^ (100 : ℕ)) :
     ∃ r : 𝕜, FP.fit .f32 {} ((U.mma .bf16 0 Pr : 𝕜) : ExtReal 𝕜) = some (r : ExtReal 𝕜) ∧
       |r - (Pr.map fun p => p.1 * p.2).sum| ≤ rhoM * (Pr.map fun p => |p.1 * p.2|).sum + tauM amax := by
   apply mma_leaf U htc Pr hlen amax hA hB
-  have hpadC : (2 : 𝕜) ^ FloatFormat.fp32.emin ≤ padM amax := by
-    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.bf16.emin * (amax + amax) := by positivity
-    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.bf16.emin * 2 ^ FloatFormat.bf16.emin := by positivity
-    simp only [padM]; linarith
-  have hpadP : 2 ^ FTy.bf16.fmt.emin * (amax + amax) + 2 ^ FTy.bf16.fmt.emin * 2 ^ FTy.bf16.fmt.emin ≤ padM amax := by
-    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.fp32.emin := by positivity
-    simp only [padM, FTy.fmt]; linarith
-  have hdot := abs_fusedDotAdd_sub_le 25 .bf16 (0 : 𝕜) Pr amax amax (padM amax) hA hB hpadC hpadP
+  have hdot := mma_err U htc Pr amax ham0 hA hB
   rw [hlen] at hdot
   simp only [zero_add, abs_zero] at hdot
   have hsum := abs_sum_map_le Pr (fun p => p.1 * p.2)
@@ -168,9 +161,9 @@ theorem mma_leaf2 (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (Pr : List (�
   have hm := maxF32_ge (𝕜 := 𝕜)
   have hrs : rhoM * (Pr.map fun p => |p.1 * p.2|).sum ≤ (Pr.map fun p => |p.1 * p.2|).sum := by
     have := mul_le_mul_of_nonneg_right hr1 hS0; linarith
-  have hfd : |fusedDotAdd 25 .bf16 (0 : 𝕜) Pr| ≤ |fusedDotAdd 25 .bf16 (0 : 𝕜) Pr - (Pr.map fun p => p.1 * p.2).sum| +
+  have hfd : |(U.mma .bf16 0 Pr : 𝕜)| ≤ |(U.mma .bf16 0 Pr : 𝕜) - (Pr.map fun p => p.1 * p.2).sum| +
       |(Pr.map fun p => p.1 * p.2).sum| := by
-    have := abs_add_le (fusedDotAdd 25 .bf16 (0 : 𝕜) Pr - (Pr.map fun p => p.1 * p.2).sum) (Pr.map fun p => p.1 * p.2).sum
+    have := abs_add_le ((U.mma .bf16 0 Pr : 𝕜) - (Pr.map fun p => p.1 * p.2).sum) (Pr.map fun p => p.1 * p.2).sum
     simpa using this
   simp only [rhoM, tauM] at hrs ht1
   push_cast at hdot hrs ht1
@@ -179,7 +172,7 @@ theorem mma_leaf2 (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (Pr : List (�
 
 /-- A product leaf of writer `o`'s tree on the hardware: its `mma` element, within `rhoM` of its
 k-chunk's magnitudes and `tauM` of the exact product. -/
-theorem leaf_hw (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
+theorem leaf_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAel : ∀ r k, r < 64 → k < 256 → |Aval M₀ (aBase (aOf L c)) r k| ≤ amax)
     (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval M₀ (bBase (aOf L c)) cc k| ≤ amax)
@@ -289,7 +282,7 @@ theorem sum_map_const' {α : Type} (l : List α) (a : 𝕜) : (l.map fun _ => a)
 
 set_option maxHeartbeats 1000000 in
 /-- One output column's add tree on the hardware: within `Etree` of the column's exact sum. -/
-theorem cell_hw (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
+theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAel : ∀ r k, r < 64 → k < 256 → |Aval M₀ (aBase (aOf L c)) r k| ≤ amax)
     (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval M₀ (bBase (aOf L c)) cc k| ≤ amax)
@@ -433,7 +426,7 @@ theorem Sch_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (amax
 
 set_option maxHeartbeats 1000000 in
 /-- A stored tree on the hardware has an f32 value. -/
-theorem tree_ex (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
+theorem tree_ex (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAel : ∀ r k, r < 64 → k < 256 → |Aval M₀ (aBase (aOf L c)) r k| ≤ amax)
     (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval M₀ (bBase (aOf L c)) cc k| ≤ amax)
@@ -545,7 +538,7 @@ theorem Etree_le {amax S : 𝕜} (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : �
 
 set_option maxHeartbeats 1000000 in
 /-- One output half on the hardware: the bf16 of the column's add tree, within `tolT` of `C`. -/
-theorem hw_half (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
+theorem hw_half (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAel : ∀ r k, r < 64 → k < 256 → |Aval M₀ (aBase (aOf L c)) r k| ≤ amax)
     (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval M₀ (bBase (aOf L c)) cc k| ≤ amax)
@@ -706,15 +699,15 @@ theorem tileB_le (c : Fin Lg.nctaid.size) {amax : 𝕜}
 omit hF in
 /-- **The GEMM within a float tolerance.** For every batched launch of full 64×64 tiles (`LaunchG`),
 every output write of every thread of every CTA, taken as the hardware computes it, is within
-`tolT` of the exact elements of C. Each `mma` is MMA-Sim's tensor-core accumulation
-(`Unspecified.TensorCoreModel`: products exact, terms truncated toward zero 25 bits below the
-largest, the sum truncated to f32; an assumption about the GPU beyond the PTX ISA); each `add.f32`
-and the `cvt` to bf16 round to nearest. The write at C's cell (row `R`, columns `Cc`, `Cc + 1` of
+`tolT` of the exact elements of C. Each `mma` follows `MmaBf16`, MMA-Sim's tensor-core accumulation
+or the sm_120 variant measured bit for bit on an RTX 5060 Ti (products exact, terms truncated toward
+zero 25 bits below the largest, on sm_120 never finer than `2^-158`, the sum truncated to f32; an
+assumption about the GPU beyond the PTX ISA); each `add.f32` and the `cvt` to bf16 round to nearest. The write at C's cell (row `R`, columns `Cc`, `Cc + 1` of
 the stacked batches) holds bf16 values `h0`, `h1` with
 `|h0 - CvalG R Cc| ≤ tolT amax (SG R Cc) (CvalG R Cc)`, where `SG R Cc = Σ_k |A[R][k] · B[Cc][k]|`
 and `tolT ≈ 2^-8 |C| + 1.6·10^-6 · SG` (`2^-8` the bf16 output's half ulp). Hypotheses: every element
 of A and B at most `amax ≤ 2^40` in magnitude. -/
-theorem gemm_tol (hF : LaunchG Lg pA pB pC) (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (amax : 𝕜)
+theorem gemm_tol (hF : LaunchG Lg pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
     (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAg : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < 256 → |bfR M₀ (pA + 2 * (256 * R + k))| ≤ amax)
     (hBg : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < 256 → |bfR M₀ (pB + 2 * (256 * R + k))| ≤ amax)

@@ -386,12 +386,16 @@ exact elements of C. Standard axioms only.
 The hardware's value is TensorLean's own (`SymTerm.hwVal`, its error analysis): the written term
 evaluated with each float node rounded as its instruction says. Three kinds of node occur:
 
-- **`mma.sync` (bf16 elements, a zero f32 accumulator):** MMA-Sim's fused dot-add
-  (`Unspecified.TensorCoreModel`, arXiv:2511.10909, Table III): products exact, every term truncated
-  toward zero 25 bits below the largest exponent, the sum truncated to f32. The PTX ISA leaves this
-  open, so it is an assumption about the GPU. MMA-Sim checked it bit for bit on Hopper and on
-  datacenter Blackwell; the kernel targets `sm_120a`, which the paper does not list. Error per
-  element (`mma_leaf2`, from the fork's `abs_fusedDotAdd_sub_le`): `rhoM · Σ|a·b| + tauM`, with
+- **`mma.sync` (bf16 elements, a zero f32 accumulator):** `MmaBf16 U`, either MMA-Sim's fused
+  dot-add (`Unspecified.TensorCoreModel`, arXiv:2511.10909, Table III: products exact, every term
+  truncated toward zero 25 bits below the largest exponent, the sum truncated to f32) or the sm_120
+  rule (`Unspecified.Sm120Model`, `Sol.Tc.MmaSm120`): the same with the alignment exponent at least
+  -133, so no term is cut finer than `2^-158`. The PTX ISA leaves this open, so it is an assumption
+  about the GPU. MMA-Sim checked its model on Hopper and datacenter Blackwell. On an RTX 5060 Ti
+  (`sm_120a`) the sm_120 rule matches all 503,808 outputs of 3,936 `mma.sync` calls bit for bit, and
+  MMA-Sim's matches all but 203 near-underflow ones (`verification/gpu-checks/mma_model`). Error per
+  element under either (`mma_err`, from the fork's `abs_fusedDotAdd_sub_le` and its sm_120 copy
+  `abs_fusedDotAddFloor_sub_le`): `rhoM · Σ|a·b| + tauM`, with
   `rhoM = 17·2^-25·(1+2^-23) + 2^-23 ≈ 6.3·10^-7`.
 - **`add.f32`, to nearest:** each output column is a tree of 16 adds over its 16 `mma` products, one
   per k-chunk (height and node count checked). `tree_hw`: within `(1+u)^16` of the leaves' errors,
@@ -410,9 +414,9 @@ about `2^-8 |C| + 1.6·10^-6 · S`. The bf16 output's half ulp dominates; the f3
 `mma` truncation (`6.3·10^-7 S`) and the 16 adds (`9.5·10^-7 S`). Hypothesis: every element of A and
 B at most `amax ≤ 2^40` in magnitude, which keeps every partial sum far from f32's range.
 
-Modules: `GemmErrBase` (the three kinds of node, the add-tree induction, the constants' sizes) and
-`GemmErrG` (the hardware valuation, checks on the epilogue's terms, `leaf_hw`, `cell_hw`, `hw_half`,
-`gemm_tol`). No fork-core file was changed.
+Modules: `MmaSm120` (the sm_120 rule and its error), `GemmErrBase` (the three kinds of node, the
+add-tree induction, the constants' sizes) and `GemmErrG` (the hardware valuation, checks on the
+epilogue's terms, `leaf_hw`, `cell_hw`, `hw_half`, `gemm_tol`). No fork-core file was changed.
 
 ## What is left for the full GEMM proof, and its size
 

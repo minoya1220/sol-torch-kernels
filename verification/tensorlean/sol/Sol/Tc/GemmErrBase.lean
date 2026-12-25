@@ -1,5 +1,6 @@
 import Sol.Tc.GemmOutTabG
 import Reconstruct.Numerics.TensorCore
+import Sol.Tc.MmaSm120
 import Reconstruct.Numerics.Core
 
 /-! # Rounding on the hardware: the GEMM's three kinds of float step
@@ -7,7 +8,7 @@ import Reconstruct.Numerics.Core
 TensorLean's semantics computes every float operation exactly; its error analysis
 (`Reconstruct.Numerics`) gives the hardware's result of each one: rounded to its format by its
 mode (`hwFit`), and, where the PTX ISA leaves it open, a given function (`Unspecified`). For the
-tensor core that function is MMA-Sim's fused dot-add (`Unspecified.TensorCoreModel`), an assumption
+tensor core that function is MMA-Sim's fused dot-add or the sm_120 variant (`MmaBf16`), an assumption
 about the GPU beyond the ISA. The GEMM's output takes three kinds of step:
 
 - an `mma` (bf16 elements, a zero f32 accumulator): `mma_leaf`, within `rhoM` of its products'
@@ -191,34 +192,57 @@ abbrev padM (amax : 𝕜) : 𝕜 := 2 ^ FloatFormat.fp32.emin + 2 ^ FloatFormat.
 abbrev tauM (amax : 𝕜) : 𝕜 := ((16 : ℕ) + 1) * 2 ^ (-(25 : ℤ)) * (1 + 2 ^ (1 - (FloatFormat.fp32.p : ℤ))) * padM amax
   + 2 ^ (FloatFormat.fp32.emin - FloatFormat.fp32.p + 1) + ((Dy.flushEta FloatFormat.fp32 false).toField : 𝕜)
 
-/-- One `mma` output element on the hardware (MMA-Sim's model, a zero accumulator): within `rhoM` of
-its products' magnitudes and `tauM` of its exact sum. -/
-theorem mma_leaf (U : Unspecified 𝕜) (htc : U.TensorCoreModel) (Pr : List (𝕜 × 𝕜)) (hlen : Pr.length = 16)
+/-- The tensor core's `mma.sync` accumulation of bf16 elements into f32, as an assumption about the
+GPU: MMA-Sim's model (`Unspecified.TensorCoreModel`; Hopper and datacenter Blackwell, arXiv:2511.10909)
+or the one measured bit for bit on sm_120 (`Unspecified.Sm120Model`: the same, with the alignment
+exponent at least `-133`). -/
+def MmaBf16 (U : Unspecified 𝕜) : Prop := U.TensorCoreModel ∨ U.Sm120Model
+
+/-- One `mma` output element under either model, against its exact 16-term sum. -/
+theorem mma_err (U : Unspecified 𝕜) (htc : MmaBf16 U) (Pr : List (𝕜 × 𝕜)) (amax : 𝕜) (ham0 : 0 ≤ amax)
+    (hA : ∀ p ∈ Pr, |p.1| ≤ amax) (hB : ∀ p ∈ Pr, |p.2| ≤ amax) :
+    |(U.mma .bf16 0 Pr : 𝕜) - (0 + (Pr.map fun p => p.1 * p.2).sum)| ≤
+      ((Pr.length + 1) * 2 ^ (-((25 : ℕ) : ℤ)) * (1 + 2 ^ (1 - (FloatFormat.fp32.p : ℤ)))
+          + 2 ^ (1 - (FloatFormat.fp32.p : ℤ))) * (|(0 : 𝕜)| + (Pr.map fun p => |p.1 * p.2|).sum)
+        + (Pr.length + 1) * 2 ^ (-((25 : ℕ) : ℤ)) * (1 + 2 ^ (1 - (FloatFormat.fp32.p : ℤ))) * padM amax
+        + 2 ^ (FloatFormat.fp32.emin - FloatFormat.fp32.p + 1) := by
+  have hpadC : (2 : 𝕜) ^ FloatFormat.fp32.emin ≤ padM amax := by
+    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.bf16.emin * (amax + amax) := by positivity
+    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.bf16.emin * 2 ^ FloatFormat.bf16.emin := by positivity
+    simp only [padM]; linarith
+  have hpadP : 2 ^ FloatFormat.bf16.emin * (amax + amax) + 2 ^ FloatFormat.bf16.emin * 2 ^ FloatFormat.bf16.emin ≤
+      padM amax := by
+    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.fp32.emin := by positivity
+    simp only [padM]; linarith
+  rcases htc with h | h
+  · rw [h.ofHalf .bf16 0 Pr (Or.inl rfl)]
+    exact abs_fusedDotAdd_sub_le 25 .bf16 (0 : 𝕜) Pr amax amax (padM amax) hA hB hpadC hpadP
+  · rw [h 0 Pr]
+    have h0 : (2 : 𝕜) ^ (-133 : ℤ) ≤ padM amax := by
+      refine le_trans ?_ hpadC
+      exact zpow_le_zpow_right₀ (by norm_num) (by decide)
+    exact abs_fusedDotAddFloor_sub_le 25 FloatFormat.fp32.p .bf16 (-133) (0 : 𝕜) Pr amax amax (padM amax)
+      hA hB hpadC hpadP h0
+
+/-- One `mma` output element on the hardware (either model, a zero accumulator): within `rhoM` of
+its products' magnitudes and `tauM` of their exact sum, once fitted to f32. -/
+theorem mma_leaf (U : Unspecified 𝕜) (htc : MmaBf16 U) (Pr : List (𝕜 × 𝕜)) (hlen : Pr.length = 16)
     (amax : 𝕜) (hA : ∀ p ∈ Pr, |p.1| ≤ amax) (hB : ∀ p ∈ Pr, |p.2| ≤ amax)
-    (hsm : |fusedDotAdd 25 .bf16 (0 : 𝕜) Pr| ≤ FloatFormat.fp32.maxFinite) :
+    (hsm : |(U.mma .bf16 0 Pr : 𝕜)| ≤ FloatFormat.fp32.maxFinite) :
     ∃ r : 𝕜, FP.fit .f32 {} ((U.mma .bf16 0 Pr : 𝕜) : ExtReal 𝕜) = some (r : ExtReal 𝕜) ∧
       |r - (Pr.map fun p => p.1 * p.2).sum| ≤ rhoM * (Pr.map fun p => |p.1 * p.2|).sum + tauM amax := by
-  rw [htc.ofHalf .bf16 0 Pr (Or.inl rfl)]
   obtain ⟨r, hr⟩ := fit_some_of_abs_le (𝕜 := 𝕜) .f32 false hsm
   refine ⟨r, hr, ?_⟩
   have hfit := fit_exact_le (𝕜 := 𝕜) .f32 false hsm hr
-  have hpadC : (2 : 𝕜) ^ FloatFormat.fp32.emin ≤ padM amax := by
-    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.bf16.emin * (amax + amax) := by
-      have ha0 : 0 ≤ amax := by
-        rcases Pr with _ | ⟨p, _⟩
-        · simp at hlen
-        · exact le_trans (abs_nonneg _) (hA p (by simp))
-      positivity
-    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.bf16.emin * 2 ^ FloatFormat.bf16.emin := by positivity
-    simp only [padM]; linarith
-  have hpadP : 2 ^ FTy.bf16.fmt.emin * (amax + amax) + 2 ^ FTy.bf16.fmt.emin * 2 ^ FTy.bf16.fmt.emin ≤ padM amax := by
-    have : (0 : 𝕜) ≤ 2 ^ FloatFormat.fp32.emin := by positivity
-    simp only [padM, FTy.fmt]; linarith
-  have hdot := abs_fusedDotAdd_sub_le 25 .bf16 (0 : 𝕜) Pr amax amax (padM amax) hA hB hpadC hpadP
+  have ha0 : 0 ≤ amax := by
+    rcases Pr with _ | ⟨p, _⟩
+    · simp at hlen
+    · exact le_trans (abs_nonneg _) (hA p (by simp))
+  have hdot := mma_err U htc Pr amax ha0 hA hB
   rw [hlen] at hdot
   simp only [zero_add, abs_zero] at hdot
-  have htri : |r - (Pr.map fun p => p.1 * p.2).sum| ≤ |r - fusedDotAdd 25 .bf16 0 Pr| +
-      |fusedDotAdd 25 .bf16 0 Pr - (Pr.map fun p => p.1 * p.2).sum| := abs_sub_le _ _ _
+  have htri : |r - (Pr.map fun p => p.1 * p.2).sum| ≤ |r - (U.mma .bf16 0 Pr : 𝕜)| +
+      |(U.mma .bf16 0 Pr : 𝕜) - (Pr.map fun p => p.1 * p.2).sum| := abs_sub_le _ _ _
   simp only [FTy.fmt] at hfit
   simp only [rhoM, tauM]
   push_cast at hdot ⊢
