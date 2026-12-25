@@ -1,0 +1,32 @@
+held-out seed 4. ratio = measured error / proved bound, max over the rows
+(and elements) of each case; 'torch' is torch's own error against the same bound.
+
+sum         dev     float32   31 cases  ratio max 0.335 median 0.0146  torch max 0.412  H up to 56  err/(u sum|x|) up to 1.24  outside: none
+sum         dev     bfloat16  31 cases  ratio max 0.98 median 0.867  torch max 0.98  H up to 36  err/(u sum|x|) up to 52593.15  outside: none
+sum         dev     float16   31 cases  ratio max 0.963 median 0.798  torch max 0.963  H up to 36  err/(u sum|x|) up to 6355.01  outside: none
+sum         heldout float32   28 cases  ratio max 0.343 median 0.0155  torch max 0.49  H up to 34  err/(u sum|x|) up to 1.46  outside: none
+sum         heldout bfloat16  14 cases  ratio max 0.996 median 0.927  torch max 0.996  H up to 29  err/(u sum|x|) up to 65281.00  outside: none
+sum         heldout float16   19 cases  ratio max 0.981 median 0.904  torch max 0.981  H up to 23  err/(u sum|x|) up to 6767.74  outside: none
+mean        dev     float32   31 cases  ratio max 0.343 median 0.011  torch max 0.343  H up to 56  err/(u sum|x|) up to 1.71  outside: none
+mean        dev     bfloat16  31 cases  ratio max 0.971 median 0.877  torch max 0.971  H up to 36  err/(u sum|x|) up to 51906.13  outside: none
+mean        dev     float16   31 cases  ratio max 0.97 median 0.792  torch max 0.97  H up to 36  err/(u sum|x|) up to 7955.06  outside: none
+mean        heldout float32   28 cases  ratio max 0.394 median 0.0177  torch max 0.428  H up to 34  err/(u sum|x|) up to 2.76  outside: none
+mean        heldout bfloat16  14 cases  ratio max 0.996 median 0.918  torch max 0.996  H up to 29  err/(u sum|x|) up to 65281.00  outside: none
+mean        heldout float16   19 cases  ratio max 0.994 median 0.869  torch max 0.994  H up to 23  err/(u sum|x|) up to 6767.74  outside: none
+var         dev     float32   35 cases  ratio max 0.0497 median 0.000192  torch max 0.0554  H up to 0  bound/var up to 3.95e+06u  outside: none
+var         dev     bfloat16  35 cases  ratio max 0.946 median 0.742  torch max 0.946  H up to 0  bound/var up to 7.95e+299u  outside: none
+var         dev     float16   35 cases  ratio max 0.89 median 0.301  torch max 0.89  H up to 0  bound/var up to 3.01e+06u  outside: none
+var         heldout float32   37 cases  ratio max 0.0424 median 0.000176  torch max 0.0424  H up to 0  bound/var up to 1.92e+06u  outside: none
+var         heldout bfloat16  27 cases  ratio max 0.979 median 0.471  torch max 0.979  H up to 0  bound/var up to 9.25e+300u  outside: none
+var         heldout float16   26 cases  ratio max 0.917 median 0.282  torch max 0.917  H up to 0  bound/var up to 1.97e+06u  outside: none
+softmax_fwd dev     float32   31 cases  ratio max 0.152 median 0.063  torch max 0.118  H up to 138  eps_E up to 112.6u  theta up to 8479u  outside: none
+softmax_fwd dev     bfloat16  31 cases  ratio max 0.994 median 0.987  torch max 0.994  H up to 75  eps_E up to 112.6u  theta up to 4927u  outside: none
+softmax_fwd dev     float16   31 cases  ratio max 0.998 median 0.962  torch max 0.998  H up to 75  eps_E up to 112.6u  theta up to 4927u  outside: none
+softmax_fwd heldout float32   28 cases  ratio max 0.152 median 0.0627  torch max 0.119  H up to 124  eps_E up to 112.6u  theta up to 14211u  outside: none
+softmax_fwd heldout bfloat16  14 cases  ratio max 0.996 median 0.985  torch max 0.996  H up to 72  eps_E up to 112.6u  theta up to 8250u  outside: none
+softmax_fwd heldout float16   19 cases  ratio max 0.994 median 0.971  torch max 0.994  H up to 43  eps_E up to 112.6u  theta up to 1833u  outside: none
+
+fp32 per row length (dev, normal values): H, err/(u sum|x|) or ratio
+sum: 3:H=4,r=0.335,e=1.00 7:H=5,r=0.2,e=0.80 8:H=4,r=0.311,e=1.24 17:H=6,r=0.125,e=0.75 64:H=7,r=0.0593,e=0.41 100:H=8,r=0.0503,e=0.40 128:H=8,r=0.0421,e=0.34 256:H=9,r=0.0331,e=0.30 257:H=10,r=0.0303,e=0.30 511:H=11,r=0.0238,e=0.24 512:H=10,r=0.0197,e=0.20 633:H=11,r=0.0173,e=0.19 1021:H=11,r=0.0147,e=0.16 1024:H=11,r=0.0102,e=0.11 2048:H=12,r=0.0103,e=0.12 2049:H=13,r=0.00835,e=0.11 4096:H=14,r=0.005,e=0.07 4099:H=15,r=0.00576,e=0.09 8192:H=16,r=0.00431,e=0.07 16384:H=19,r=0.00258,e=0.05 32768:H=24,r=0.00104,e=0.02 65536:H=35,r=0.000769,e=0.03 131072:H=56,r=0.00041,e=0.02
+mean: 3:H=4,r=0.343,e=1.71 7:H=5,r=0.196,e=1.17 8:H=4,r=0.207,e=1.24 17:H=6,r=0.107,e=0.85 64:H=7,r=0.0461,e=0.41 100:H=8,r=0.039,e=0.39 128:H=8,r=0.0337,e=0.34 256:H=9,r=0.0271,e=0.30 257:H=10,r=0.029,e=0.35 511:H=11,r=0.0177,e=0.21 512:H=10,r=0.0164,e=0.20 633:H=11,r=0.0169,e=0.22 1021:H=11,r=0.0136,e=0.18 1024:H=11,r=0.00864,e=0.11 2048:H=12,r=0.00882,e=0.12 2049:H=13,r=0.00791,e=0.12 4096:H=14,r=0.00437,e=0.07 4099:H=15,r=0.00507,e=0.09 8192:H=16,r=0.00383,e=0.07 16384:H=19,r=0.00234,e=0.05 32768:H=24,r=0.000956,e=0.02 65536:H=35,r=0.000727,e=0.03 131072:H=56,r=0.000396,e=0.02
+softmax_fwd: 3:H=4,r=0.109 7:H=5,r=0.152 8:H=4,r=0.118 17:H=6,r=0.0936 64:H=7,r=0.0999 100:H=8,r=0.0889 128:H=8,r=0.0957 256:H=9,r=0.0715 257:H=10,r=0.0843 511:H=11,r=0.0669 512:H=10,r=0.077 633:H=11,r=0.0594 1021:H=11,r=0.063 1024:H=11,r=0.0731 2048:H=12,r=0.0654 2049:H=13,r=0.062 4096:H=14,r=0.0538 4099:H=15,r=0.0526 8192:H=18,r=0.0408 16384:H=26,r=0.0296 32768:H=42,r=0.0195 65536:H=74,r=0.0119 131072:H=138,r=0.00671
