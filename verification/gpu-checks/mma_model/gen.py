@@ -62,6 +62,11 @@ def make(n_per=384, seed=4):
     for _ in range(n_per):  # accum: spread inputs with a nonzero f32 C
         C = [f32bits(r.choice([1, -1]) * r.random() * 2.0 ** r.randint(-30, 30)) for _ in range(128)]
         add('accum', [rnd(r, -20, 20) for _ in range(256)], [rnd(r, -20, 20) for _ in range(128)], C)
+    for _ in range(n_per):  # tiny2: products around 2^-180 to 2^-125, the alignment floor's range
+        add('tiny2', [rnd(r, -133, -62) for _ in range(256)], [rnd(r, -75, -62) for _ in range(128)])
+    for _ in range(n_per):  # tinyacc: tiny products with a tiny f32 C (normal or subnormal)
+        C = [f32bits(r.choice([1, -1]) * r.random() * 2.0 ** r.randint(-149, -110)) for _ in range(128)]
+        add('tinyacc', [rnd(r, -133, -62) for _ in range(256)], [rnd(r, -75, -62) for _ in range(128)], C)
     return cats
 
 def write(cats, d):

@@ -69,7 +69,7 @@ def fda(c, ce, prods, F, rn=False, exp_true=False):
 
 VARIANTS = ['model F25 RZ'] + [f'F{F} RZ' for F in (22, 23, 24, 26, 27, 28)] + \
     ['F25 RN', 'F25 RZ true-exp', 'F25 RZ chunks of 8', 'F25 RZ chunks of 4', 'exact RZ', 'exact RN',
-     'F25 RZ out-FTZ', 'F25 RZ in-FTZ', 'F25 RZ no-subnormal-sum']
+     'F25 RZ out-FTZ', 'F25 RZ in-FTZ', 'F25 RZ no-subnormal-sum', 'sm120: F25 RZ, emax >= -133']
 
 def variant(name, c, ce, prods):
     if name == 'model F25 RZ':
@@ -100,6 +100,16 @@ def variant(name, c, ce, prods):
             return 0
         emax = max(e for _, e in terms)
         s_ = sum(trunc(v, max(emax - 25, -149)) for v, _ in terms)
+        return round_f32(s_)
+    if name == 'sm120: F25 RZ, emax >= -133':  # the alignment exponent never below -133: unit >= 2^-158
+        terms = [(c, ce)] if c != 0 else []
+        terms += [(v, e) for v, e in prods if v != 0]
+        if not terms:
+            return 0
+        emax = max(max(e for _, e in terms), -133)
+        s_ = sum(trunc(v, emax - 25) for v, _ in terms)
+        if abs(s_) >= 1 << (128 + S):
+            return (INF, 1 if s_ > 0 else -1)
         return round_f32(s_)
     if name == 'exact RZ':
         return fda(c, ce, prods, None)
