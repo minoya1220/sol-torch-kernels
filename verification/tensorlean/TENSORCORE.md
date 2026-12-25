@@ -315,8 +315,8 @@ A and B. So the kernel computes `C = A·Bᵀ` for the 64×64 tile with `K = 256`
 
 This is correctness in TensorLean's exact arithmetic: `mma.sync`, `add.f32` and the
 `cvt` to bf16 are all modelled without rounding ("rounding belongs to its error analysis"). It
-pins down which products are summed and where each sum lands, not the rounding error, which a
-separate error bound would state.
+pins down which products are summed and where each sum lands; the rounding error is
+`gemm_tol`'s (below).
 
 - `GemmFrag`: every `mma` fragment element is the global bf16 cell of the `ldmatrix` row it came
   from (tables of the copies' sources and the rows' addresses, about 90 s and 10 GB: build alone);
@@ -376,6 +376,43 @@ How the one-tile proof was lifted:
   per CTA cover the tile's 2048 cells (each part about 40 s and 7.7 GB).
 - `GemmOutG`: `out_val`, `cover` and `gemm_correct`. The proof picks the CTA at
   `(R/64, Cc/64, b)` for the cell, takes the write that `cover` gives, and reads the final cell through `gemm_grid`.
+
+### Within a float tolerance (2026-12-25)
+
+`Sol.Tc.GemmErrG.gemm_tol`: for every launch in `LaunchG` (batches included), every output write of
+every thread of every CTA, taken as the hardware computes it, is within a stated tolerance of the
+exact elements of C. Standard axioms only.
+
+The hardware's value is TensorLean's own (`SymTerm.hwVal`, its error analysis): the written term
+evaluated with each float node rounded as its instruction says. Three kinds of node occur:
+
+- **`mma.sync` (bf16 elements, a zero f32 accumulator):** MMA-Sim's fused dot-add
+  (`Unspecified.TensorCoreModel`, arXiv:2511.10909, Table III): products exact, every term truncated
+  toward zero 25 bits below the largest exponent, the sum truncated to f32. The PTX ISA leaves this
+  open, so it is an assumption about the GPU. MMA-Sim checked it bit for bit on Hopper and on
+  datacenter Blackwell; the kernel targets `sm_120a`, which the paper does not list. Error per
+  element (`mma_leaf2`, from the fork's `abs_fusedDotAdd_sub_le`): `rhoM · Σ|a·b| + tauM`, with
+  `rhoM = 17·2^-25·(1+2^-23) + 2^-23 ≈ 6.3·10^-7`.
+- **`add.f32`, to nearest:** each output column is a tree of 16 adds over its 16 `mma` products, one
+  per k-chunk (height and node count checked). `tree_hw`: within `(1+u)^16` of the leaves' errors,
+  `(1+u)^16 - 1` of their magnitudes and one `2^-150` per node, `u = 2^-24`.
+- **`cvt.rn.bf16.f32`:** within `2^-8 |x| + 2^-134` (`hw_cvt` with the fork's `abs_hwFit_sub_le`).
+
+The values pass through shared memory between the adds and the convert, so the valuation `envH`
+gives each epilogue load element the hardware's value of the stored tree it reads, as TensorLean
+does for values that pass through memory.
+
+The bound: with `S = Σ_k |A[R][k] · B[Cc][k]|` and `C = CvalG R Cc`,
+
+`|h - C| ≤ tolT = 2^-8 (|C| + E) + 2^-134 + E`, `E = (1+u)^16 (rhoM S + 16 tauM) + ((1+u)^16 - 1) S + 16 (1+u)^16 2^-150`,
+
+about `2^-8 |C| + 1.6·10^-6 · S`. The bf16 output's half ulp dominates; the f32 part is the
+`mma` truncation (`6.3·10^-7 S`) and the 16 adds (`9.5·10^-7 S`). Hypothesis: every element of A and
+B at most `amax ≤ 2^40` in magnitude, which keeps every partial sum far from f32's range.
+
+Modules: `GemmErrBase` (the three kinds of node, the add-tree induction, the constants' sizes) and
+`GemmErrG` (the hardware valuation, checks on the epilogue's terms, `leaf_hw`, `cell_hw`, `hw_half`,
+`gemm_tol`). No fork-core file was changed.
 
 ## What is left for the full GEMM proof, and its size
 
