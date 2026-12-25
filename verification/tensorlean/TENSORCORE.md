@@ -331,16 +331,54 @@ separate error bound would state.
   addresses are the C tile's 2048 cells.
 - `GemmOut`: each write's value (`out_val`), coverage (`cover`), and `gemm_correct`.
 
+### Every launch of full tiles (2026-12-25)
+
+`Sol.Tc.GemmOutG.gemm_correct` states the same function for every launch in `LaunchG`: an
+`m × n × 1` grid of CTAs with `1 ≤ m, n ≤ 128`, `K = 256`, A row-major `64m × 256` at `pA`, B
+row-major `64n × 256` at `pB`, C row-major `64m × 64n` at `pC`, the three bases 16-byte aligned and
+below 2^40, the kernel's parameter bytes as `pvalL` lists them, one 128-thread block shape and no
+clusters. After any finished run, C's 4-byte cell at row `R`, columns `Cc` and `Cc + 1` (`Cc` even)
+holds the bf16 pair `CvalG R Cc`, `CvalG R (Cc + 1)`, with
+`CvalG R Cc = Σ_{k<256} A[R][k] · B[Cc][k]` read from global memory. Hypotheses: 16-bit loads fit 16
+bits; A and B hold finite bf16 values; cells disjoint and at most 8 bytes; A and B lie outside C;
+no cell straddles C's bounds. Standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
+
+How the one-tile proof was lifted:
+
+- `Poly`, `PolyEval`, `PolySound`: integer polynomials over seven symbols (the CTA's `x` and `y`,
+  the tiles after it in each direction, and `pA/16`, `pB/16`, `pC/16`), with interval bounds, and
+  `pev`, which evaluates a symbolic term to a polynomial when the bounds show no 64-bit wrap
+  (`pev_sound`).
+- `GemmRunG`, `GemmLitG`, `GemmTrG00` to `GemmTrG16`, `GemmTraceG`: the body re-recorded and
+  kernel-checked with those symbols in place of constants; lane-uniform registers become
+  polynomials and every branch decision comes from a polynomial constant (`decAllG_sound`). The 17
+  stretches take 66 to 127 s each and up to 12.9 GB: build them one at a time.
+- The structural modules (`GemmPosG` to `GemmCtaSoundG`) build unchanged from the one-tile ones.
+  The address, valuation and side-condition modules (`GemmAddrG` to `GemmInstrG`) take the copy
+  sources as polynomials; `gemmCtaFull` closes the CTA obligation for every CTA of a `LaunchG`
+  launch.
+- `GemmGridG`: every output write is a 4-aligned polynomial inside C and every copy reads A or B,
+  so `gemm_grid` holds for the whole grid. Distinct CTAs' writes are not checked to be disjoint;
+  the final step uses instead that every write to a cell carries that cell's value.
+- `GemmFragG`: every copy source is a tile base (`pA + 32768 cx` or `pB + 32768 cy`) plus a
+  constant offset, so each `mma` product is row `RA + r` of the CTA's A tile against row
+  `RB + c + 8 bo` of its B tile, as before.
+- `GemmOutTabG`, `GemmOutP0G` to `GemmOutP7G`, `GemmCoverG`: each output address is the polynomial
+  `pC + 2 (64n (64 cx + r) + 64 cy + c)` for its tile row `r` and column `c`, and the 2048 writes
+  per CTA cover the tile's 2048 cells (each part about 40 s and 7.7 GB).
+- `GemmOutG`: `out_val`, `cover` and `gemm_correct`. The proof picks CTA `R/64 + m (Cc/64)` for
+  the cell, takes the write that `cover` gives, and reads the final cell through `gemm_grid`.
+
 ## What is left for the full GEMM proof, and its size
 
 1. **The CTA obligation**: done (`gemmCtaFull`, above).
 2. **The grid level**: done for the one launch (`gemm_grid`, above).
 3. **The functional statement**: done (`gemm_correct`, above).
-4. **Other launches**: several CTAs and other problem shapes, by regenerating the per-kernel parts
-   with the shape as a parameter; not estimated yet.
-
-The one GEMM configuration is done; the other tile
-configurations then follow by regenerating the per-kernel parts. Attention adds `ldmatrix.trans`,
+4. **Other launches**: done for every grid of full 64×64 tiles up to 128 × 128 CTAs with `K = 256`
+   (`GemmOutG.gemm_correct`, above). Not covered: other `K` (the loop trip count is fixed in the
+   trace), partial edge tiles, `nctaid.z > 1` (batches), and other block shapes. Other `K` means
+   making the trip count a symbol and proving the loop invariant once instead of unrolling 16
+   chunks; roughly the size of the polynomial lift again. Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 
 ## Rebuild
@@ -352,6 +390,8 @@ Lean 4.34.1), then `tensorlean-async-reads.patch`, `tensorlean-cta-shared.patch`
 `lake build Sol.Tc.KStep Sol.Tc.CtaTc Sol.Tc.GemmRun` (the 12 `KStepW*S*` modules
 take about 70 s each and 2.5 GB). Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` one at a time
 (each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalibSwzMask`, `Sol.Tc.TcCalibBFrag` and
-`Sol.Tc.TcCalibAccReg` fail by design. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
+`Sol.Tc.TcCalibAccReg` fail by design. For the general launch: build `Sol.Tc.GemmTrG00` …
+`Sol.Tc.GemmTrG16` one at a time, then `Sol.Tc.GemmOutP0G` … `Sol.Tc.GemmOutP7G` one at a time, then
+`Sol.Tc.GemmOutG`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean` and
 `gen/gen_tc_kstep.py items.txt W S Sol/Tc/KStepW<W>S<S>.lean` for each warp and stage.
