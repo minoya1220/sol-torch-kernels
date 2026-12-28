@@ -203,7 +203,31 @@ def decAllG (g : SymTerm) : Option Bool :=
   | some b => if lanes.all (fun j => decOfG j g == some b) then some b else none
   | none => none
 
-def chkG : Option PureExecResult :=
-  pathExecT 64 (D recG) recG.T block ps rmG decAllG initPureRegs0 body
+def s32E : ITy := ⟨.s, .w32⟩
+def b32E : ITy := ⟨.b, .w32⟩
+
+/-- One half of the prologue's exit test: `ceil(X / 64) ≤ c`, `X` the parameter at `off` (a tile
+count rounded up) and `c` the CTA index `s`, as the kernel computes it. -/
+def gHalf (off : Nat) (s : PtxSem.Semantics.SReg) : SymTerm :=
+  .app2 (.setp .le s32E)
+    (.app2 (.ibin .add s32E) (.app2 (.shr s32E) (.app2 (.ibin .add s32E) (.var (.param off .w32)) (.const 0)) (.const 6))
+      (.app3 .selp (.app2 (.setp .ne b32E) (.var (.param off .w32))
+          (.app2 (.ibin .and b32E) (.app2 (.ibin .add s32E) (.var (.param off .w32)) (.const 0)) (.const 4294967232)))
+        (.const 1) (.const 0)))
+    (.var (.sreg s))
+
+/-- The guard of the prologue's exit branch (a CTA past the tile counts exits): `N`'s test or `M`'s.
+The polynomials leave it open, since the tile counts round `M / 64` and `N / 64` up. -/
+def gExitE : SymTerm := .app2 (.pbin .or) (gHalf 40 .ctaidY) (gHalf 8 .ctaidX)
+
+/-- Branch decisions: every lane's, or the exit branch's, which no CTA of the launch takes
+(`decAllE_sound`). -/
+def decAllE (g : SymTerm) : Option Bool :=
+  match decAllG g with
+  | some b => some b
+  | none => if symTermEq g gExitE then some false else none
+
+/-- The recorded tables, with the zero-filled copies. -/
+def TS : TcCfgS := { toTcCfg := recG.T, cpaS := cpaSG }
 
 end Sol.Tc.GemmRunE
