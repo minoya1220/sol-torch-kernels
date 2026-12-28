@@ -48,3 +48,46 @@ theorem codedS_afterT : ∀ k, N < k → codedS B iexec dec c0 k = none := by
 end FactsT
 
 end Sol.Tc.SymTc
+
+namespace Sol.Tc.SymTc
+
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
+
+/-! ## A trace under a decision that decides more
+
+`dec'` takes every decision `dec` takes (and perhaps more): a coded run under `dec` is one under
+`dec'`. -/
+
+section Ext
+
+variable {B : Stmt} {iexec : PureRegs → GInstr → Option PureExecResult} {dec dec' : SymTerm → Option Bool}
+  (hext : ∀ g b, dec g = some b → dec' g = some b)
+include hext
+
+theorem ctstep_ext {c : CSt} {p : CSt × PureExecResult} (h : ctstep B iexec dec c = some p) :
+    ctstep B iexec dec' c = some p := by
+  unfold ctstep at h ⊢
+  by_cases hx : c.exited = true
+  · simp [hx] at h
+  · simp only [hx, Bool.false_eq_true, ite_false] at h ⊢
+    rcases hfr : c.fr with _ | ⟨f, k⟩
+    · simp [hfr] at h
+    · simp only [hfr] at h ⊢
+      rcases hd : f.dec B with _ | st
+      · cases f <;> simp [hd] at h
+      · cases f <;> cases st <;> simp only [hd] at h ⊢ <;> try exact h
+        all_goals
+          split at h
+          all_goals (first | (cases h; done) | (rename_i heq; rw [hext _ _ heq]; exact h))
+
+theorem cstepN_ext : ∀ (n : Nat) {c c' : CSt}, cstepN B iexec dec n c = some c' → cstepN B iexec dec' n c = some c'
+  | 0, _, _, h => h
+  | n + 1, c, c', h => by
+    simp only [cstepN] at h ⊢
+    rcases hc : ctstep B iexec dec c with _ | ⟨c₁, r⟩
+    · rw [hc] at h; cases h
+    · rw [hc] at h; rw [ctstep_ext hext hc]; exact cstepN_ext n h
+
+end Ext
+
+end Sol.Tc.SymTc
