@@ -418,18 +418,58 @@ Modules: `MmaSm120` (the sm_120 rule and its error), `GemmErrBase` (the three ki
 add-tree induction, the constants' sizes) and `GemmErrG` (the hardware valuation, checks on the
 epilogue's terms, `leaf_hw`, `cell_hw`, `hw_half`, `gemm_tol`). No fork-core file was changed.
 
+### Partial edge tiles (2026-12-28)
+
+`GemmOutE.gemm_correctE` extends `gemm_correct` to any `M` and any `N` that is a multiple of 8,
+`K = 256`, batches included. The launch (`GemmLaunchE.LaunchE`) is a grid of `⌈M/64⌉ × ⌈N/64⌉ × l`
+CTAs, each side at most 128, with A row-major `M × 256` per batch, B row-major `N × 256` per batch
+and C row-major `M × N` per batch. Once every thread of every CTA has finished, batch `b`'s C cell
+at row `R < M`, columns `Cc`, `Cc + 1 < N` (even `Cc`) holds the bf16 pair of the exact sums of row
+`R` of A against rows `Cc` and `Cc + 1` of B (`CvalE`). The hypotheses on global memory are those of
+`gemm_correct`, with A's rows below `M · l` and B's below `N · l`.
+
+`GemmErrE.gemm_tolE` is the float tolerance for the same launches: every output write that runs,
+taken as the hardware computes it, sits at C's cell of a row below `M` and columns below `N`, and
+holds bf16 values within `tolT` of the exact elements (the bound of `gemm_tol`, with `SE` the sum of
+the products' magnitudes). Both theorems use only `propext`, `Classical.choice` and `Quot.sound`.
+
+How the proof differs from the full-tile one:
+
+* **Copies past the matrix.** A `cp.async` whose row is at or past `M` (or `N`) has source size 0: it
+  reads nothing and fills its 16 shared bytes with zeros (`GemmAddrE.szN`, `GemmReadE`). The
+  copies' read footprint holds only rows inside the matrix (`GemmFootE`, `GemmInstrE.R_env`), so
+  `hMb` asks for finite bf16 values only there. An `mma` reads those zeros as bf16 zeros, so each
+  product is a masked sum: `Aval` and `Bval` are 0 past the matrix (`GemmFragE.prod_eq`).
+* **One trace per thread.** The kernel tests each of its four 16-byte store groups against `M` and
+  `N`. The trace is shared up to the first test (step 3199, `GemmBridgeE`: up to there it equals the
+  full-tile trace, so the full-tile table checks are reused) and then splits into 16 tails, one for
+  each set of taken branches (`GemmTailE`, `GemmTrE00` … `GemmTrE15`). A thread follows the tail its
+  own tests choose (`GemmGuardE.mvOf`).
+* **The stores.** Choice 0's tail takes all four branches; its 16 writes come in four blocks
+  (`GemmGridE.wb`), and every tail writes only the blocks it takes (`GemmGridWE`). Each write's
+  address is C's cell of its row and column, and its branch test compares that row with `M` and
+  that column's 8-aligned start with `N` (`GemmOutTabE.wOK`, checked for all 128 threads in
+  `GemmOutP0E` … `GemmOutP7E`). Each choice records the blocks it takes at fixed tail steps
+  (`GemmCoverE.posT`, `posOKE`), and the 2048 write cells cover the 64 × 64 tile (`coverOKE`). So a
+  cell inside the matrix is written, by the one thread whose test passes, and a cell outside it is
+  never written.
+
+The edge launch adds 65 modules; the heaviest kernel checks are the 16 tail traces, the four
+`GemmGridP*E` (about 55 s each), the eight `GemmOutP*E` (about 95 s and up to 13 GB each) and
+`GemmCoverE` (about 160 s).
+
 ## What is left for the full GEMM proof, and its size
 
 1. **The CTA obligation**: done (`gemmCtaFull`, above).
 2. **The grid level**: done for the one launch (`gemm_grid`, above).
 3. **The functional statement**: done (`gemm_correct`, above).
 4. **Other launches**: done for every grid of full 64×64 tiles up to 128 × 128 × 128 CTAs with
-   `K = 256`, batches included (`GemmOutG.gemm_correct`, above). Not covered: other `K`, partial
-   edge tiles, other batch strides, and other block shapes. Other `K` needs a looped trace (one
+   `K = 256`, batches included (`GemmOutG.gemm_correct`, above), and for partial edge tiles: any
+   `M`, any `N` a multiple of 8 (`GemmOutE.gemm_correctE`, `GemmErrE.gemm_tolE`, above). Not
+   covered: other `K`, `N` not a multiple of 8, other batch strides, and other block shapes. Other `K` needs a looped trace (one
    checked loop body reused for each iteration, with a proof that the checker treats iterations
    alike) in place of the unrolled 3,277-step trace: about 2 to 3 times the general-launch work.
-   Partial edge tiles need zero-filled copies (`cp.async` with a source size of 0) in the copy
-   model and per-thread branches at the final stores: about the general-launch work or more. Attention adds `ldmatrix.trans`,
+   Attention adds `ldmatrix.trans`,
 online softmax and a second mma chain, and reuses the framework above.
 
 ## Rebuild
@@ -443,6 +483,9 @@ take about 70 s each and 2.5 GB). Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` 
 (each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalibSwzMask`, `Sol.Tc.TcCalibBFrag` and
 `Sol.Tc.TcCalibAccReg` fail by design. For the general launch: build `Sol.Tc.GemmTrG00` …
 `Sol.Tc.GemmTrG16` one at a time, then `Sol.Tc.GemmGridP0G` … `Sol.Tc.GemmGridP3G` and
-`Sol.Tc.GemmOutP0G` … `Sol.Tc.GemmOutP7G` one at a time, then `Sol.Tc.GemmOutG`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
+`Sol.Tc.GemmOutP0G` … `Sol.Tc.GemmOutP7G` one at a time, then `Sol.Tc.GemmOutG`. For partial edge tiles: build `Sol.Tc.GemmTrE00` … `Sol.Tc.GemmTrE15` one at a time,
+then `Sol.Tc.GemmGridP0E` … `Sol.Tc.GemmGridP3E`, `Sol.Tc.GemmGridWE`, `Sol.Tc.GemmOutP0E` …
+`Sol.Tc.GemmOutP7E` and `Sol.Tc.GemmCoverE` one at a time (the `GemmOutP*E` need up to 13 GB each),
+then `Sol.Tc.GemmOutE` and `Sol.Tc.GemmErrE`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean` and
 `gen/gen_tc_kstep.py items.txt W S Sol/Tc/KStepW<W>S<S>.lean` for each warp and stage.
