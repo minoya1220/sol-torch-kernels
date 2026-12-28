@@ -10,8 +10,8 @@ open Sol.Tc.SymTc
 set_option maxRecDepth 100000
 
 set_option maxHeartbeats 0 in
-theorem stretch_15 : stretchTabOK Sol.Tc.Gemm.body iex decAllE ginfo 199 (ck 15) cEndLG (tab 15) = true ∧
-    ctstep Sol.Tc.Gemm.body iex decAllE cEndLG = none := by
+theorem stretch_15 : stretchTabOK Sol.Tc.Gemm.body iex decAllE ginfo 199 (ck 15) cEndLE (tab 15) = true ∧
+    ctstep Sol.Tc.Gemm.body iex decAllE cEndLE = none := by
   decide +kernel
 
 set_option maxHeartbeats 0 in

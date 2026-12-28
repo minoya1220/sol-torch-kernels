@@ -39,7 +39,7 @@ def runB : Nat → List Bool → List (SymTerm × Bool) → Nat → CSt → Opti
 
 set_option maxRecDepth 100000 in
 -- The four store branches' guards, recorded from one run.
-#lit gsE : List SymTerm := ((runB 400 [false, false, false, false] [] 0 cEndLG).map fun (_, ps, _) => ps.map (·.1)).getD []
+#lit gsE : List SymTerm := ((runB 400 [false, false, false, false] [] 0 cEndLE).map fun (_, ps, _) => ps.map (·.1)).getD []
 
 /-- Choice `m`'s answers: bit `j` of `m` is the answer to the `j`-th branch (`true`: skip the store). -/
 def bv (m : Nat) : List Bool := (List.range 4).map fun j => (m / 2 ^ j) % 2 == 1
@@ -63,14 +63,14 @@ def lenFrom (dec : SymTerm → Option Bool) : Nat → Nat → CSt → Nat
 
 set_option maxRecDepth 100000 in
 -- Each choice's tail length.
-#lit lensV : List Nat := (List.range 16).map fun m => lenFrom (decV m) 400 0 cEndLG
+#lit lensV : List Nat := (List.range 16).map fun m => lenFrom (decV m) 400 0 cEndLE
 
 /-- Choice `m`'s tail length. -/
 def lenV (m : Nat) : Nat := lensV.getD m 0
 
 set_option maxRecDepth 100000 in
 -- Each choice's end state.
-#lit cEndsV : List CSt := (List.range 16).map fun m => (cstepN Sol.Tc.Gemm.body iex (decV m) (lenV m) cEndLG).getD cs0
+#lit cEndsV : List CSt := (List.range 16).map fun m => (cstepN Sol.Tc.Gemm.body iex (decV m) (lenV m) cEndLE).getD cs0
 
 /-- Choice `m`'s end state. -/
 def cEndV (m : Nat) : CSt := cEndsV.getD m cs0
@@ -78,13 +78,13 @@ def cEndV (m : Nat) : CSt := cEndsV.getD m cs0
 set_option maxRecDepth 100000 in
 -- Each choice's tail table.
 #lit tabsV : List (List ((Nat × Nat) × List Frame × Option Int × Option Int)) :=
-  (List.range 16).map fun m => tabFromD (decV m) (lenV m) cEndLG
+  (List.range 16).map fun m => tabFromD (decV m) (lenV m) cEndLE
 
 /-- Choice `m`'s tail table. -/
 def tabV (m : Nat) : List ((Nat × Nat) × List Frame × Option Int × Option Int) := tabsV.getD m []
 
 /-- Choice `m`'s tail: its table, and an end with nothing left to run. -/
 def tailOK (m : Nat) : Bool :=
-  stretchTabOK Sol.Tc.Gemm.body iex (decV m) ginfo (lenV m) cEndLG (cEndV m) (tabV m) && (cEndV m).fr.isEmpty
+  stretchTabOK Sol.Tc.Gemm.body iex (decV m) ginfo (lenV m) cEndLE (cEndV m) (tabV m) && (cEndV m).fr.isEmpty
 
 end Sol.Tc.GemmRunE

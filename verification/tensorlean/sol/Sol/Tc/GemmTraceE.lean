@@ -56,7 +56,7 @@ theorem reach_ck : ∀ j, j ≤ 15 → cstepN Sol.Tc.Gemm.body iex decAllE (200 
     exact h
 
 /-- The trace's end: the state after 3,199 steps, at the epilogue's first store. -/
-abbrev cEnd : CSt := cEndLG
+abbrev cEnd : CSt := cEndLE
 
 /-- The length of the trace. -/
 abbrev kE : Nat := 3199
@@ -76,7 +76,7 @@ theorem gemm_tab : ∀ k, k < kE → ∃ c, cstepN Sol.Tc.Gemm.body iex decAllE 
   have hj : k / 200 ≤ 15 := by omega
   have hsplit : k = 200 * (k / 200) + k % 200 := by omega
   have hst : stretchTabOK Sol.Tc.Gemm.body iex decAllE ginfo (if k / 200 = 15 then 199 else 200) (ck (k / 200))
-      (if k / 200 = 15 then cEndLG else ck (k / 200 + 1)) (tab (k / 200)) = true := by
+      (if k / 200 = 15 then cEndLE else ck (k / 200 + 1)) (tab (k / 200)) = true := by
     by_cases h15 : k / 200 = 15
     · simp only [h15, ite_true]; exact stretch_15.1
     · simp only [h15, ite_false]; exact stretchTab _ (by omega)

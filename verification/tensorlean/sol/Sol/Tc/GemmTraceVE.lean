@@ -26,7 +26,7 @@ section
 variable {m : Nat} (hm : m < 16)
 include hm
 
-theorem tailV : stretchTabOK Sol.Tc.Gemm.body iex (decV m) ginfo (lenV m) cEndLG (cEndV m) (tabV m) = true ∧
+theorem tailV : stretchTabOK Sol.Tc.Gemm.body iex (decV m) ginfo (lenV m) cEndLE (cEndV m) (tabV m) = true ∧
     (cEndV m).fr = [] := by
   have h := tailOK_all hm
   simp only [tailOK, Bool.and_eq_true, List.isEmpty_iff] at h
@@ -83,4 +83,8 @@ end
 
 theorem gemmSV_zero (m : Nat) : gemmSV m 0 = some ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩ := rfl
 
+end Sol.Tc.GemmRunE
+
+namespace Sol.Tc.GemmRunE
+export Sol.Tc.GemmRun (block ps K lanes shflSite KK isShfl sitesOf loopSites lsites Rec D)
 end Sol.Tc.GemmRunE

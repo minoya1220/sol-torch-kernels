@@ -15,19 +15,19 @@ open Sol.Tc.GemmRun (K block ps Rec)
 set_option maxHeartbeats 0
 
 -- The tables of one recording run, as one literal.
-#lit recLG : List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
+#lit recLE : List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
     List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) ×
     List ((Nat × Nat) × SymTerm × SymTerm × Int) × List (Nat × SymTerm) × List (Nat × SymTerm × SymTerm) ×
     List ((Nat × Nat) × SymTerm × SymTerm × SymTerm) :=
   (recG.shfls, recG.T.ldm, recG.T.mma, recG.T.cpa, recG.T.ldv, recG.T.stw, cpaSG)
 
-def shflsL := recLG.1
-def ldmL := recLG.2.1
-def mmaL := recLG.2.2.1
-def cpaL := recLG.2.2.2.1
-def ldvL := recLG.2.2.2.2.1
-def stwL := recLG.2.2.2.2.2.1
-def cpaSL := recLG.2.2.2.2.2.2
+def shflsL := recLE.1
+def ldmL := recLE.2.1
+def mmaL := recLE.2.2.1
+def cpaL := recLE.2.2.2.1
+def ldvL := recLE.2.2.2.2.1
+def stwL := recLE.2.2.2.2.2.1
+def cpaSL := recLE.2.2.2.2.2.2
 
 /-- The recorded tables. -/
 def TL : TcCfg := { K := K, ldm := ldmL, mma := mmaL, cpa := cpaL, ldv := ldvL, stw := stwL }
@@ -66,10 +66,10 @@ def ckFrom : Nat → CSt → List CSt
 
 set_option maxRecDepth 100000 in
 -- The trace's states at steps 0, 200, ..., 3000, recorded from one run.
-#lit cksG : List CSt := ckFrom 16 cs0
+#lit cksE : List CSt := ckFrom 16 cs0
 
 /-- The recorded state at step `200 j`. -/
-def ck (j : Nat) : CSt := cksG.getD j cs0
+def ck (j : Nat) : CSt := cksE.getD j cs0
 
 /-- A register's term, if it is a constant. -/
 def cstOf (t : SymTerm) : Option Int :=
@@ -98,12 +98,12 @@ def tabFrom : Nat → CSt → List ((Nat × Nat) × List Frame × Option Int × 
 
 set_option maxRecDepth 100000 in
 -- The trace's end state and the per-stretch tables, recorded from one run.
-#lit cEndLG : CSt := (cstepN Sol.Tc.Gemm.body iex decAllE 199 (ck 15)).getD cs0
+#lit cEndLE : CSt := (cstepN Sol.Tc.Gemm.body iex decAllE 199 (ck 15)).getD cs0
 
 set_option maxRecDepth 100000 in
-#lit tabsG : List (List ((Nat × Nat) × List Frame × Option Int × Option Int)) := (List.range 16).map fun j => tabFrom (if j = 15 then 199 else 200) (ck j)
+#lit tabsE : List (List ((Nat × Nat) × List Frame × Option Int × Option Int)) := (List.range 16).map fun j => tabFrom (if j = 15 then 199 else 200) (ck j)
 
 /-- The table of stretch `j`. -/
-def tab (j : Nat) : List ((Nat × Nat) × List Frame × Option Int × Option Int) := tabsG.getD j []
+def tab (j : Nat) : List ((Nat × Nat) × List Frame × Option Int × Option Int) := tabsE.getD j []
 
 end Sol.Tc.GemmRunE
