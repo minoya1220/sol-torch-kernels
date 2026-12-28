@@ -23,7 +23,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 
 section Vals
 variable {M₀ : Mem 𝕜} {av : Nat → Int}
-  (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → cc < 8 → ∃ r : 𝕜, M₀.load (srcN av o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
+  (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN av o q = 16 → cc < 8 → ∃ r : 𝕜, M₀.load (srcN av o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
 include hMb
 
 omit hMb in
@@ -35,10 +35,10 @@ theorem ofVal_bf16_zero : FP.ofVal (𝕜 := 𝕜) .bf16 (.int 0) = some ((0 : �
 /-- A row element is a bf16 value: the global value, or the zero of a row past the matrix. -/
 theorem rowV_num (pi w jj c : Nat) (hc : c < 8) : ∃ r : 𝕜, FP.ofVal .bf16 (rowV av M₀ pi w jj c) = some (r : ExtReal 𝕜) := by
   obtain ⟨h1, h2⟩ := ldEnt_lt pi (w * 32 + jj)
-  obtain ⟨r, hr⟩ := hMb _ _ c h1 (cpaPos_getD_mem h2) hc
   simp only [rowV]
-  split_ifs
-  · exact ⟨r, by rw [hr, Option.getD_some]; simp [FP.ofVal]⟩
+  split_ifs with hz
+  · obtain ⟨r, hr⟩ := hMb _ _ c h1 (cpaPos_getD_mem h2) hz hc
+    exact ⟨r, by rw [hr, Option.getD_some]; simp [FP.ofVal]⟩
   · exact ⟨0, ofVal_bf16_zero⟩
 
 theorem ldmV_elem (i s j n : Nat) (hi : Bool) :
@@ -72,7 +72,7 @@ theorem E0_row (i : Fin 128) {x : Var} (hx : isRow x = true) : ∃ s j n, E0 L M
 theorem ldmV_pair (i s j n : Nat) : ∃ a b, (ldmV (aOf L c) M₀ i s j n : Val 𝕜) = .pair a b := ⟨_, _, rfl⟩
 
 /-- An A or B operand item: a row item, with bf16 halves. -/
-theorem envV_opAB (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → cc < 8 → ∃ r : 𝕜, M₀.load (srcN (aOf L c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
+theorem envV_opAB (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN (aOf L c) o q = 16 → cc < 8 → ∃ r : 𝕜, M₀.load (srcN (aOf L c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (i : Fin 128) (s n role j : Nat) (hr : role = 7 ∨ role = 8) {As Bs Cs : List SymTerm}
     (hl : mmaL.lookup (s, n) = some (As, Bs, Cs)) {t : SymTerm} (ht : opTerm role j (As, Bs, Cs) = some t) :
     ∃ u, envV L M₀ c i (tcVar s role j n) = some u ∧ ∀ hi, ∃ r : 𝕜,
@@ -206,7 +206,7 @@ set_option maxRecDepth 20000 in
 /-- The `mma.sync` data fact: the lanes' fragments are the rows' bf16 values and 0, and each lane's
 product items are the warp's products of them. -/
 theorem mma_data
-    (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → cc < 8 → ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
+    (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN (aOf Lg c) o q = 16 → cc < 8 → ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmSV (mv i) k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
       SymStmtT L i.val (envV Lg M₀ c i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
     (s : SCTAConfig 𝕜 128) (σ : Fin 128 → Nat × (SymGlobalWrite → Prop))

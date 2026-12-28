@@ -36,7 +36,7 @@ include hmv hinit hinstr hdec hW hWc in
 def gemmCtaV (ha : Sol.Tc.Poly.InB Bd (aOf Lg c))
     (hce : ∀ i : Fin 128, Sol.ConcSound (ceG i.val (aOf Lg c)) (envV Lg M₀ c i) M₀) (hcl : L.clustered = false)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
-    (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → cc < 8 → ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
+    (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN (aOf Lg c) o q = 16 → cc < 8 → ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (hR : ∀ (o : Fin 128) q cc, q ∈ cpaPos → szN (aOf Lg c) o.val q = 16 → cc < 8 →
       R_env o (srcN (aOf Lg c) o.val q + 2 * cc) .w16) :
     CTAAuxSound L (envV Lg M₀ c) M₀ R_env W_all body
