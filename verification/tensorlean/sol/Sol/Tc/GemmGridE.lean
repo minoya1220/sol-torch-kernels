@@ -147,7 +147,7 @@ variable {Lg : Launch 𝕜} {M₀ : Mem 𝕜} {M N pA pB pC : Nat}
 open Sol.Tc.GemmEnvE Sol.Tc.GemmInstrE Sol.Tc.GemmLaunchE PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.GridBridge
 
-theorem w_all_facts {i : Fin 128} {sw : SymGlobalWrite} (h : sw ∈ W_all (mvL Lg c) i) :
+theorem w_all_facts {c : Fin Lg.nctaid.size} {i : Fin 128} {sw : SymGlobalWrite} (h : sw ∈ W_all (mvL Lg c) i) :
     ∃ b, b < 4 ∧ (bv (mvL Lg c i)).getD b true = false ∧ sw.width = .w32 ∧ sw.guard = .const 1 ∧
       ∀ t < 128, ∃ p X1 Y1 X2 Y2, pev (CT t) sw.addr = some p ∧
         gCmp t (gsE.getD b .unknown) = some ((X1, Y1), (X2, Y2)) ∧ certC p X1 Y1 X2 Y2 = true := by
