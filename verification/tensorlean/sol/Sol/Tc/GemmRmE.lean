@@ -167,7 +167,7 @@ theorem gExitE_eval (ha : InB Bd a) : gExitE.eval (ceG t a) = some 0 := by
   have h0 := ha 0; have h1 := ha 1; have h2 := ha 2; have h3 := ha 3; have h9 := ha 9; have h10 := ha 10
   simp only [Bd] at h0 h1 h2 h3 h9 h10
   norm_num at h0 h1 h2 h3 h9 h10
-  have hN := gHalf_eval (env := ceG t a) (off := 40) (s := .ctaidY) (X := 64 * (a 1 + a 3) + (1 + a 10)) (c := a 1)
+  have hN := gHalf_eval (env := ceG t a) (off := 40) (s := .ctaidY) (X := 64 * (a 1 + a 3) + (8 + 8 * a 10)) (c := a 1)
     (by simp [ceG, vmapT, vmap0, pvalG, nP]) (by simp [ceG, vmapT, vmap0]) (by omega) (by omega) (by omega) (by omega)
   have hM := gHalf_eval (env := ceG t a) (off := 8) (s := .ctaidX) (X := 64 * (a 0 + a 2) + (1 + a 9)) (c := a 0)
     (by simp [ceG, vmapT, vmap0, pvalG, mP]) (by simp [ceG, vmapT, vmap0]) (by omega) (by omega) (by omega) (by omega)

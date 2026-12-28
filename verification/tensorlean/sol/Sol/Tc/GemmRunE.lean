@@ -3,24 +3,27 @@ import Sol.Tc.PathExecTS
 import Sol.Tc.PolyEval
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 
-/-! # The GEMM body on a symbolic launch: CTA index and problem shape as symbols
+/-! # The GEMM body on a symbolic launch with partial edge tiles
 
-As `Sol.Tc.GemmRun`, but the launch is any grid of full 64x64 tiles with `K = 256`, raster 1 and one
-batch: the CTA index `(cx, cy)`, the tile counts `M = 64 (cx + 1 + dm)`, `N = 64 (cy + 1 + dn)` and
-the three tensors' 16-byte-aligned base addresses are symbols (`Sol.Tc.Poly`). The register map
-`rmG` replaces a term by its polynomial (rebuilt as a term) where every lane gives the same one,
-and branch decisions `decAllG` come from the polynomial's constant value. -/
+As `Sol.Tc.GemmRunG`, but the last tiles may be partial: `M = 64 (cx + dm) + 1 + r` with
+`r < 64` (any `M`), and `N = 64 (cy + dn) + 8 + 8 s` with `s < 8` (a multiple of 8, so that each
+16-byte copy and store is aligned), `K = 256`, raster 1. The recorder (`run`) runs the whole kernel
+on this launch: the copies' source sizes `selp P 16 0` (0 for a row past the matrix) go to `cpaS`,
+the prologue's exit test, which rounds `M / 64` and `N / 64` up, is decided by `decAllE`
+(`gExitE_eval`), and the epilogue's store branches, which lanes answer differently, are recorded
+and left open (`undecG`). -/
 
 namespace Sol.Tc.GemmRunE
 open Sol.Tc.Gemm Sol.Tc.GemmRun Sol.Tc.Poly
 
 /-- The symbols: 0 `cx`, 1 `cy`, 2 `dm`, 3 `dn`, 4 `pA / 16`, 5 `pB / 16`, 6 `pC / 16`, 7 `cz` (the
-batch), 8 `dz` (the batches after it). -/
-def Bd (i : Nat) : Nat := if i < 4 ∨ i = 7 ∨ i = 8 then 127 else if i = 9 ∨ i = 10 then 63 else 2 ^ 36
+batch), 8 `dz` (the batches after it), 9 `r` (`M`'s last tile, less one), 10 `s` (`N`'s, in
+eights, less one). -/
+def Bd (i : Nat) : Nat := if i < 4 ∨ i = 7 ∨ i = 8 then 127 else if i = 9 then 63 else if i = 10 then 7 else 2 ^ 36
 
 /-- `M / 64` rounded down past the partial tile: `M = 64 (cx + dm) + 1 + a9`. -/
 def mP : Poly := add (scale 64 (add (atom 0) (atom 2))) (add (const 1) (atom 9))
-def nP : Poly := add (scale 64 (add (atom 1) (atom 3))) (add (const 1) (atom 10))
+def nP : Poly := add (scale 64 (add (atom 1) (atom 3))) (add (const 8) (scale 8 (atom 10)))
 def zP : Poly := add (atom 7) (add (const 1) (atom 8))
 
 def pvalG : Nat → Width → Option Poly
