@@ -304,4 +304,174 @@ theorem addrOK_sound {a : PureRegs} {gi : GInstr} (hok : addrOK a gi = true) {b 
     · cases hok
   · cases hok
 
+theorem occOf_shift {a b : PureRegs} (h : TripRel a b) {site n₀ : Nat}
+    (hK : ∀ k, TL.K site = some k → deltaOf (tyCode B32, k) = some 3)
+    (h0 : occOf TL.K a site = some n₀) (h1 : 1 ≤ n₀) : occOf TL.K b site = some (n₀ + 3) := by
+  unfold occOf at h0 ⊢
+  cases hk : TL.K site with
+  | none => rw [hk] at h0; simp at h0; omega
+  | some k =>
+    rw [hk] at h0
+    simp only at h0 ⊢
+    split at h0
+    · rename_i z hz
+      split_ifs at h0 with hz0
+      simp only [Option.some.injEq] at h0
+      obtain ⟨z', e1, e2⟩ := (keyRel_const (hK k hk)).mp (h.2.2 B32 k)
+      rw [hz] at e1; cases e1
+      rw [e2]
+      simp only
+      rw [if_pos (by omega)]
+      congr 1; omega
+    · cases h0
+
+/-- Shape 7: `ldmatrix` or `mma.sync` at a loop site, operands plain, occurrence 1 to 4. -/
+def tcResOK (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && isTcI gi.instr && (match gi.instr with | .cpAsync .. => false | _ => true) &&
+  decide (399 ≤ gi.site) && srcsPlainB a gi.instr.srcs && dstsPlainB gi.instr.dsts &&
+  symTermEq (rn (ρL 768) a.base) a.base &&
+  (match TL.K gi.site with | some k => deltaOf (tyCode B32, k) == some 3 | none => true) &&
+  match occOf TL.K a gi.site with
+  | some n => decide (1 ≤ n) && decide (n + 3 < 8)
+  | none => false
+
+theorem tcResOK_sound {a : PureRegs} {gi : GInstr} (hok : tcResOK a gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  simp only [tcResOK, Bool.and_eq_true, Option.isNone_iff_eq_none, decide_eq_true_eq, symTermEq_eq_beq,
+    beq_iff_eq] at hok
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hg, htc⟩, hnc⟩, hs⟩, hsrc⟩, hdst⟩, hb⟩, hK⟩, hocc⟩ := hok
+  have hnc' : ∀ dA sA x o, gi.instr ≠ .cpAsync dA sA x o := by
+    intro dA sA x o e; rw [e] at hnc; cases hnc
+  have hK' : ∀ k, TL.K gi.site = some k → deltaOf (tyCode B32, k) = some 3 := by
+    intro k hk; rw [hk] at hK; simpa using hK
+  split at hocc
+  · rename_i n hn
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hocc
+    obtain ⟨h1, h2⟩ := hocc
+    exact iex_sim_tcRes hg htc hnc' hs h hb (srcsPlain_of hsrc) (dstsPlain_of hdst) n hn
+      (occOf_shift h hK' hn h1) (fun A hA => ldm_per h1 h2 hA) (fun As Bs Cs hA => mma_per h1 h2 hA) ha
+  · cases hocc
+
+theorem keyRel_addr_inv {k : RegKey} (hk : addrKey k = true) {x y : SymTerm} (h : KeyRel k x y) :
+    ∃ t X c, x = .app2 (.ibin .add t) X (.const c) ∧
+      y = .app2 (.ibin .add t) (rn (ρL 768) X) (.const (c + 384)) := by
+  obtain ⟨k1, k2⟩ := k
+  simp only [addrKey, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hk
+  obtain ⟨⟨rfl, h1⟩, h2⟩ := hk
+  unfold KeyRel at h
+  have n1 : ¬((4, k2) = (3, 668) ∨ (4, k2) = (3, 630)) := by simp
+  have n2 : (4, k2) ≠ (3, 631) := by simp
+  have n3 : (4, k2) ≠ (4, 60) := by simp; omega
+  have n4 : addrKey (4, k2) = true := by simp [addrKey]; omega
+  simp only [n1, n2, n3, n4, if_false, if_true] at h
+  obtain ⟨t, X, c, hx, hy, -, -⟩ := h
+  exact ⟨t, X, c, hx, hy⟩
+
+/-- Shape 8: `cp.async` at occurrence 1 or 2, its shared address plain, its source a copy-address register. -/
+def cpaOK (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+  | .cpAsync dA (.reg rs 0) _ (some o) =>
+      srcsPlainB a dA.regs && symTermEq (rn (ρL 768) a.base) a.base &&
+      addrKey (tyCode B64, rs.idx) && (constOpB a o).isSome &&
+      (match TL.K gi.site with | some k => deltaOf (tyCode B32, k) == some 3 | none => true) &&
+      match occOf TL.K a gi.site with
+      | some n => decide (1 ≤ n) && decide (n + 3 < 6)
+      | none => false
+  | _ => false
+
+theorem cpaOK_sound {a : PureRegs} {gi : GInstr} (hok : cpaOK a gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  have hL := ρL_loopRn (d := 768) (by norm_num)
+  have hdV : ∀ v, paramSpecIntVar Sol.TcK512.GemmRun.ps (ρL 768 v) = paramSpecIntVar Sol.TcK512.GemmRun.ps v :=
+    hL.cls (by intros; rfl)
+  simp only [cpaOK, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
+  obtain ⟨hg, hok⟩ := hok
+  split at hok
+  · rename_i dA rs x o hi
+    simp only [Bool.and_eq_true, symTermEq_eq_beq, beq_iff_eq, Option.isSome_iff_exists] at hok
+    obtain ⟨⟨⟨⟨⟨hsrc, hb⟩, hak⟩, ⟨k, hko⟩⟩, hK⟩, hocc⟩ := hok
+    have hK' : ∀ k, TL.K gi.site = some k → deltaOf (tyCode B32, k) = some 3 := by
+      intro k hk; rw [hk] at hK; simpa using hK
+    have htc : isTcI gi.instr = true := by rw [hi]; rfl
+    rw [iex_tc hg htc] at ha ⊢
+    split at hocc
+    · rename_i n hn
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hocc
+      obtain ⟨h1, h2⟩ := hocc
+      have hD : b.addr dA = rn (ρL 768) (a.addr dA) := by
+        rw [← addr_rn hL.inj hL.initReg]
+        symm
+        apply addr_agree
+        · simp only [rnR]; rw [hb]; exact h.1
+        · intro p hp
+          obtain ⟨hk, hn⟩ := srcsPlain_of hsrc p hp
+          rw [get_rn hL.initReg]
+          exact (get_rn_of_plain h hk hn).symm
+      have hS : shiftS (a.addr (.reg rs 0)) = some (b.addr (.reg rs 0)) := by
+        obtain ⟨t, X, c, hx, hy⟩ := keyRel_addr_inv hak (h.2.2 B64 rs.idx)
+        simp only [PureRegs.addr, beq_self_eq_true, if_true]
+        rw [hx, hy]; rfl
+      obtain ⟨hoa, hob⟩ := constOp_sound h hko
+      have ho : b.opnd o = a.opnd o := by rw [hoa, hob]
+      obtain ⟨hra, hxa, r', hr', hrb, hxb⟩ := tcCase_cpa_shift hdV hg hi n hn (occOf_shift h hK' hn h1)
+        (fun D S z hA => cpa_per h1 h2 hA) hD hS ho ha
+      exact ⟨r', hr', by rw [hra, hrb]; exact h, by rw [hxa, hxb]⟩
+    · cases hocc
+  · cases hok
+
+/-- Shape 9: an instruction that changes no register (`cp.async` commit or wait, a vector shared store). -/
+def noRegOK (gi : GInstr) : Bool := isNoRegI gi
+
+theorem noRegOK_sound {a : PureRegs} {gi : GInstr} (hok : noRegOK gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  unfold iex Sol.Tc.SymTc.pathExecT at ha ⊢
+  simp only [noRegOK] at hok
+  simp only [hok, if_true, Option.some.injEq] at ha ⊢
+  subst ha
+  exact ⟨_, rfl, h, rfl⟩
+
+/-- Shape 10: an unguarded `bar.sync` (no register change; the rewrite runs over the registers). -/
+def barOK (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+  | .bar true _ _ => true
+  | _ => false
+
+theorem barOK_sound {a : PureRegs} {gi : GInstr} (hok : barOK gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  obtain ⟨g, i, site, order, strong, sc⟩ := gi
+  simp only [barOK, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
+  obtain ⟨rfl, hok⟩ := hok
+  split at hok
+  · unfold iex Sol.Tc.SymTc.pathExecT at ha ⊢
+    simp only [Sol.Tc.SymTc.isNoRegI, Sol.Tc.SymTc.noRegKind, Sol.Tc.SymTc.isShvI, isTcI, Bool.and_false,
+      Bool.false_eq_true, if_false, pureExecStmtD, shCase, Option.map_some, Option.some.injEq] at ha ⊢
+    subst ha
+    exact ⟨_, rfl, tripRel_mapRegs h, rfl⟩
+  · cases hok
+
+/-- Any of the shapes. -/
+def posOK (a : PureRegs) (gi : GInstr) : Bool :=
+  ordOK a gi || accOK a gi || incOK a gi || setpOK a gi || mulWOK a gi || addrOK a gi || tcResOK a gi ||
+    cpaOK a gi || noRegOK gi || barOK gi
+
+theorem posOK_sound {a : PureRegs} {gi : GInstr} (hok : posOK a gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  simp only [posOK, Bool.or_eq_true] at hok
+  rcases hok with ((((((((hk | hk) | hk) | hk) | hk) | hk) | hk) | hk) | hk) | hk
+  · exact ordOK_sound hk h ha
+  · exact accOK_sound hk h ha
+  · exact incOK_sound hk h ha
+  · exact setpOK_sound hk h ha
+  · exact mulWOK_sound hk h ha
+  · exact addrOK_sound hk h ha
+  · exact tcResOK_sound hk h ha
+  · exact cpaOK_sound hk h ha
+  · exact noRegOK_sound hk h ha
+  · exact barOK_sound hk h ha
+
 end Sol.TcAny
