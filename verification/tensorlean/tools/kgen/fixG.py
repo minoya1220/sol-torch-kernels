@@ -49,12 +49,12 @@ end {pre}.GemmRunG
 p=f'{d}/GemmTraceG.lean'; s=open(p).read()
 s=re.sub(r'^import .*GemmTrG\d\d\n','',s,flags=re.M)
 s=''.join(f'import {pre}.GemmTrG{j:02d}\n' for j in range(S+1))+s
+s=s.replace('stretch_16',f'stretch_{S:02d}').replace('h76','hR')
 cases=''.join(f'  · exact stretch_{j:02d}\n' for j in range(S))
 s=re.sub(r'(  interval_cases j\n)(  · exact stretch_\d\d\n)+', lambda m: m.group(1)+cases, s)
 s=s.replace('theorem stretchTab : ∀ j, j < 16 →',f'theorem stretchTab : ∀ j, j < {S} →')
 s=s.replace('j ≤ 16 → cstepN',f'j ≤ {S} → cstepN')
 s=s.replace('3276',str(L)).replace('200 * 16 + 76',f'200 * {S} + {R}').replace('reach_ck 16 le_rfl',f'reach_ck {S} le_rfl')
-s=s.replace('stretch_16',f'stretch_{S:02d}').replace('h76','hR')
 s=s.replace('k / 200 ≤ 16',f'k / 200 ≤ {S}').replace('k / 200 = 16',f'k / 200 = {S}').replace('then 76 else 200',f'then {R} else 200').replace('h16','hS')
 open(p,'w').write(s)
 print('ok',L)

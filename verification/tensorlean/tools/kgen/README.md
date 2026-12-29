@@ -25,3 +25,21 @@ Order used for K = 192 (T = K/64 = 3 trips, C = K/16 = 12 k-chunks):
 
 K = 64 and 128 do not fit this model: the loop's last fragment prefetch reads a shared stage that no
 copy wrote (the value is dead), and the ldmatrix table needs a copy for every row it reads.
+
+## K = 512
+
+Places come from the closed form in `p512.json` (L = 5588, 8 trips, 64 copies, 12 barriers); the
+build order with the extra modules is `order512.txt`. Steps as for K = 192 (`fixG.py 512 27 188`,
+`fixE.py 512 27 111`, `shift.py 512 2312`, `fixLate.py 512 27 2312`), plus what the larger trace
+needs to fit in 15 GB:
+
+- The last full-trace stretch (188 steps, the whole epilogue) is checked as two halves of 94
+  (`GemmTrG27L`, `GemmTrG27A`, `GemmTrG27B`) and joined by `stretchTabOK_append` in `GemmTrG27`.
+  `fixMid.py 512 27 94` then replays the epilogue stores from the middle checkpoint.
+- Checks over every place run in chunks of 1000 places: `splitAll.py` (a `(List.range N).all`
+  check), `splitAP.py` (an `allPlaces` check, shared trace plus tails), `rechunk.py` (the
+  ldmatrix table's place and row checks), `splitList.py` (a check over a list, in 4 pieces).
+  Some checks were split by hand in the same way (`GemmFragG/E` source table and rows).
+- The output checks run on 4 threads each (`GemmOutPS`, `GemmOutPSE`, then `GemmOutP*G/E`).
+- `fixH.py 512`: each output's add tree has 32 leaves, height at most 32, so the error bound uses
+  `(1 + u32) ^ 32`, and the tile's magnitude sum is bounded by `2 ^ 89`.

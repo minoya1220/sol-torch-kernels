@@ -501,3 +501,12 @@ an add tree of 12 k-chunk products in place of 16, so the error bound's leaf cou
 The tree is a generated copy of the K = 256 modules; `tools/kgen/README.md` gives the steps. K = 64
 and K = 128 are not covered: the loop's last fragment prefetch reads a shared stage that no copy
 wrote. The value is dead, but the ldmatrix table in this proof needs a copy for every row it reads.
+
+## K = 512
+
+`Sol/TcK512/` proves the same four results at K = 512, also on the three standard axioms. The
+trace is 5588 places, the loop runs 8 trips and copies 64 times. Each output is an add tree of 32
+k-chunk products, so `Etree` there uses `(1 + u32) ^ 32` and 32 roundings, and the tile sum bound is
+`2 ^ 89`. Several whole-trace checks are cut into pieces to fit in 15 GB of memory;
+`tools/kgen/README.md` lists them. K = 320, 384 and 448 were not built: they sit between the two
+trees built here and use the same steps.
