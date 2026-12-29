@@ -1,0 +1,118 @@
+import PtxSem.Symbolic.SymTerm
+
+/-! # Renaming the variables of a term
+
+The first layer of the trip lemma for the GEMM at any `K`: a term with each variable renamed by an
+injective map, and the term constructors (`mk1`, `mk2`, `mk3`) commuting with it. -/
+
+namespace Sol.TcAny
+open PtxSem.Symbolic PtxSem.Symbolic.SymTerm
+
+/-- `x` with each variable `v` renamed to `ρ v`. -/
+def rn (ρ : Var → Var) : SymTerm → SymTerm
+  | .var v => .var (ρ v)
+  | .app1 f a => .app1 f (rn ρ a)
+  | .app2 f a b => .app2 f (rn ρ a) (rn ρ b)
+  | .app3 f a b c => .app3 f (rn ρ a) (rn ρ b) (rn ρ c)
+  | .const z => .const z
+  | .unknown => .unknown
+
+section
+variable {ρ : Var → Var}
+
+@[simp] theorem rn_const (z : ℤ) : rn ρ (.const z) = .const z := rfl
+@[simp] theorem rn_unknown : rn ρ .unknown = .unknown := rfl
+@[simp] theorem rn_var (v : Var) : rn ρ (.var v) = .var (ρ v) := rfl
+@[simp] theorem rn_app1 (f : Fn1) (a : SymTerm) : rn ρ (.app1 f a) = .app1 f (rn ρ a) := rfl
+@[simp] theorem rn_app2 (f : Fn2) (a b : SymTerm) : rn ρ (.app2 f a b) = .app2 f (rn ρ a) (rn ρ b) := rfl
+@[simp] theorem rn_app3 (f : Fn3) (a b c : SymTerm) : rn ρ (.app3 f a b c) = .app3 f (rn ρ a) (rn ρ b) (rn ρ c) := rfl
+
+theorem rn_inj (hρ : Function.Injective ρ) : Function.Injective (rn ρ) := by
+  intro x
+  induction x with
+  | const z => intro y h; cases y <;> simp_all
+  | var v => intro y h; cases y <;> simp_all [hρ.eq_iff]
+  | app1 f a ih =>
+    intro y h; cases y <;> simp only [rn_app1, rn_app2, rn_app3, rn_var, rn_const, rn_unknown, SymTerm.app1.injEq,
+      reduceCtorEq] at h ⊢
+    exact ⟨h.1, ih h.2⟩
+  | app2 f a b iha ihb =>
+    intro y h; cases y <;> simp only [rn_app1, rn_app2, rn_app3, rn_var, rn_const, rn_unknown, SymTerm.app2.injEq,
+      reduceCtorEq] at h ⊢
+    exact ⟨h.1, iha h.2.1, ihb h.2.2⟩
+  | app3 f a b c iha ihb ihc =>
+    intro y h; cases y <;> simp only [rn_app1, rn_app2, rn_app3, rn_var, rn_const, rn_unknown, SymTerm.app3.injEq,
+      reduceCtorEq] at h ⊢
+    exact ⟨h.1, iha h.2.1, ihb h.2.2.1, ihc h.2.2.2⟩
+  | unknown => intro y h; cases y <;> simp_all
+
+theorem rn_eq_const {x : SymTerm} {z : ℤ} : rn ρ x = .const z ↔ x = .const z := by
+  cases x <;> simp
+
+theorem rn_eq_unknown {x : SymTerm} : rn ρ x = .unknown ↔ x = .unknown := by
+  cases x <;> simp
+
+
+theorem rn_eq_var {x : SymTerm} {w : Var} : rn ρ x = .var w ↔ ∃ v, x = .var v ∧ ρ v = w := by
+  cases x <;> simp
+
+theorem rn_eq_app1 {x : SymTerm} {f : Fn1} {y : SymTerm} :
+    rn ρ x = .app1 f y ↔ ∃ x', x = .app1 f x' ∧ rn ρ x' = y := by
+  cases x <;> simp [and_comm, eq_comm]
+
+theorem rn_eq_app2 {x : SymTerm} {f : Fn2} {y z : SymTerm} :
+    rn ρ x = .app2 f y z ↔ ∃ x₁ x₂, x = .app2 f x₁ x₂ ∧ rn ρ x₁ = y ∧ rn ρ x₂ = z := by
+  cases x <;> simp [eq_comm]
+
+theorem rn_eq_app3 {x : SymTerm} {f : Fn3} {y z w : SymTerm} :
+    rn ρ x = .app3 f y z w ↔ ∃ x₁ x₂ x₃, x = .app3 f x₁ x₂ x₃ ∧ rn ρ x₁ = y ∧ rn ρ x₂ = z ∧ rn ρ x₃ = w := by
+  cases x <;> simp [eq_comm]
+
+theorem intWidth_rn (x : SymTerm) : (rn ρ x).intWidth? = x.intWidth? := by
+  cases x with
+  | app1 f a => cases f <;> rfl
+  | app2 f a b => cases f <;> rfl
+  | _ => rfl
+
+theorem nonnegValue_rn (x : SymTerm) : (rn ρ x).nonnegValue = x.nonnegValue := by
+  cases x with
+  | app2 f a b => cases f <;> rfl
+  | _ => rfl
+
+@[simp] theorem intWidth_var (v : Var) : (SymTerm.var v).intWidth? = none := rfl
+@[simp] theorem intWidth_const (z : ℤ) : (SymTerm.const z).intWidth? = none := rfl
+@[simp] theorem intWidth_unknown : SymTerm.unknown.intWidth? = none := rfl
+@[simp] theorem intWidth_app3 (f : Fn3) (a b c : SymTerm) : (SymTerm.app3 f a b c).intWidth? = none := rfl
+theorem intWidth_app1_rn (f : Fn1) (a : SymTerm) : (SymTerm.app1 f (rn ρ a)).intWidth? = (SymTerm.app1 f a).intWidth? := by
+  cases f <;> rfl
+theorem intWidth_app2_rn (f : Fn2) (a b : SymTerm) :
+    (SymTerm.app2 f (rn ρ a) (rn ρ b)).intWidth? = (SymTerm.app2 f a b).intWidth? := by
+  cases f <;> rfl
+theorem nonnegValue_app2_rn (f : Fn2) (a b : SymTerm) :
+    (SymTerm.app2 f (rn ρ a) (rn ρ b)).nonnegValue = (SymTerm.app2 f a b).nonnegValue := by
+  cases f <;> rfl
+
+set_option maxHeartbeats 0 in
+set_option linter.unusedSimpArgs false in
+/-- The two-argument constructor commutes with an injective renaming. -/
+theorem rn_mk2 (hρ : Function.Injective ρ) (f : Fn2) (a b : SymTerm) :
+    rn ρ (mk2 f a b) = mk2 f (rn ρ a) (rn ρ b) := by
+  have hi := rn_inj hρ
+  unfold mk2
+  split
+  all_goals (try simp only [rn_const, rn_app1, rn_app2, rn_app3, rn_unknown, rn_var])
+  all_goals (try rfl)
+  all_goals (try (rcases a with _ | _ | _ | _ | _ | _)) <;> (try (rcases b with _ | _ | _ | _ | _ | _)) <;>
+    (try simp only [rn_const, rn_app1, rn_app2, rn_app3, rn_unknown, rn_var] at *) <;> (try rfl) <;> (try simp_all)
+  all_goals (try simp only [beq_iff_eq, hi.eq_iff, intWidth_rn, nonnegValue_rn, rn_eq_unknown, Bool.and_eq_true,
+    decide_eq_true_eq, intWidth_app1_rn, intWidth_app2_rn, apply_ite (rn ρ)])
+  all_goals (try split_ifs)
+  all_goals (try (repeat' split)) <;> (try simp_all [hi.eq_iff, intWidth_rn, nonnegValue_rn, rn_eq_unknown, rn_eq_const, rn_eq_var, rn_eq_app1, rn_eq_app2, rn_eq_app3, intWidth_app1_rn, intWidth_app2_rn, nonnegValue_app2_rn])
+  all_goals (try (exfalso; rename_i h₁ h₂; rcases h₂ with ⟨⟨⟨-, -⟩, rfl⟩, hw⟩; exact h₁ hw))
+  all_goals (try (exfalso; rename_i h₁; rcases h₁ with ⟨⟨⟨-, -⟩, rfl⟩, hw⟩; rename_i h₂; exact h₂ hw))
+  all_goals (try (exfalso; rename_i hall _ _ _ _; exact hall _ _ _ _ rfl rfl rfl rfl))
+  all_goals (try (exfalso; rename_i hall _ _ _; exact hall _ _ _ _ rfl rfl rfl rfl))
+  all_goals (exfalso; aesop (add norm simp [rn_eq_unknown, intWidth_rn, nonnegValue_rn]) (add unsafe tactic (by linarith)))
+
+end
+end Sol.TcAny
