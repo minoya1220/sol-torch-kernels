@@ -35,7 +35,8 @@ def LocKind : Instr → Prop
 theorem pureStepInstr_local {block : Dim3} {ps : List ParamSpec} {D : Bool} {i : Instr} (hk : LocKind i)
     {a b : PureRegs} (hb : a.base = b.base) (h : AgreeOn i.srcs a b) {a' : PureRegs} {rs : List _}
     (ha : pureStepInstr block ps a i D = some (a', rs)) :
-    ∃ W, a' = setAll a W ∧ pureStepInstr block ps b i D = some (setAll b W, rs) := by
+    ∃ W, a' = setAll a W ∧ pureStepInstr block ps b i D = some (setAll b W, rs) ∧
+      ∀ w ∈ W, (w.1, w.2.1) ∈ i.dsts := by
   cases i <;> simp only [LocKind] at hk
   all_goals simp only [Instr.srcs] at h
   all_goals try contradiction
@@ -44,68 +45,68 @@ theorem pureStepInstr_local {block : Dim3} {ps : List ParamSpec} {D : Bool} {i :
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case shl t d x y =>
     have hx := opnd_agree hb x (h.mono (List.subset_append_left _ _))
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case shr t d x y =>
     have hx := opnd_agree hb x (h.mono (List.subset_append_left _ _))
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case mulWide t d x y =>
     have hx := opnd_agree hb x (h.mono (List.subset_append_left _ _))
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case setp c t d x y =>
     have hx := opnd_agree hb x (h.mono (List.subset_append_left _ _))
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case fbin op m t d x y =>
     have hx := opnd_agree hb x (h.mono (List.subset_append_left _ _))
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case pack q d x y =>
     have hx := opnd_agree hb x (h.mono (List.subset_append_left _ _))
     have hy := opnd_agree hb y (h.mono (List.subset_append_right _ _))
     simp only [pureStepInstr, hx, hy] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case selp t d x y c =>
     have hx := opnd_agree hb x (h.mono (by intro p hp; simp [hp]))
     have hy := opnd_agree hb y (h.mono (by intro p hp; simp [hp]))
     have hc := opnd_agree hb c (h.mono (by intro p hp; simp [hp]))
     simp only [pureStepInstr, hx, hy, hc] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case mov τ d x =>
     have hx := opnd_agree hb x h
     simp only [pureStepInstr, hx] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case movSReg d x =>
     simp only [pureStepInstr] at ha ⊢
     (try split_ifs at ha ⊢) <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
-    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl⟩)
+    all_goals (obtain ⟨rfl, rfl⟩ := ha; exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩)
   case unpack q lo hi x =>
     have hx := opnd_agree hb x h
     simp only [pureStepInstr, hx] at ha ⊢
     simp only [Option.some.injEq, Prod.mk.injEq] at ha
     obtain ⟨rfl, rfl⟩ := ha
     cases lo <;> cases hi
-    · exact ⟨[], rfl, rfl⟩
-    · exact ⟨[(_, _, _)], rfl, rfl⟩
-    · exact ⟨[(_, _, _)], rfl, rfl⟩
-    · exact ⟨[(_, _, _), (_, _, _)], rfl, rfl⟩
+    · exact ⟨[], rfl, rfl, by simp⟩
+    · exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩
+    · exact ⟨[(_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩
+    · exact ⟨[(_, _, _), (_, _, _)], rfl, rfl, by simp [Instr.dsts]⟩
 
 end Sol.TcAny

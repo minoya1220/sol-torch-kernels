@@ -155,4 +155,48 @@ theorem tripRel_mapRegs {a b : PureRegs} (h : TripRel a b) :
   · simp only [ha, hb', Option.getD_some, Option.map_some] at hri ⊢
     exact keyRel_uniP hri
 
+/-- A register the relation treats by renaming. -/
+def PlainKey (k : RegKey) : Prop := ¬(k = (3, 668) ∨ k = (3, 630)) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) ∧ addrKey k = false
+
+theorem isAcc_rn (ρ : Var → Var) (x : SymTerm) : IsAcc (rn ρ x) = IsAcc x := by
+  cases x with
+  | app2 f a b => cases f <;> rfl
+  | _ => rfl
+
+theorem keyRel_plain {k : RegKey} (hk : PlainKey k) (v : SymTerm) : KeyRel k v (rn (ρL 768) v) := by
+  obtain ⟨h1, h2, h3, h4⟩ := hk
+  unfold KeyRel
+  simp only [h1, h2, h3, h4, if_false, Bool.false_eq_true, isAcc_rn]
+  split_ifs <;> trivial
+
+theorem keys_assocSet (l₁ l₂ : List (RegKey × SymTerm)) (h : l₁.map (·.1) = l₂.map (·.1)) (k : RegKey)
+    (v w : SymTerm) : (assocSet l₁ k v).map (·.1) = (assocSet l₂ k w).map (·.1) := by
+  induction l₁ generalizing l₂ with
+  | nil => cases l₂ with | nil => rfl | cons => simp at h
+  | cons e l ih =>
+    cases l₂ with
+    | nil => simp at h
+    | cons e' l' =>
+      simp only [List.map_cons, List.cons.injEq] at h
+      simp only [assocSet, h.1]
+      split_ifs <;> simp [h.2, ih _ h.2]
+
+theorem get_set (pr : PureRegs) (τ : Ty) (i : Nat) (v : SymTerm) (τ' : Ty) (j : Nat) :
+    (pr.set τ i v).get τ' j = if (tyCode τ', j) == (tyCode τ, i) then v else pr.get τ' j := by
+  simp only [PureRegs.get, PureRegs.set, lookup_assocSet]
+  split <;> rfl
+
+theorem tripRel_set {a b : PureRegs} (h : TripRel a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+    (v : SymTerm) : TripRel (a.set τ i v) (b.set τ i (rn (ρL 768) v)) := by
+  obtain ⟨hb, hks, hr⟩ := h
+  refine ⟨hb, keys_assocSet _ _ hks _ _ _, ?_⟩
+  intro τ' j
+  rw [get_set, get_set]
+  split
+  · rename_i he
+    have := beq_iff_eq.mp he
+    rw [this]
+    exact keyRel_plain hk v
+  · exact hr τ' j
+
 end Sol.TcAny
