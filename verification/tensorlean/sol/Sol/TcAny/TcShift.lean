@@ -55,7 +55,8 @@ theorem tcCase_shift (k : Nat) {T : TcCfg} {defV : Var → Bool}
     (haddr : ∀ {τ : Ty} (a : Address τ), a.regs ⊆ gi.instr.srcs → pr'.addr a = rn (ρL (256 * k)) (pr.addr a))
     (hget : ∀ r : Reg B32, (B32, r.idx) ∈ gi.instr.srcs → pr'.get B32 r.idx = rn (ρL (256 * k)) (pr.get B32 r.idx))
     (hk : ∀ dA sA x o, gi.instr ≠ .cpAsync dA sA x o) {r : PureExecResult} (h : tcCase T defV pr gi = some r) :
-    ∃ site role n ds, 4 ≤ role ∧ role < 16 ∧ r = ⟨setTcP pr site role n ds, [], [], [], [], false⟩ ∧
+    ∃ site role n ds, 4 ≤ role ∧ role < 16 ∧ site = gi.site ∧ (∀ d ∈ ds, (B32, d.idx) ∈ gi.instr.dsts) ∧
+      r = ⟨setTcP pr site role n ds, [], [], [], [], false⟩ ∧
       tcCase T defV pr' gi = some ⟨setTcP pr' site role (n + k) ds, [], [], [], [], false⟩ := by
   have hL := ρL_loopRn (d := 256 * k) (by omega)
   unfold tcCase at h ⊢
@@ -68,7 +69,7 @@ theorem tcCase_shift (k : Nat) {T : TcCfg} {defV : Var → Bool}
     split_ifs at h with hc
     simp only [Option.some.injEq] at h
     subst h
-    refine ⟨gi.site, 4, n₀, ds, by omega, by omega, rfl, ?_⟩
+    refine ⟨gi.site, 4, n₀, ds, by omega, by omega, rfl, by intro d hd; rw [hi]; simp [Instr.dsts]; exact ⟨d, hd, rfl⟩, rfl, ?_⟩
     simp only [hg, hi, Option.bind_eq_bind, hocc, Option.bind_some, hldm A hA, haddr a hsrc,
       isTotalInt_rn hdV, symTermEq_eq_beq, beq_rn hL.inj]
     simp only [symTermEq_eq_beq] at hc
@@ -89,7 +90,7 @@ theorem tcCase_shift (k : Nat) {T : TcCfg} {defV : Var → Bool}
     split_ifs at h with hc
     simp only [Option.some.injEq] at h
     subst h
-    refine ⟨gi.site, 6, n₀, d, by omega, by omega, rfl, ?_⟩
+    refine ⟨gi.site, 6, n₀, d, by omega, by omega, rfl, by intro x hx; rw [hi]; simp [Instr.dsts]; exact ⟨x, hx, rfl⟩, rfl, ?_⟩
     simp only [hi, Option.bind_eq_bind, hocc, Option.bind_some, hmma As Bs Cs hA,
       regsEq_rn hL.inj ga, regsEq_rn hL.inj gb, regsEq_rn hL.inj gc, hc, if_true]
   · rename_i dA sA x o hg hi

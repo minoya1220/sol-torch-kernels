@@ -1,6 +1,7 @@
 import Sol.TcAny.TcShift
 import Sol.TcAny.K512Tab
 import Sol.TcAny.ShiftStep
+import Sol.TcAny.Lift
 
 /-! # Tensor-core instructions keep the three-trip relation
 
@@ -74,5 +75,74 @@ theorem tcCase_cpa_shift {T : TcCfg} {defV : Var → Bool} (hdV : ∀ v, defV (�
     · rw [hD, h2]
     · rw [isTotalInt_shiftS hdV hS]; exact h3
     · rw [ho]; exact h5
+
+theorem addr_agree {a b : PureRegs} (hb : a.base = b.base) {τ : Ty} (x : Address τ) (h : AgreeOn x.regs a b) :
+    a.addr x = b.addr x := by
+  cases τ with
+  | pred => cases x <;> rfl
+  | bits w =>
+    cases x with
+    | reg r off =>
+      have e : a.get (.bits w) r.idx = b.get (.bits w) r.idx := h (.bits w, r.idx) (by simp [Address.regs])
+      simp only [PureRegs.addr, e]
+    | imm z => rfl
+    | wide r off =>
+      have e : a.get (.bits .w64) r.idx = b.get (.bits .w64) r.idx := h (.bits .w64, r.idx) (by simp [Address.regs])
+      simp only [PureRegs.addr, e]
+    | shared off => simp [PureRegs.addr, PureRegs.sharedAddr, hb]
+
+/-- On a plain source holding no accumulator, the right side holds the renamed value. -/
+theorem get_rn_of_plain {a b : PureRegs} (h : TripRel a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+    (hn : IsAcc (a.get τ i) = false) : b.get τ i = rn (ρL 768) (a.get τ i) := by
+  rcases plain_get h hk with ⟨hx, -⟩ | ⟨-, hx⟩
+  · rw [hn] at hx; cases hx
+  · exact hx
+
+open Sol.TcK512.GemmRunG in
+theorem iex_tc {gi : GInstr} (hg : gi.guard = none) (hk : isTcI gi.instr = true) (pr : PureRegs) :
+    iex pr gi = tcCase TL (paramSpecIntVar Sol.TcK512.GemmRun.ps) pr gi := by
+  obtain ⟨g, i, site, order, strong, sc⟩ := gi
+  simp only at hg hk; subst hg
+  unfold iex Sol.Tc.SymTc.pathExecT
+  cases i <;> simp only [isTcI, Bool.false_eq_true] at hk
+  all_goals rfl
+
+open Sol.TcK512.GemmRunG in
+/-- The executor obligation at an `ldmatrix` or `mma.sync`. -/
+theorem iex_sim_tcRes {gi : GInstr} (hg : gi.guard = none) (htc : isTcI gi.instr = true)
+    (hnc : ∀ dA sA x o, gi.instr ≠ .cpAsync dA sA x o) (hs : 399 ≤ gi.site)
+    {a b : PureRegs} (h : TripRel a b) (hbase : rn (ρL 768) a.base = a.base)
+    (hsrc : ∀ p ∈ gi.instr.srcs, PlainKey (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false)
+    (hdst : ∀ p ∈ gi.instr.dsts, PlainKey (tyCode p.1, p.2))
+    (n₀ : Nat) (hocc₀ : occOf TL.K a gi.site = some n₀) (hocc : occOf TL.K b gi.site = some (n₀ + 3))
+    (hldm : ∀ A, TL.ldm.lookup (gi.site, n₀) = some A → TL.ldm.lookup (gi.site, n₀ + 3) = some (rn (ρL (256 * 3)) A))
+    (hmma : ∀ As Bs Cs, TL.mma.lookup (gi.site, n₀) = some (As, Bs, Cs) →
+      TL.mma.lookup (gi.site, n₀ + 3) = some (As.map (rn (ρL (256 * 3))), Bs.map (rn (ρL (256 * 3))),
+        Cs.map (rn (ρL (256 * 3)))))
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  have hL := ρL_loopRn (d := 768) (by norm_num)
+  have hdV : ∀ v, paramSpecIntVar Sol.TcK512.GemmRun.ps (ρL (256 * 3) v) = paramSpecIntVar Sol.TcK512.GemmRun.ps v :=
+    hL.cls (by intros; rfl)
+  rw [iex_tc hg htc] at ha ⊢
+  have hget : ∀ r : Reg B32, (B32, r.idx) ∈ gi.instr.srcs →
+      b.get B32 r.idx = rn (ρL (256 * 3)) (a.get B32 r.idx) := by
+    intro r hr
+    obtain ⟨hk, hn⟩ := hsrc _ hr
+    exact get_rn_of_plain h hk hn
+  have haddr : ∀ {τ : Ty} (x : Address τ), x.regs ⊆ gi.instr.srcs →
+      b.addr x = rn (ρL (256 * 3)) (a.addr x) := by
+    intro τ x hx
+    rw [← addr_rn hL.inj hL.initReg]
+    symm
+    apply addr_agree
+    · simp only [rnR]; rw [hbase]; exact h.1
+    · intro p hp
+      obtain ⟨hk, hn⟩ := hsrc _ (hx hp)
+      rw [get_rn hL.initReg]
+      exact (get_rn_of_plain h hk hn).symm
+  obtain ⟨site, role, n, ds, hr1, hr2, rfl, hds, rfl, hb⟩ :=
+    tcCase_shift 3 hdV hs n₀ hocc₀ hocc hldm hmma haddr hget hnc ha
+  refine ⟨_, hb, tripRel_setTcP h _ _ _ _ hs hr1 hr2 (fun d hd => hdst _ (hds d hd)), rfl⟩
 
 end Sol.TcAny
