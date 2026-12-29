@@ -190,4 +190,90 @@ theorem cstepN_simB {R : PureRegs → PureRegs → Prop} (hI : IexSimB R iexec B
       exact cstepN_simB hI hD n h1 ha
     · simp at ha
 
+/-! ## Inside a window of frames
+
+The obligations only where the run is: `W` a set of frame stacks (the trip's positions), each
+instruction and guard asked about only at a stack in `W`, and the run assumed to stay in `W`. -/
+
+/-- `IexSim` at the stacks of `W`. -/
+def IexSimW (R : PureRegs → PureRegs → Prop) (iexec : PureRegs → GInstr → Option PureExecResult) (B : Stmt)
+    (W : List Frame → Prop) : Prop :=
+  ∀ f k a b gi r, W (f :: k) → f.dec B = some (.instr gi) → R a b → iexec a gi = some r →
+    ∃ r', iexec b gi = some r' ∧ R r.regs r'.regs ∧ r.mayExit = r'.mayExit
+
+/-- `DecSim` at the stacks of `W`. -/
+def DecSimW (R : PureRegs → PureRegs → Prop) (dec : SymTerm → Option Bool) (B : Stmt)
+    (W : List Frame → Prop) : Prop :=
+  ∀ f k a b g s₁ s₂, W (f :: k) → f.dec B = some (.ite g s₁ s₂) → R a b → dec (a.guard g) = dec (b.guard g)
+
+theorem ctinstr_simG {R : PureRegs → PureRegs → Prop} {fa fb k : List Frame} {ra0 rb0 : PureRegs}
+    {ea eb : Bool} {gi : GInstr}
+    (hgi : ∀ r, iexec ra0 gi = some r → ∃ r', iexec rb0 gi = some r' ∧ R r.regs r'.regs ∧ r.mayExit = r'.mayExit)
+    {a' : CSt} {ra : PureExecResult} (ha : ctinstr iexec ⟨fa, ra0, ea⟩ gi k = some (a', ra)) :
+    ∃ b' rb, ctinstr iexec ⟨fb, rb0, eb⟩ gi k = some (b', rb) ∧ CRel R a' b' := by
+  unfold ctinstr at ha ⊢
+  simp only at ha ⊢
+  split at ha
+  · simp at ha
+  · rename_i r hr1
+    obtain ⟨r', hr', hrr, hx⟩ := hgi r hr1
+    simp only [hr', ← hx]
+    split_ifs at ha ⊢ <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
+    all_goals (obtain ⟨rfl, -⟩ := ha; exact ⟨_, _, rfl, rfl, rfl, hrr⟩)
+
+theorem ctstep_simW {R : PureRegs → PureRegs → Prop} {W : List Frame → Prop} (hI : IexSimW R iexec B W)
+    (hD : DecSimW R dec B W) {a b : CSt} (hW : W a.fr) (h : CRel R a b) {a' : CSt} {ra : PureExecResult}
+    (ha : ctstep B iexec dec a = some (a', ra)) :
+    ∃ b' rb, ctstep B iexec dec b = some (b', rb) ∧ CRel R a' b' := by
+  obtain ⟨fa, ra0, ea⟩ := a
+  obtain ⟨fb, rb0, eb⟩ := b
+  obtain ⟨hf, he, hr⟩ := h
+  simp only at hf he hr hW
+  subst hf he
+  unfold ctstep at ha ⊢
+  cases ea
+  case true => simp at ha
+  simp only [Bool.false_eq_true, ↓reduceIte] at ha ⊢
+  cases fa with
+  | nil => simp at ha
+  | cons f k =>
+    simp only at ha ⊢
+    rcases hfd : f.dec B with _ | s
+    · simp [hfd] at ha
+    simp only [hfd] at ha ⊢
+    cases s <;> cases f <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha <;> dsimp only
+    all_goals try (obtain ⟨rfl, -⟩ := ha; exact ⟨_, _, rfl, rfl, rfl, hr⟩)
+    case ite.sub | ite.test =>
+      rw [← hD _ _ _ _ _ _ _ hW hfd hr]
+      generalize dec (ra0.guard _) = d at ha ⊢
+      rcases d with _ | _ | _ <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
+      all_goals (obtain ⟨rfl, -⟩ := ha; exact ⟨_, _, rfl, rfl, rfl, hr⟩)
+    case instr.sub | instr.test | instr.skip =>
+      revert ha
+      split <;> intro ha
+      · simp at ha
+      · exact ctinstr_simG (fun r hr1 => hI _ _ _ _ _ r hW hfd hr hr1) ha
+
+theorem cstepN_simW {R : PureRegs → PureRegs → Prop} {W : List Frame → Prop} (hI : IexSimW R iexec B W)
+    (hD : DecSimW R dec B W) :
+    ∀ (n : Nat) {a b : CSt} {a' : CSt},
+      (∀ m < n, ∀ c, cstepN B iexec dec m a = some c → W c.fr) →
+      CRel R a b → cstepN B iexec dec n a = some a' →
+      ∃ b', cstepN B iexec dec n b = some b' ∧ CRel R a' b'
+  | 0, a, b, a', _, h, ha => by
+    simp only [cstepN, Option.some.injEq] at ha; subst ha; exact ⟨b, rfl, h⟩
+  | n + 1, a, b, a', hT, h, ha => by
+    simp only [cstepN] at ha ⊢
+    split at ha
+    · rename_i c ra hc
+      have hW0 : W a.fr := hT 0 (by omega) a rfl
+      obtain ⟨b1, rb, hb1, h1⟩ := ctstep_simW hI hD hW0 h hc
+      simp only [hb1]
+      refine cstepN_simW hI hD n ?_ h1 ha
+      intro m hm c' hc'
+      apply hT (m + 1) (by omega) c'
+      simp only [cstepN, hc]
+      exact hc'
+    · simp at ha
+
 end Sol.TcAny
