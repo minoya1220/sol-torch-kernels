@@ -84,4 +84,38 @@ theorem mma_per {site n : Nat} (h1 : 1 ≤ n) (h2 : n + 3 < 8) {As Bs Cs : List 
     rw [listRnEq_eq this.1.1, listRnEq_eq this.1.2, listRnEq_eq this.2]
   · cases this
 
+/-- The copy source three trips on: the base renamed, the constant `384` on. -/
+def shiftS : SymTerm → Option SymTerm
+  | .app2 (.ibin .add t) X (.const c) => some (.app2 (.ibin .add t) (rn (ρL 768) X) (.const (c + 384)))
+  | _ => none
+
+/-- The `cp.async` table check (copies run in trips 0 to 5). -/
+def cpaPerOK : Bool :=
+  TL.cpa.all fun e => !(1 ≤ e.1.2 && e.1.2 + 3 < 6) ||
+    match TL.cpa.lookup (e.1.1, e.1.2 + 3) with
+    | some (D', S', z') => symTermEq (rn (ρL 768) e.2.1) D' && (shiftS e.2.2.1).any (symTermEq · S') && z' == e.2.2.2
+    | none => false
+
+set_option maxRecDepth 100000 in
+theorem cpaPerOK_true : cpaPerOK = true := by decide
+
+theorem cpa_per {site n : Nat} (h1 : 1 ≤ n) (h2 : n + 3 < 6) {D S : SymTerm} {z : Int}
+    (hA : TL.cpa.lookup (site, n) = some (D, S, z)) :
+    ∃ S', shiftS S = some S' ∧ TL.cpa.lookup (site, n + 3) = some (rn (ρL (256 * 3)) D, S', z) := by
+  have hm := lookup_mem hA
+  have := List.all_eq_true.mp cpaPerOK_true _ hm
+  simp only [h1, h2, decide_true, Bool.and_self, Bool.not_true, Bool.false_or] at this
+  split at this
+  · rename_i D' S' z' hA'
+    simp only [Bool.and_eq_true, beq_iff_eq, symTermEq_eq_beq] at this
+    obtain ⟨⟨hD, hS⟩, hz⟩ := this
+    cases hs : shiftS S with
+    | none => rw [hs] at hS; cases hS
+    | some T =>
+      rw [hs] at hS
+      simp only [Option.any_some, beq_iff_eq] at hS
+      refine ⟨T, rfl, ?_⟩
+      rw [hA', hD, hS, hz]
+  · cases this
+
 end Sol.TcAny
