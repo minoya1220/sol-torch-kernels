@@ -25,12 +25,134 @@ def KeyRel (k : RegKey) (x y : SymTerm) : Prop :=
   else if k = (3, 631) then ∃ z, x = .const z ∧ y = .const (z + 192)
   else if k = (4, 60) then ∃ z, x = .const z ∧ y = .const (z + 384)
   else if addrKey k then ∃ t X c, x = .app2 (.ibin .add t) X (.const c) ∧
-    y = .app2 (.ibin .add t) (rn (ρL 768) X) (.const (c + 384))
+    y = .app2 (.ibin .add t) (rn (ρL 768) X) (.const (c + 384)) ∧
+    Sol.TcK512.GemmRunG.uniP x = x ∧ Sol.TcK512.GemmRunG.uniP y = y
   else if IsAcc x then IsAcc y = true
   else y = rn (ρL 768) x
 
 /-- The relation on register files. -/
 def TripRel (a b : PureRegs) : Prop :=
-  a.base = b.base ∧ ∀ τ i, KeyRel (tyCode τ, i) (a.get τ i) (b.get τ i)
+  a.base = b.base ∧ a.entries.map (·.1) = b.entries.map (·.1) ∧
+    ∀ τ i, KeyRel (tyCode τ, i) (a.get τ i) (b.get τ i)
+
+open Sol.Tc.Poly in
+theorem pev_fbin (C : Ctx) (op : FBin) (m : FMods) (t : FTy) (a b : SymTerm) :
+    pev C (.app2 (.fbin op m t) a b) = none := by
+  simp only [pev, Option.bind_eq_bind]
+  cases pev C a <;> cases pev C b <;> simp only [Option.bind_none, Option.bind_some]
+  rename_i p q
+  cases asConst p <;> cases asConst q <;> rfl
+
+open Sol.TcK512.GemmRunG in
+theorem uniP_acc {x : SymTerm} (h : IsAcc x = true) : uniP x = x := by
+  cases x with
+  | app2 f a b =>
+    cases f <;> simp only [IsAcc, reduceCtorEq] at h
+    exact uniP_of_pev_none (pev_fbin _ _ _ _ _ _) (pev_fbin _ _ _ _ _ _)
+  | _ => simp [IsAcc] at h
+
+theorem lookup_mapRegs (rm : SymTerm → SymTerm) (pr : PureRegs) (k : RegKey) :
+    (Sol.mapRegs rm pr).entries.lookup k = (pr.entries.lookup k).map rm := by
+  simp only [Sol.mapRegs]
+  induction pr.entries with
+  | nil => rfl
+  | cons e l ih =>
+    simp only [List.map_cons, List.lookup]
+    cases k == e.1 <;> simp [ih]
+
+theorem lookup_isSome_of_keys {l₁ l₂ : List (RegKey × SymTerm)} (h : l₁.map (·.1) = l₂.map (·.1)) (k : RegKey) :
+    (l₁.lookup k).isSome = (l₂.lookup k).isSome := by
+  induction l₁ generalizing l₂ with
+  | nil => cases l₂ with | nil => rfl | cons => simp at h
+  | cons e l ih =>
+    cases l₂ with
+    | nil => simp at h
+    | cons e' l' =>
+      simp only [List.map_cons, List.cons.injEq] at h
+      simp only [List.lookup, h.1]
+      cases k == e'.1 <;> simp [ih h.2]
+
+theorem isAcc_foldl {α : Type} (f : SymTerm → α → SymTerm) (hf : ∀ acc x, IsAcc (f acc x) = false)
+    (l : List α) (a : SymTerm) (ha : IsAcc a = false) : IsAcc (l.foldl f a) = false := by
+  induction l generalizing a with
+  | nil => exact ha
+  | cons x l ih => exact ih _ (hf _ _)
+
+open Sol.TcK512.GemmRunG in
+theorem isAcc_atomT (i : Nat) : IsAcc (atomT i) = false := by
+  rcases i with _ | _ | _ | _ | _ | _ | _ | _ | i <;> rfl
+
+open Sol.TcK512.GemmRunG in
+theorem isAcc_monoT (m : Sol.Tc.Poly.Mono) (c : Int) : IsAcc (monoT m c) = false := by
+  unfold monoT
+  split
+  · exact isAcc_foldl _ (fun _ _ => rfl) _ _ (isAcc_atomT _)
+  · exact isAcc_foldl _ (fun _ _ => rfl) _ _ rfl
+
+open Sol.TcK512.GemmRunG in
+theorem isAcc_toTerm (p : Sol.Tc.Poly.Poly) : IsAcc (toTerm p) = false := by
+  have hs : ∀ (acc : SymTerm) (mc : Sol.Tc.Poly.Mono × Int),
+      IsAcc (if 0 ≤ mc.2 then SymTerm.app2 (.ibin .add u64) acc (monoT mc.1 mc.2)
+        else .app2 (.ibin .sub u64) acc (monoT mc.1 (-mc.2))) = false := by
+    intro acc mc; split_ifs <;> rfl
+  unfold toTerm
+  split
+  · rfl
+  · split
+    · split_ifs
+      · exact isAcc_foldl _ hs _ _ (isAcc_monoT _ _)
+      · exact isAcc_foldl _ hs _ _ rfl
+    · rfl
+
+open Sol.TcK512.GemmRunG in
+theorem isAcc_uniP (x : SymTerm) : IsAcc (uniP x) = IsAcc x := by
+  by_cases h : IsAcc x = true
+  · rw [uniP_acc h]
+  · simp only [Bool.not_eq_true] at h
+    have hrb : ∀ p, IsAcc (rebuild x p) = false := by
+      intro p; unfold rebuild; split
+      · rfl
+      · dsimp only; split_ifs
+        · exact isAcc_toTerm p
+        · exact h
+    rw [h]
+    unfold uniP
+    split
+    · exact h
+    · split
+      · exact hrb _
+      · split
+        · split_ifs
+          · exact hrb _
+          · exact h
+        · exact h
+
+open Sol.TcK512.GemmRunG in
+theorem keyRel_uniP {k : RegKey} {x y : SymTerm} (h : KeyRel k x y) : KeyRel k (uniP x) (uniP y) := by
+  unfold KeyRel at h ⊢
+  split_ifs at h ⊢
+  · obtain ⟨z, rfl, rfl⟩ := h; exact ⟨z, rfl, rfl⟩
+  · obtain ⟨z, rfl, rfl⟩ := h; exact ⟨z, rfl, rfl⟩
+  · obtain ⟨z, rfl, rfl⟩ := h; exact ⟨z, rfl, rfl⟩
+  · obtain ⟨t, X, c, hx, hy, hux, huy⟩ := h
+    exact ⟨t, X, c, by rw [hux, hx], by rw [huy, hy], by rw [hux, hux], by rw [huy, huy]⟩
+  all_goals first
+    | (rw [h, uniP_rn]; done)
+    | (simp only [isAcc_uniP] at *; simp_all)
+
+theorem tripRel_mapRegs {a b : PureRegs} (h : TripRel a b) :
+    TripRel (Sol.mapRegs Sol.TcK512.GemmRunG.rmG a) (Sol.mapRegs Sol.TcK512.GemmRunG.rmG b) := by
+  obtain ⟨hb, hk, hr⟩ := h
+  refine ⟨hb, by simp only [Sol.mapRegs, List.map_map, Function.comp_def]; exact hk, ?_⟩
+  intro τ i
+  have hri := hr τ i
+  have hs := lookup_isSome_of_keys hk (tyCode τ, i)
+  simp only [PureRegs.get] at hri ⊢
+  rw [lookup_mapRegs, lookup_mapRegs]
+  cases ha : a.entries.lookup (tyCode τ, i) <;> cases hb' : b.entries.lookup (tyCode τ, i) <;>
+    simp only [ha, hb', Option.isSome_none, Option.isSome_some, reduceCtorEq] at hs
+  · simpa [ha, hb'] using hri
+  · simp only [ha, hb', Option.getD_some, Option.map_some] at hri ⊢
+    exact keyRel_uniP hri
 
 end Sol.TcAny
