@@ -199,5 +199,145 @@ theorem rn_mk3 (hρ : Function.Injective ρ) (f : Fn3) (a b c : SymTerm) :
   all_goals (try rfl)
   all_goals simp_all
 
+
+theorem beq_rn (hρ : Function.Injective ρ) (x y : SymTerm) : (rn ρ x == rn ρ y) = (x == y) :=
+  Bool.eq_iff_iff.mpr (by simp only [beq_iff_eq, (rn_inj hρ).eq_iff])
+
+theorem beq_rn_const (x : SymTerm) (z : ℤ) : (rn ρ x == .const z) = (x == .const z) :=
+  Bool.eq_iff_iff.mpr (by simp only [beq_iff_eq, rn_eq_const])
+
+theorem beq_rn_unknown (x : SymTerm) : (rn ρ x == .unknown) = (x == .unknown) :=
+  Bool.eq_iff_iff.mpr (by simp only [beq_iff_eq, rn_eq_unknown])
+
+theorem neededBy_rn (hρ : Function.Injective ρ) (y x : SymTerm) : (rn ρ y).neededBy (rn ρ x) = y.neededBy x := by
+  have hi := rn_inj hρ
+  induction x with
+  | app1 f a ih => simp only [rn_app1, neededBy, ih]; rw [← rn_app1 (ρ := ρ) f a, beq_rn hρ]
+  | app2 f a b iha ihb => simp only [rn_app2, neededBy, iha, ihb]; rw [← rn_app2 (ρ := ρ) f a b, beq_rn hρ]
+  | app3 f a b c iha ihb ihc =>
+    cases f with
+    | selp => simp only [rn_app3, neededBy, iha]; rw [← rn_app3 (ρ := ρ) _ a b c, beq_rn hρ]
+    | _ => simp only [rn_app3, neededBy, iha, ihb, ihc]; rw [← rn_app3 (ρ := ρ) _ a b c, beq_rn hρ]
+  | var v => simp only [rn_var, neededBy]; rw [← rn_var (ρ := ρ) v, beq_rn hρ]
+  | const z => simp only [rn_const, neededBy, beq_rn_const]
+  | unknown => simp only [rn_unknown, neededBy, beq_rn_unknown]
+
+theorem valuedWhere_rn (hρ : Function.Injective ρ) (x y : SymTerm) :
+    (rn ρ x).valuedWhere (rn ρ y) = x.valuedWhere y := by
+  induction y with
+  | app1 f a ih => simp only [rn_app1, valuedWhere, ih]; rw [← rn_app1 (ρ := ρ) f a, neededBy_rn hρ]
+  | app2 f a b iha ihb => simp only [rn_app2, valuedWhere, iha, ihb]; rw [← rn_app2 (ρ := ρ) f a b, neededBy_rn hρ]
+  | app3 f a b c iha ihb ihc =>
+    simp only [rn_app3, valuedWhere, iha, ihb, ihc]; rw [← rn_app3 (ρ := ρ) f a b c, neededBy_rn hρ]
+  | var v => simp only [rn_var, valuedWhere]; rw [← rn_var (ρ := ρ) v, neededBy_rn hρ]
+  | const z => simp only [rn_const, valuedWhere]
+  | unknown => simp only [rn_unknown, valuedWhere]; exact neededBy_rn hρ .unknown x
+
+theorem dataRoot_rn (x : SymTerm) : (rn ρ x).dataRoot = x.dataRoot := by
+  induction x with
+  | app1 f a _ => cases f <;> rfl
+  | app2 f a b _ _ => rfl
+  | app3 f a b c _ ihb ihc => cases f <;> simp only [rn_app3, dataRoot, ihb, ihc]
+  | _ => rfl
+
+theorem halfOfPack_rn (hρ : Function.Injective ρ) (f : Fn1) (q : PtxSem.Semantics.PackTy) (x y : SymTerm) :
+    rn ρ (halfOfPack f q x y) = halfOfPack f q (rn ρ x) (rn ρ y) := by
+  unfold halfOfPack
+  cases f <;> simp only [dataRoot_rn, valuedWhere_rn hρ] <;> (try split_ifs) <;> rfl
+
+theorem zextOf_rn (x : SymTerm) : (rn ρ x).zextOf? = x.zextOf?.map (rn ρ) := by
+  cases x with
+  | app1 f a =>
+    simp only [rn_app1, zextOf?]
+    split
+    · rename_i heq; obtain ⟨rfl, rfl⟩ := heq; rfl
+    · rename_i hne
+      split
+      · rename_i rnd ftz approx full _ heq
+        obtain ⟨rfl, rfl⟩ := heq
+        exfalso
+        cases ftz <;> cases approx <;> cases full <;> simp_all
+      · rfl
+  | _ => rfl
+
+theorem shiftedOf_rn (x : SymTerm) : (rn ρ x).shiftedOf? = x.shiftedOf?.map (rn ρ) := by
+  cases x with
+  | app2 f a b =>
+    simp only [rn_app2, shiftedOf?]
+    split
+    · rename_i heq
+      injection heq with hf ha hb
+      subst hf
+      have hb' : b = .const 32 := rn_eq_const.mp hb
+      subst hb'
+      rw [← ha]
+      exact zextOf_rn a
+    · rename_i hne
+      split
+      · rename_i heq
+        injection heq with hf ha hb
+        subst hf ha hb
+        exact (hne _ _ rfl).elim
+      · rfl
+  | _ => rfl
+
+theorem pairOfOr_rn (x y : SymTerm) :
+    pairOfOr (rn ρ x) (rn ρ y) = (pairOfOr x y).map fun p => (rn ρ p.1, rn ρ p.2) := by
+  unfold pairOfOr
+  rw [zextOf_rn, shiftedOf_rn, shiftedOf_rn, zextOf_rn]
+  cases x.zextOf? <;> cases y.shiftedOf? <;> cases x.shiftedOf? <;> cases y.zextOf? <;> rfl
+
+theorem halfOfOr_rn (f : Fn1) (t : PtxSem.Semantics.ITy) (x y : SymTerm) :
+    rn ρ (halfOfOr f t x y) = halfOfOr f t (rn ρ x) (rn ρ y) := by
+  unfold halfOfOr
+  rw [pairOfOr_rn]
+  rcases pairOfOr x y with _ | ⟨a, b⟩
+  · cases f with
+    | lo p => cases p <;> rfl
+    | hi p => cases p <;> rfl
+    | _ => rfl
+  · cases f with
+    | lo p => cases p <;> simp only [Option.map, dataRoot_rn] <;> (try split_ifs) <;> rfl
+    | hi p => cases p <;> simp only [Option.map, dataRoot_rn] <;> (try split_ifs) <;> rfl
+    | _ => rfl
+
+set_option maxHeartbeats 0 in
+theorem rn_mk1 (hρ : Function.Injective ρ) (f : Fn1) (x : SymTerm) : rn ρ (mk1 f x) = mk1 f (rn ρ x) := by
+  induction x with
+  | const z =>
+    simp only [rn_const, mk1]
+    split <;> (try split_ifs) <;> rfl
+  | unknown => rfl
+  | var v => rfl
+  | app1 g a ih =>
+    cases g with
+    | fun1 op s t =>
+      simp only [rn_app1, mk1]
+      split_ifs
+      · rw [← ih]
+        generalize mk1 f a = m
+        cases m <;> rfl
+      · rfl
+    | _ => simp only [rn_app1, mk1, dataRoot_rn] <;> (try split_ifs) <;> rfl
+  | app2 g a b iha ihb =>
+    cases g with
+    | pack q => simp only [rn_app2, mk1]; exact halfOfPack_rn hρ f q a b
+    | ibin op t =>
+      cases op <;> simp only [rn_app2, mk1] <;> (try exact halfOfOr_rn f t a b) <;> rfl
+    | fbin op s t =>
+      simp only [rn_app2, mk1]
+      split_ifs
+      · rw [rn_mk2 hρ, iha, ihb]
+      · rfl
+    | _ => rfl
+  | app3 g a b c iha ihb ihc =>
+    cases g with
+    | ffma s t =>
+      simp only [rn_app3, mk1]
+      split_ifs
+      · rw [rn_mk3 hρ, iha, ihb, ihc]
+      · rfl
+    | _ => rfl
+
 end
 end Sol.TcAny
