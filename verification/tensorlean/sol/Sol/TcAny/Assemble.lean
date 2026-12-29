@@ -202,4 +202,106 @@ theorem setpOK_sound {a : PureRegs} {gi : GInstr} (hok : setpOK a gi = true) {b 
     · cases hok
   · cases hok
 
+/-- Shape 5: the global offset as a widened product of the column offset. -/
+def mulWOK (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+  | .mulWide t d (.reg r) (.imm c) =>
+      t.width != .w64 &&
+      match deltaOf (tyCode (.bits t.width), r.idx), deltaOf (tyCode (.bits t.width.dbl), d.idx),
+        a.get (.bits t.width) r.idx with
+      | some δ, some δ', .const z => δ' == δ * (c % 2 ^ t.width.bits) && decide (0 ≤ z) && decide (0 ≤ δ) &&
+          t.read z == z && t.read (z + δ) == z + δ && t.read (c % 2 ^ t.width.bits) == c % 2 ^ t.width.bits &&
+          decide (z + δ < 2 ^ t.width.bits) && decide ((z + δ) * (c % 2 ^ t.width.bits) < 2 ^ t.width.dbl.bits)
+      | _, _, _ => false
+  | _ => false
+
+theorem read_of_unsigned {t : ITy} (h : t.basic ≠ .s) (x : Int) : t.read x = x := by
+  simp [ITy.read, h]
+
+theorem mulWOK_sound {a : PureRegs} {gi : GInstr} (hok : mulWOK a gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  simp only [mulWOK, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
+  obtain ⟨hg, hok⟩ := hok
+  split at hok
+  · rename_i t d rr c hi
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hok
+    obtain ⟨hw, hok⟩ := hok
+    split at hok
+    · rename_i δ δ' z hδk hδk' hz
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hok
+      obtain ⟨⟨⟨⟨⟨⟨⟨hδ', hz0⟩, hδ⟩, hr1⟩, hr2⟩, hr3⟩, hzδ⟩, hfit⟩ := hok
+      have hk : LocKind gi.instr := by rw [hi]; trivial
+      apply iex_sim_ordinary hg hk _ ha
+      intro a' rs has
+      rw [hi] at has ⊢
+      have hzb : b.get (.bits t.width) rr.idx = .const (z + δ) := by
+        obtain ⟨z', e1, e2⟩ := (keyRel_const hδk).mp (h.2.2 (.bits t.width) rr.idx)
+        rw [hz] at e1; cases e1; exact e2
+      have hkd : ∀ z', KeyRel (tyCode (.bits t.width.dbl), d.idx) (.const z')
+          (.const (z' + δ * (c % 2 ^ t.width.bits))) := by
+        intro z'; rw [← hδ']; exact (keyRel_const hδk').mpr ⟨z', rfl, rfl⟩
+      have hp : (0 : ℤ) < 2 ^ t.width.bits := by positivity
+      obtain ⟨b', hb', hr⟩ := mulWide_stepInstr h hz hzb hw hr1 hr2 hr3 hz0 hzδ hδ
+        (Int.emod_nonneg _ (ne_of_gt hp)) hfit hkd has
+      exact ⟨b', rs, hb', hr⟩
+    · cases hok
+  · cases hok
+
+def notConstB : SymTerm → Bool
+  | .const _ => false
+  | _ => true
+
+/-- Shape 6: an address sum of a plain base and the global offset. -/
+def addrOK (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+  | .ibin .add t d (.reg rb) (.reg ro) =>
+      addrKey (tyCode (.bits t.width), d.idx) && plainKeyB (tyCode (.bits t.width), rb.idx) &&
+      !IsAcc (a.get (.bits t.width) rb.idx) && notConstB (a.get (.bits t.width) rb.idx) &&
+      notUnknownB (a.get (.bits t.width) rb.idx) &&
+      match deltaOf (tyCode (.bits t.width), ro.idx), a.get (.bits t.width) ro.idx with
+      | some δ, .const z => δ == 384 && decide (0 < z) &&
+          symTermEq (uniP (.app2 (.ibin .add t) (a.get (.bits t.width) rb.idx) (.const z)))
+            (.app2 (.ibin .add t) (a.get (.bits t.width) rb.idx) (.const z)) &&
+          symTermEq (uniP (.app2 (.ibin .add t) (a.get (.bits t.width) rb.idx) (.const (z + 384))))
+            (.app2 (.ibin .add t) (a.get (.bits t.width) rb.idx) (.const (z + 384)))
+      | _, _ => false
+  | _ => false
+
+theorem addrOK_sound {a : PureRegs} {gi : GInstr} (hok : addrOK a gi = true) {b : PureRegs} (h : TripRel a b)
+    {r : PureExecResult} (ha : iex a gi = some r) :
+    ∃ r', iex b gi = some r' ∧ TripRel r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  have hL := ρL_loopRn (d := 768) (by norm_num)
+  have hdV : ∀ v, paramSpecIntVar Sol.TcK512.GemmRun.ps (ρL 768 v) = paramSpecIntVar Sol.TcK512.GemmRun.ps v :=
+    hL.cls (by intros; rfl)
+  simp only [addrOK, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
+  obtain ⟨hg, hok⟩ := hok
+  split at hok
+  · rename_i t d rb ro hi
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at hok
+    obtain ⟨⟨⟨⟨⟨hd, hb⟩, hacc⟩, hc⟩, hu⟩, hok⟩ := hok
+    split at hok
+    · rename_i δ z hδk hz
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, symTermEq_eq_beq] at hok
+      obtain ⟨⟨⟨rfl, hz0⟩, hua⟩, hub0⟩ := hok
+      have hk : LocKind gi.instr := by rw [hi]; trivial
+      apply iex_sim_ordinary hg hk _ ha
+      intro a' rs has
+      rw [hi] at has ⊢
+      have hzb : b.get (.bits t.width) ro.idx = .const (z + 384) := by
+        obtain ⟨z', e1, e2⟩ := (keyRel_const hδk).mp (h.2.2 (.bits t.width) ro.idx)
+        rw [hz] at e1; cases e1; exact e2
+      have hXc : ∀ c, a.get (.bits t.width) rb.idx ≠ .const c := by
+        intro c e; rw [e] at hc; cases hc
+      have hXu : a.get (.bits t.width) rb.idx ≠ .unknown := by intro e; rw [e] at hu; cases hu
+      have hub : uniP (.app2 (.ibin .add t) (rn (ρL 768) (a.get (.bits t.width) rb.idx)) (.const (z + 384))) =
+          .app2 (.ibin .add t) (rn (ρL 768) (a.get (.bits t.width) rb.idx)) (.const (z + 384)) := by
+        have e := uniP_rn 768 (.app2 (.ibin .add t) (a.get (.bits t.width) rb.idx) (.const (z + 384)))
+        simp only [rn_app2, rn_const] at e
+        rw [e, hub0]; rfl
+      obtain ⟨b', hb', hr⟩ := addr_stepInstr h hdV (plainKey_of hb) hacc hz hzb hd hXc hXu hz0 hua hub has
+      exact ⟨b', rs, hb', hr⟩
+    · cases hok
+  · cases hok
+
 end Sol.TcAny

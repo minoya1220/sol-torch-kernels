@@ -92,7 +92,8 @@ theorem setp_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps : L
 theorem mulWide_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps : List ParamSpec} {D : Bool}
     {t : ITy} {d : Reg (.bits t.width.dbl)} {r : Reg (.bits t.width)} {c z δ : ℤ}
     (hza : a.get (.bits t.width) r.idx = .const z) (hzb : b.get (.bits t.width) r.idx = .const (z + δ))
-    (hw : t.width ≠ .w64) (hread : ∀ x, 0 ≤ x → x < 2 ^ t.width.bits → t.read x = x)
+    (hw : t.width ≠ .w64) (hr1 : t.read z = z) (hr2 : t.read (z + δ) = z + δ)
+    (hr3 : t.read (c % 2 ^ t.width.bits) = c % 2 ^ t.width.bits)
     (hz : 0 ≤ z) (hzδ : z + δ < 2 ^ t.width.bits) (hδ : 0 ≤ δ)
     (hc : 0 ≤ c % 2 ^ t.width.bits) (hfit : (z + δ) * (c % 2 ^ t.width.bits) < 2 ^ t.width.dbl.bits)
     (hk : ∀ z', KeyRel (tyCode (.bits t.width.dbl), d.idx) (.const z') (.const (z' + δ * (c % 2 ^ t.width.bits))))
@@ -108,7 +109,7 @@ theorem mulWide_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps 
   obtain ⟨rfl, rfl⟩ := ha
   refine ⟨_, ⟨rfl, rfl⟩, ?_⟩
   have hz' : z < 2 ^ t.width.bits := by omega
-  rw [hread _ (by omega) hzδ, hread _ hz hz', hread _ hc hcm]
+  rw [hr2, hr1, hr3]
   have hq : (0 : ℤ) < 2 ^ t.width.dbl.bits := by positivity
   have h1 : z * (c % 2 ^ t.width.bits) % 2 ^ t.width.dbl.bits = z * (c % 2 ^ t.width.bits) :=
     Int.emod_eq_of_lt (by positivity) (by nlinarith)
