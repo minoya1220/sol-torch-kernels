@@ -1,0 +1,91 @@
+import Sol.Tc.CodedTrace
+
+/-! # Simulation of the coded trace
+
+The trace layer of the trip lemma. A relation `R` on register files that one instruction of the
+executor keeps, and on which the decision procedure agrees for every guard, is kept by any number of
+trace steps, with the same frames. The renaming of the loop's values and the shift of its counters and
+offsets are two such relations; what is left for each is the per-instruction property. -/
+
+namespace Sol.TcAny
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
+
+variable {B : Stmt} {iexec : PureRegs → GInstr → Option PureExecResult} {dec : SymTerm → Option Bool}
+
+/-- Two coded states related by `R`: same frames, same exit flag, registers related. -/
+def CRel (R : PureRegs → PureRegs → Prop) (a b : CSt) : Prop :=
+  a.fr = b.fr ∧ a.exited = b.exited ∧ R a.regs b.regs
+
+/-- What the trace needs of one instruction: if `iexec` runs on the left, it runs on the right with
+related registers and the same exit flag. -/
+def IexSim (R : PureRegs → PureRegs → Prop) (iexec : PureRegs → GInstr → Option PureExecResult) : Prop :=
+  ∀ a b gi r, R a b → iexec a gi = some r →
+    ∃ r', iexec b gi = some r' ∧ R r.regs r'.regs ∧ r.mayExit = r'.mayExit
+
+/-- What the trace needs of the decisions: related registers decide each guard alike. -/
+def DecSim (R : PureRegs → PureRegs → Prop) (dec : SymTerm → Option Bool) : Prop :=
+  ∀ a b g, R a b → dec (a.guard g) = dec (b.guard g)
+
+theorem ctinstr_sim {R : PureRegs → PureRegs → Prop} (hI : IexSim R iexec) {fa fb k : List Frame}
+    {ra0 rb0 : PureRegs} {ea eb : Bool} {gi : GInstr} (hr : R ra0 rb0) {a' : CSt} {ra : PureExecResult}
+    (ha : ctinstr iexec ⟨fa, ra0, ea⟩ gi k = some (a', ra)) :
+    ∃ b' rb, ctinstr iexec ⟨fb, rb0, eb⟩ gi k = some (b', rb) ∧ CRel R a' b' := by
+  unfold ctinstr at ha ⊢
+  simp only at ha ⊢
+  split at ha
+  · simp at ha
+  · rename_i r hr1
+    obtain ⟨r', hr', hrr, hx⟩ := hI _ _ gi r hr hr1
+    simp only [hr', ← hx]
+    split_ifs at ha ⊢ <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
+    all_goals (obtain ⟨rfl, -⟩ := ha; exact ⟨_, _, rfl, rfl, rfl, hrr⟩)
+
+theorem ctstep_sim {R : PureRegs → PureRegs → Prop} (hI : IexSim R iexec) (hD : DecSim R dec)
+    {a b : CSt} (h : CRel R a b) {a' : CSt} {ra : PureExecResult}
+    (ha : ctstep B iexec dec a = some (a', ra)) :
+    ∃ b' rb, ctstep B iexec dec b = some (b', rb) ∧ CRel R a' b' := by
+  obtain ⟨fa, ra0, ea⟩ := a
+  obtain ⟨fb, rb0, eb⟩ := b
+  obtain ⟨hf, he, hr⟩ := h
+  simp only at hf he hr
+  subst hf he
+  have hdg := fun g => hD _ _ g hr
+  unfold ctstep at ha ⊢
+  cases ea
+  case true => simp at ha
+  simp only [Bool.false_eq_true, ↓reduceIte] at ha ⊢
+  cases fa with
+  | nil => simp at ha
+  | cons f k =>
+    simp only at ha ⊢
+    rcases hfd : f.dec B with _ | s
+    · simp [hfd] at ha
+    simp only [hfd] at ha ⊢
+    cases s <;> cases f <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha <;> dsimp only
+    all_goals try (obtain ⟨rfl, -⟩ := ha; exact ⟨_, _, rfl, rfl, rfl, hr⟩)
+    case ite.sub | ite.test =>
+      rw [← hdg]
+      generalize dec (ra0.guard _) = d at ha ⊢
+      rcases d with _ | _ | _ <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at ha
+      all_goals (obtain ⟨rfl, -⟩ := ha; exact ⟨_, _, rfl, rfl, rfl, hr⟩)
+    case instr.sub | instr.test | instr.skip =>
+      revert ha
+      split <;> intro ha
+      · simp at ha
+      · exact ctinstr_sim hI hr ha
+
+theorem cstepN_sim {R : PureRegs → PureRegs → Prop} (hI : IexSim R iexec) (hD : DecSim R dec) :
+    ∀ (n : Nat) {a b : CSt} {a' : CSt}, CRel R a b → cstepN B iexec dec n a = some a' →
+      ∃ b', cstepN B iexec dec n b = some b' ∧ CRel R a' b'
+  | 0, a, b, a', h, ha => by
+    simp only [cstepN, Option.some.injEq] at ha; subst ha; exact ⟨b, rfl, h⟩
+  | n + 1, a, b, a', h, ha => by
+    simp only [cstepN] at ha ⊢
+    split at ha
+    · rename_i c ra hc
+      obtain ⟨b1, rb, hb1, h1⟩ := ctstep_sim hI hD h hc
+      simp only [hb1]
+      exact cstepN_sim hI hD n h1 ha
+    · simp at ha
+
+end Sol.TcAny
