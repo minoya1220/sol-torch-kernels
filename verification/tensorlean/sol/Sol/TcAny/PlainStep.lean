@@ -101,4 +101,69 @@ theorem plain_stepInstr {a b : PureRegs} (h : TripRel a b) (hbase : rn (ρL 768)
       rw [rn_inj hL.inj e]
       exact hr τ j
 
+theorem mk2_fbin_app {op : FBin} {m : FMods} {t : FTy} {x y : SymTerm} (hc : IsAcc x = true ∨ IsAcc y = true)
+    (hx : x ≠ .unknown) (hy : y ≠ .unknown) : mk2 (.fbin op m t) x y = .app2 (.fbin op m t) x y := by
+  unfold mk2
+  split
+  · rcases hc with h | h <;> simp [IsAcc] at h
+  all_goals first | (simp_all) | rfl
+
+theorem tripRel_setAcc {a b : PureRegs} (h : TripRel a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+    {va vb : SymTerm} (ha : IsAcc va = true) (hb : IsAcc vb = true) : TripRel (a.set τ i va) (b.set τ i vb) := by
+  obtain ⟨hb0, hks, hr⟩ := h
+  refine ⟨hb0, keys_assocSet _ _ hks _ _ _, ?_⟩
+  intro τ' j
+  rw [get_set, get_set]
+  split
+  · rename_i he
+    rw [beq_iff_eq.mp he]
+    obtain ⟨h1, h2, h3, h4⟩ := hk
+    unfold KeyRel
+    simp only [h1, h2, h3, h4, ha, hb, if_false, if_true, Bool.false_eq_true]
+  · exact hr τ' j
+
+/-- A plain register of `a` and its partner in `b`: renamed, or both accumulators. -/
+theorem plain_get {a b : PureRegs} (h : TripRel a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i)) :
+    (IsAcc (a.get τ i) = true ∧ IsAcc (b.get τ i) = true) ∨
+      (IsAcc (a.get τ i) = false ∧ b.get τ i = rn (ρL 768) (a.get τ i)) := by
+  obtain ⟨h1, h2, h3, h4⟩ := hk
+  have := h.2.2 τ i
+  unfold KeyRel at this
+  simp only [h1, h2, h3, h4, if_false, Bool.false_eq_true] at this
+  cases hacc : IsAcc (a.get τ i)
+  · simp only [hacc, Bool.false_eq_true, if_false] at this; exact Or.inr ⟨rfl, this⟩
+  · simp only [hacc, if_true] at this; exact Or.inl ⟨rfl, this⟩
+
+theorem ne_unknown_partner {a b : PureRegs} (h : TripRel a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+    (hu : a.get τ i ≠ .unknown) : b.get τ i ≠ .unknown := by
+  rcases plain_get h hk with ⟨-, hb⟩ | ⟨-, hb⟩
+  · intro e; rw [e] at hb; simp [IsAcc] at hb
+  · rw [hb]; intro e; exact hu (rn_eq_unknown.mp e)
+
+/-- An accumulate step: `fbin` of two registers, one an accumulator, neither unknown. -/
+theorem acc_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps : List ParamSpec} {D : Bool}
+    {op : FBin} {m : FMods} {t : FTy} {d rx ry : Reg (.bits t.width)}
+    (hkd : PlainKey (tyCode (.bits t.width), d.idx)) (hkx : PlainKey (tyCode (.bits t.width), rx.idx))
+    (hky : PlainKey (tyCode (.bits t.width), ry.idx))
+    (hux : a.get (.bits t.width) rx.idx ≠ .unknown) (huy : a.get (.bits t.width) ry.idx ≠ .unknown)
+    (hacc : IsAcc (a.get (.bits t.width) rx.idx) = true ∨ IsAcc (a.get (.bits t.width) ry.idx) = true)
+    {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}
+    (ha : pureStepInstr block ps a (.fbin op m t d (.reg rx) (.reg ry)) D = some (a', rs)) :
+    ∃ b', pureStepInstr block ps b (.fbin op m t d (.reg rx) (.reg ry)) D = some (b', rs) ∧ TripRel a' b' := by
+  simp only [pureStepInstr, PureRegs.opnd, pureMk2_eq, Option.some.injEq, Prod.mk.injEq] at ha ⊢
+  obtain ⟨rfl, rfl⟩ := ha
+  refine ⟨_, ⟨rfl, rfl⟩, tripRel_setAcc h hkd ?_ ?_⟩
+  · rw [mk2_fbin_app hacc hux huy]; rfl
+  · have hacc' : IsAcc (b.get (.bits t.width) rx.idx) = true ∨ IsAcc (b.get (.bits t.width) ry.idx) = true := by
+      rcases hacc with hx | hx
+      · left
+        rcases plain_get h hkx with ⟨-, hb⟩ | ⟨ha', -⟩
+        · exact hb
+        · rw [hx] at ha'; cases ha'
+      · right
+        rcases plain_get h hky with ⟨-, hb⟩ | ⟨ha', -⟩
+        · exact hb
+        · rw [hx] at ha'; cases ha'
+    rw [mk2_fbin_app hacc' (ne_unknown_partner h hkx hux) (ne_unknown_partner h hky huy)]; rfl
+
 end Sol.TcAny
