@@ -132,4 +132,18 @@ open Sol.TcK512.GemmRunG in
 theorem decAllG_rn (d : Nat) (g : SymTerm) : decAllG (rn (ρL d) g) = decAllG g := by
   simp only [decAllG, decOfG_rn]
 
+open Sol.TcK512.GemmRunG in
+/-- The register rewrite leaves a term alone where neither the uniform nor the lane-0 evaluation
+gives a polynomial. -/
+theorem uniP_of_pev_none {x : SymTerm} (h0 : pev C0 x = none) (h1 : pev (CT 0) x = none) : uniP x = x := by
+  unfold uniP
+  split
+  · rfl
+  · rw [h0]; simp only [h1]
+
+theorem pev_app2_none_right {C : Ctx} {f : Fn2} {a b : SymTerm} (h : pev C b = none) :
+    pev C (.app2 f a b) = none := by
+  simp only [pev, h, Option.bind_eq_bind, Option.bind_none]
+  cases pev C a <;> rfl
+
 end Sol.TcAny
