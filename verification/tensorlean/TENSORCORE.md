@@ -489,3 +489,15 @@ then `Sol.Tc.GemmGridP0E` … `Sol.Tc.GemmGridP3E`, `Sol.Tc.GemmGridWE`, `Sol.Tc
 then `Sol.Tc.GemmOutE` and `Sol.Tc.GemmErrE`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean` and
 `gen/gen_tc_kstep.py items.txt W S Sol/Tc/KStepW<W>S<S>.lean` for each warp and stage.
+
+## Other K: K = 192
+
+`Sol/TcK192/` proves the same four results at K = 192: `GemmOutG.gemm_correct` and
+`GemmErrG.gemm_tol` for full tiles, `GemmOutE.gemm_correctE` and `GemmErrE.gemm_tolE` for edge
+tiles. All four use only `propext`, `Classical.choice` and `Quot.sound`. The PTX body is the same; the
+trace is 2698 places for a full launch (3276 at K = 256), the loop runs 3 trips, and each output is
+an add tree of 12 k-chunk products in place of 16, so the error bound's leaf counts are 12.
+
+The tree is a generated copy of the K = 256 modules; `tools/kgen/README.md` gives the steps. K = 64
+and K = 128 are not covered: the loop's last fragment prefetch reads a shared stage that no copy
+wrote. The value is dead, but the ldmatrix table in this proof needs a copy for every row it reads.
