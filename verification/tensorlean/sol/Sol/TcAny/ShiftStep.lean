@@ -65,4 +65,56 @@ theorem inc_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps : Li
   rw [add_shift t z _ δ hw hδ]
   exact tripRel_setRel h (hk _)
 
+theorem opnd_reg (pr : PureRegs) {τ : Ty} (x : Reg τ) : pr.opnd (.reg x) = pr.get τ x.idx := rfl
+
+/-- A comparison of a counter with a constant: where it decides alike at `z` and `z + δ`, both sides
+write the same predicate. -/
+theorem setp_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps : List ParamSpec} {D : Bool}
+    {cmp : Cmp} {t : ITy} {d : Reg .pred} {r : Reg (.bits t.width)} {y : Operand (.bits t.width)} {z δ k : ℤ}
+    (hza : a.get (.bits t.width) r.idx = .const z) (hzb : b.get (.bits t.width) r.idx = .const (z + δ))
+    (hya : a.opnd y = .const k) (hyb : b.opnd y = .const k)
+    (hkd : PlainKey (tyCode .pred, d.idx))
+    (hc : Fn2.eval (.setp cmp t) z k = Fn2.eval (.setp cmp t) (z + δ) k)
+    {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}
+    (ha : pureStepInstr block ps a (.setp cmp t d (.reg r) y) D = some (a', rs)) :
+    ∃ b', pureStepInstr block ps b (.setp cmp t d (.reg r) y) D = some (b', rs) ∧ TripRel a' b' := by
+  simp only [pureStepInstr, opnd_reg, hza, hya, pureMk2_eq, Option.some.injEq, Prod.mk.injEq] at ha
+  simp only [pureStepInstr, opnd_reg, hzb, hyb, pureMk2_eq]
+  obtain ⟨rfl, rfl⟩ := ha
+  refine ⟨_, rfl, ?_⟩
+  have e : mk2 (.setp cmp t) (.const (z + δ)) (.const k) = rn (ρL 768) (mk2 (.setp cmp t) (.const z) (.const k)) := by
+    simp only [mk2, ← hc]
+    cases Fn2.eval (.setp cmp t) z k <;> simp [Fn2.isData]
+  rw [e]
+  exact tripRel_set h hkd _
+
+/-- The global offset from the column offset: `d ← r · c` widened; `δ` apart becomes `c δ` apart. -/
+theorem mulWide_stepInstr {a b : PureRegs} (h : TripRel a b) {block : Dim3} {ps : List ParamSpec} {D : Bool}
+    {t : ITy} {d : Reg (.bits t.width.dbl)} {r : Reg (.bits t.width)} {c z δ : ℤ}
+    (hza : a.get (.bits t.width) r.idx = .const z) (hzb : b.get (.bits t.width) r.idx = .const (z + δ))
+    (hw : t.width ≠ .w64) (hread : ∀ x, 0 ≤ x → x < 2 ^ t.width.bits → t.read x = x)
+    (hz : 0 ≤ z) (hzδ : z + δ < 2 ^ t.width.bits) (hδ : 0 ≤ δ)
+    (hc : 0 ≤ c % 2 ^ t.width.bits) (hfit : (z + δ) * (c % 2 ^ t.width.bits) < 2 ^ t.width.dbl.bits)
+    (hk : ∀ z', KeyRel (tyCode (.bits t.width.dbl), d.idx) (.const z') (.const (z' + δ * (c % 2 ^ t.width.bits))))
+    {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}
+    (ha : pureStepInstr block ps a (.mulWide t d (.reg r) (.imm c)) D = some (a', rs)) :
+    ∃ b', pureStepInstr block ps b (.mulWide t d (.reg r) (.imm c)) D = some (b', rs) ∧ TripRel a' b' := by
+  have hp : (0 : ℤ) < 2 ^ t.width.bits := by positivity
+  have hcm : c % 2 ^ t.width.bits < 2 ^ t.width.bits := Int.emod_lt_of_pos _ hp
+  simp only [pureStepInstr, PureRegs.opnd, hza, pureMk2_eq, mk2, Fn2.eval, hw, if_false, Option.map_some]
+    at ha
+  simp only [pureStepInstr, PureRegs.opnd, hzb, pureMk2_eq, mk2, Fn2.eval, hw, if_false]
+  simp only [isIntOnly, if_true, Option.some.injEq, Prod.mk.injEq] at ha ⊢
+  obtain ⟨rfl, rfl⟩ := ha
+  refine ⟨_, ⟨rfl, rfl⟩, ?_⟩
+  have hz' : z < 2 ^ t.width.bits := by omega
+  rw [hread _ (by omega) hzδ, hread _ hz hz', hread _ hc hcm]
+  have hq : (0 : ℤ) < 2 ^ t.width.dbl.bits := by positivity
+  have h1 : z * (c % 2 ^ t.width.bits) % 2 ^ t.width.dbl.bits = z * (c % 2 ^ t.width.bits) :=
+    Int.emod_eq_of_lt (by positivity) (by nlinarith)
+  have h2 : (z + δ) * (c % 2 ^ t.width.bits) % 2 ^ t.width.dbl.bits = (z + δ) * (c % 2 ^ t.width.bits) :=
+    Int.emod_eq_of_lt (by nlinarith) hfit
+  rw [h1, h2, show (z + δ) * (c % 2 ^ t.width.bits) = z * (c % 2 ^ t.width.bits) + δ * (c % 2 ^ t.width.bits) by ring]
+  exact tripRel_setRel h (hk _)
+
 end Sol.TcAny
