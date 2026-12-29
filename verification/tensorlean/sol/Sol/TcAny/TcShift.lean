@@ -48,10 +48,10 @@ on hold the renamed entries and the instruction's operands are renamed, a result
 `pr'` whose registers are the same tensor-core results, `k` occurrences on. -/
 theorem tcCase_shift (k : Nat) {T : TcCfg} {defV : Var → Bool}
     (hdV : ∀ v, defV (ρL (256 * k) v) = defV v) {pr pr' : PureRegs} {gi : GInstr} (hs : 399 ≤ gi.site)
-    (hocc : ∀ n, occOf T.K pr gi.site = some n → occOf T.K pr' gi.site = some (n + k))
-    (hldm : ∀ n A, T.ldm.lookup (gi.site, n) = some A → T.ldm.lookup (gi.site, n + k) = some (rn (ρL (256 * k)) A))
-    (hmma : ∀ n As Bs Cs, T.mma.lookup (gi.site, n) = some (As, Bs, Cs) →
-      T.mma.lookup (gi.site, n + k) = some (As.map (rn (ρL (256 * k))), Bs.map (rn (ρL (256 * k))), Cs.map (rn (ρL (256 * k)))))
+    (n₀ : Nat) (hocc₀ : occOf T.K pr gi.site = some n₀) (hocc : occOf T.K pr' gi.site = some (n₀ + k))
+    (hldm : ∀ A, T.ldm.lookup (gi.site, n₀) = some A → T.ldm.lookup (gi.site, n₀ + k) = some (rn (ρL (256 * k)) A))
+    (hmma : ∀ As Bs Cs, T.mma.lookup (gi.site, n₀) = some (As, Bs, Cs) →
+      T.mma.lookup (gi.site, n₀ + k) = some (As.map (rn (ρL (256 * k))), Bs.map (rn (ρL (256 * k))), Cs.map (rn (ρL (256 * k)))))
     (haddr : ∀ {τ : Ty} (a : Address τ), a.regs ⊆ gi.instr.srcs → pr'.addr a = rn (ρL (256 * k)) (pr.addr a))
     (hget : ∀ r : Reg B32, (B32, r.idx) ∈ gi.instr.srcs → pr'.get B32 r.idx = rn (ρL (256 * k)) (pr.get B32 r.idx))
     (hk : ∀ dA sA x o, gi.instr ≠ .cpAsync dA sA x o) {r : PureExecResult} (h : tcCase T defV pr gi = some r) :
@@ -63,18 +63,20 @@ theorem tcCase_shift (k : Nat) {T : TcCfg} {defV : Var → Bool}
   · rename_i sh ds a hg hi
     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨n, hn, A, hA, h⟩ := h
+    rw [hocc₀, Option.some.injEq] at hn; subst hn
     have hsrc : a.regs ⊆ gi.instr.srcs := by rw [hi]; simp [Instr.srcs]
     split_ifs at h with hc
     simp only [Option.some.injEq] at h
     subst h
-    refine ⟨gi.site, 4, n, ds, by omega, by omega, rfl, ?_⟩
-    simp only [hg, hi, Option.bind_eq_bind, hocc n hn, Option.bind_some, hldm n A hA, haddr a hsrc,
+    refine ⟨gi.site, 4, n₀, ds, by omega, by omega, rfl, ?_⟩
+    simp only [hg, hi, Option.bind_eq_bind, hocc, Option.bind_some, hldm A hA, haddr a hsrc,
       isTotalInt_rn hdV, symTermEq_eq_beq, beq_rn hL.inj]
     simp only [symTermEq_eq_beq] at hc
     simp [hc]
   · rename_i s1 s2 d a b c s3 hg hi
     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨n, hn, ⟨As, Bs, Cs⟩, hA, h⟩ := h
+    rw [hocc₀, Option.some.injEq] at hn; subst hn
     have hin : ∀ rs : List (Reg B32), (∀ r ∈ rs, (B32, r.idx) ∈ gi.instr.srcs) →
         ∀ r ∈ rs, pr'.get B32 r.idx = rn (ρL (256 * k)) (pr.get B32 r.idx) :=
       fun rs hrs r hr => hget r (hrs r hr)
@@ -87,8 +89,8 @@ theorem tcCase_shift (k : Nat) {T : TcCfg} {defV : Var → Bool}
     split_ifs at h with hc
     simp only [Option.some.injEq] at h
     subst h
-    refine ⟨gi.site, 6, n, d, by omega, by omega, rfl, ?_⟩
-    simp only [hi, Option.bind_eq_bind, hocc n hn, Option.bind_some, hmma n As Bs Cs hA,
+    refine ⟨gi.site, 6, n₀, d, by omega, by omega, rfl, ?_⟩
+    simp only [hi, Option.bind_eq_bind, hocc, Option.bind_some, hmma As Bs Cs hA,
       regsEq_rn hL.inj ga, regsEq_rn hL.inj gb, regsEq_rn hL.inj gc, hc, if_true]
   · rename_i dA sA x o hg hi
     exact absurd hi (hk dA sA x o)
