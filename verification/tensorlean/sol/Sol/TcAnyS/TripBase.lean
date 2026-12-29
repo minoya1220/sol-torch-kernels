@@ -18,10 +18,13 @@ def krelB (k : RegKey) (x y : SymTerm) : Bool :=
       | .app2 (.ibin .add t) X (.const c), .app2 (.ibin .add t') Y (.const c') =>
           t == t' && symTermEq (rn (ρL 768) X) Y && c' == c + 384 && symTermEq (uniP x) x && symTermEq (uniP y) y
       | _, _ => false
+    else if ktKey k then
+      (match ktMap k x with | some y' => symTermEq y' y | none => false) &&
+        symTermEq (uniP x) x && symTermEq (uniP y) y
     else if IsAcc x then IsAcc y else symTermEq (rn (ρL 768) x) y
 
 theorem deltaOf_none {k : RegKey} (h : deltaOf k = none) :
-    ¬(k = (3, 668) ∨ k = (3, 630)) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) := by
+    k ≠ (3, 668) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) := by
   unfold deltaOf at h
   split_ifs at h with h1 h2 h3 <;> simp_all
 
@@ -37,34 +40,45 @@ theorem krelB_sound {k : RegKey} {x y : SymTerm} (h : krelB k x y = true) : KeyR
     obtain ⟨n1, n2, n3⟩ := deltaOf_none hδ
     unfold KeyRel
     simp only [n1, n2, n3, if_false]
-    split_ifs at h ⊢ with ha hacc
+    split_ifs at h ⊢ with ha hkt hacc
     · split at h
       · rename_i t X c t' Y c'
         simp only [Bool.and_eq_true, beq_iff_eq, symTermEq_eq_beq] at h
         obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hu1⟩, hu2⟩ := h
         exact ⟨t, X, c, rfl, rfl, hu1, hu2⟩
       · cases h
+    · simp only [Bool.and_eq_true, symTermEq_eq_beq, beq_iff_eq] at h
+      obtain ⟨⟨hm, hu1⟩, hu2⟩ := h
+      refine ⟨?_, hu1, hu2⟩
+      split at hm
+      · rename_i y' hy; simp only [symTermEq_eq_beq, beq_iff_eq] at hm; rw [hy, hm]
+      · cases hm
     · exact h
     · exact (by simpa [symTermEq_eq_beq] using h : rn (ρL 768) x = y).symm
 
 /-- The registers that must be present: every key the relation does not treat by renaming. -/
 def shiftKeys : List RegKey := [(3, 668), (3, 630), (3, 631), (4, 60), (4, 61), (4, 62), (4, 63), (4, 64),
-  (4, 65), (4, 66), (4, 67), (4, 68)]
+  (4, 65), (4, 66), (4, 67), (4, 68), (0, 43), (0, 45)]
 
 theorem plainKey_of_not_shift {k : RegKey} (h : k ∉ shiftKeys) : PlainKey k := by
   obtain ⟨k1, k2⟩ := k
-  have h' : ¬((k1 = 3 ∧ k2 = 668) ∨ (k1 = 3 ∧ k2 = 630) ∨ (k1 = 3 ∧ k2 = 631) ∨ (k1 = 4 ∧ 60 ≤ k2 ∧ k2 ≤ 68)) := by
+  have h' : ¬((k1 = 3 ∧ k2 = 668) ∨ (k1 = 3 ∧ k2 = 630) ∨ (k1 = 3 ∧ k2 = 631) ∨ (k1 = 4 ∧ 60 ≤ k2 ∧ k2 ≤ 68) ∨
+      (k1 = 0 ∧ k2 = 43) ∨ (k1 = 0 ∧ k2 = 45)) := by
     intro hc; apply h
-    rcases hc with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, h1, h2⟩
+    rcases hc with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, h1, h2⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
     · simp [shiftKeys]
     · simp [shiftKeys]
     · simp [shiftKeys]
     · interval_cases k2 <;> simp [shiftKeys]
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · simp only [Prod.mk.injEq]; omega
+    · simp [shiftKeys]
+    · simp [shiftKeys]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · simp only [ne_eq, Prod.mk.injEq]; omega
   · simp only [ne_eq, Prod.mk.injEq]; omega
   · simp only [ne_eq, Prod.mk.injEq]; omega
   · simp only [addrKey, Bool.and_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not, not_le]
+    omega
+  · simp only [ktKey, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq, Prod.mk.injEq]
     omega
 
 def tripRelB (a b : PureRegs) : Bool :=

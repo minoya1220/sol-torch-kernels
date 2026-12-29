@@ -20,13 +20,40 @@ def IsAcc : SymTerm → Bool
 /-- The eight copy-address registers. -/
 def addrKey (k : RegKey) : Bool := k.1 == 4 && 61 ≤ k.2 && k.2 ≤ 68
 
+/-- The registers that hold terms in K: the loop counter `%r630` (minus the tile count plus the
+trip), the copy-issue predicate `%p43` and the loop-guard predicate `%p45`. -/
+def ktKey (k : RegKey) : Bool := k == (3, 630) || k == (0, 43) || k == (0, 45)
+
+/-- Three increments by one, as the loop counter's term grows over three trips. -/
+def nest3 (t : ITy) (X : SymTerm) : SymTerm :=
+  .app2 (.ibin .add t) (.app2 (.ibin .add t) (.app2 (.ibin .add t) X (.const 1)) (.const 1)) (.const 1)
+
+/-- The image three trips on of a K-term register's term, where it has the expected shape. -/
+def ktMap (k : RegKey) (x : SymTerm) : Option SymTerm :=
+  if k = (3, 630) then
+    match x with
+    | .app2 (.ibin .add t) _ (.const 1) => some (nest3 t x)
+    | _ => none
+  else if k = (0, 43) then
+    match x with
+    | .app2 f (.const z) R => some (.app2 f (.const (z + 3)) (rn (ρL 768) R))
+    | _ => none
+  else
+    match x with
+    | .app2 f X c => match X with
+      | .app2 (.ibin .add t) _ (.const 1) => some (.app2 f (nest3 t X) c)
+      | _ => none
+    | _ => none
+
 /-- The relation on one register. -/
 def KeyRel (k : RegKey) (x y : SymTerm) : Prop :=
-  if k = (3, 668) ∨ k = (3, 630) then ∃ z, x = .const z ∧ y = .const (z + 3)
+  if k = (3, 668) then ∃ z, x = .const z ∧ y = .const (z + 3)
   else if k = (3, 631) then ∃ z, x = .const z ∧ y = .const (z + 192)
   else if k = (4, 60) then ∃ z, x = .const z ∧ y = .const (z + 384)
   else if addrKey k then ∃ t X c, x = .app2 (.ibin .add t) X (.const c) ∧
     y = .app2 (.ibin .add t) (rn (ρL 768) X) (.const (c + 384)) ∧
+    Sol.TcKS.GemmRunG.uniP x = x ∧ Sol.TcKS.GemmRunG.uniP y = y
+  else if ktKey k then ktMap k x = some y ∧
     Sol.TcKS.GemmRunG.uniP x = x ∧ Sol.TcKS.GemmRunG.uniP y = y
   else if IsAcc x then IsAcc y = true
   else y = rn (ρL 768) x
@@ -137,6 +164,8 @@ theorem keyRel_uniP {k : RegKey} {x y : SymTerm} (h : KeyRel k x y) : KeyRel k (
   · obtain ⟨z, rfl, rfl⟩ := h; exact ⟨z, rfl, rfl⟩
   · obtain ⟨t, X, c, hx, hy, hux, huy⟩ := h
     exact ⟨t, X, c, by rw [hux, hx], by rw [huy, hy], by rw [hux, hux], by rw [huy, huy]⟩
+  · obtain ⟨hm, hux, huy⟩ := h
+    exact ⟨by rw [hux, huy, hm], by rw [hux, hux], by rw [huy, huy]⟩
   all_goals first
     | (rw [h, uniP_rn]; done)
     | (simp only [isAcc_uniP] at *; simp_all)
@@ -157,7 +186,8 @@ theorem tripRel_mapRegs {a b : PureRegs} (h : TripRel a b) :
     exact keyRel_uniP hri
 
 /-- A register the relation treats by renaming. -/
-def PlainKey (k : RegKey) : Prop := ¬(k = (3, 668) ∨ k = (3, 630)) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) ∧ addrKey k = false
+def PlainKey (k : RegKey) : Prop := k ≠ (3, 668) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) ∧ addrKey k = false ∧
+  ktKey k = false
 
 theorem isAcc_rn (ρ : Var → Var) (x : SymTerm) : IsAcc (rn ρ x) = IsAcc x := by
   cases x with
@@ -165,9 +195,9 @@ theorem isAcc_rn (ρ : Var → Var) (x : SymTerm) : IsAcc (rn ρ x) = IsAcc x :=
   | _ => rfl
 
 theorem keyRel_plain {k : RegKey} (hk : PlainKey k) (v : SymTerm) : KeyRel k v (rn (ρL 768) v) := by
-  obtain ⟨h1, h2, h3, h4⟩ := hk
+  obtain ⟨h1, h2, h3, h4, h5⟩ := hk
   unfold KeyRel
-  simp only [h1, h2, h3, h4, if_false, Bool.false_eq_true, isAcc_rn]
+  simp only [h1, h2, h3, h4, h5, if_false, Bool.false_eq_true, isAcc_rn]
   split_ifs <;> trivial
 
 theorem keys_assocSet (l₁ l₂ : List (RegKey × SymTerm)) (h : l₁.map (·.1) = l₂.map (·.1)) (k : RegKey)

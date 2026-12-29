@@ -11,13 +11,13 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.SymTerm PtxSem.Symbolic.Re
 open PtxSem.Symbolic.Reconstruct.StepVal Sol.Tc.SymTc Sol.TcKS.GemmRunG
 
 def plainKeyB (k : RegKey) : Bool :=
-  !(k == (3, 668) || k == (3, 630)) && k != (3, 631) && k != (4, 60) && !addrKey k
+  k != (3, 668) && k != (3, 631) && k != (4, 60) && !addrKey k && !ktKey k
 
 theorem plainKey_of {k : RegKey} (h : plainKeyB k = true) : PlainKey k := by
   simp only [plainKeyB, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff, beq_eq_false_iff_ne,
     bne_iff_ne, ne_eq] at h
-  obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
-  exact ⟨by tauto, h3, h4, h5⟩
+  obtain ⟨⟨⟨⟨h1, h3⟩, h4⟩, h5⟩, h6⟩ := h
+  exact ⟨h1, h3, h4, h5, h6⟩
 
 def locKindB : Instr → Bool
   | .ibin .. | .shl .. | .shr .. | .mulWide .. | .setp .. | .selp .. | .mov .. | .movSReg .. | .fbin ..
@@ -93,7 +93,7 @@ theorem accOK_sound {a : PureRegs} {gi : GInstr} (hok : accOK a gi = true) {b : 
 
 /-- The shift of each constant-valued register. -/
 def deltaOf (k : RegKey) : Option Int :=
-  if k = (3, 668) ∨ k = (3, 630) then some 3 else if k = (3, 631) then some 192
+  if k = (3, 668) then some 3 else if k = (3, 631) then some 192
   else if k = (4, 60) then some 384 else none
 
 theorem keyRel_const {k : RegKey} {δ : Int} (hk : deltaOf k = some δ) {x y : SymTerm} :
