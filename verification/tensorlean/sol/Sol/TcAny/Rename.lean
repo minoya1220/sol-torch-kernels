@@ -114,5 +114,90 @@ theorem rn_mk2 (hρ : Function.Injective ρ) (f : Fn2) (a b : SymTerm) :
   all_goals (try (exfalso; rename_i hall _ _ _; exact hall _ _ _ _ rfl rfl rfl rfl))
   all_goals (exfalso; aesop (add norm simp [rn_eq_unknown, intWidth_rn, nonnegValue_rn]) (add unsafe tactic (by linarith)))
 
+
+theorem isWord64_rn (x : SymTerm) : (rn ρ x).isWord64 = x.isWord64 := by
+  cases x with
+  | app1 f a => cases f <;> rfl
+  | app2 f a b => cases f <;> rfl
+  | _ => rfl
+
+theorem rn_eq_app1_rn (hρ : Function.Injective ρ) {x y : SymTerm} {f : Fn1} :
+    rn ρ x = .app1 f (rn ρ y) ↔ x = .app1 f y := by
+  rw [← rn_app1]; exact (rn_inj hρ).eq_iff
+
+set_option maxHeartbeats 0 in
+theorem fastDivOf_rn (hρ : Function.Injective ρ) (c x y : SymTerm) :
+    fastDivOf? (rn ρ c) (rn ρ x) (rn ρ y) = (fastDivOf? c x y).map (rn ρ) := by
+  have hi := rn_inj hρ
+  unfold fastDivOf?
+  symm
+  split
+  all_goals (try simp only [rn_const, rn_app1, rn_app2, rn_app3, rn_unknown, rn_var, Option.map])
+  all_goals (try (split_ifs <;> simp_all [hi.eq_iff, isWord64_rn, rn_eq_app1_rn hρ]))
+  all_goals (split <;> [skip; rfl])
+  all_goals
+    exfalso
+    simp only [rn_eq_const, rn_eq_app1, rn_eq_app2, rn_eq_app3] at *
+    aesop (config := { terminal := false })
+    apply_assumption <;> rfl
+
+set_option maxHeartbeats 0 in
+theorem fastRemOf_rn (hρ : Function.Injective ρ) (c x y : SymTerm) :
+    fastRemOf? (rn ρ c) (rn ρ x) (rn ρ y) = (fastRemOf? c x y).map (rn ρ) := by
+  have hi := rn_inj hρ
+  unfold fastRemOf?
+  dsimp only
+  symm
+  split
+  all_goals (try simp only [rn_const, rn_app1, rn_app2, rn_app3, rn_unknown, rn_var, Option.map])
+  all_goals (try (split_ifs <;> simp_all [hi.eq_iff, isWord64_rn, rn_eq_app1_rn hρ]))
+  all_goals (split <;> [skip; rfl])
+  all_goals
+    exfalso
+    simp only [rn_eq_const, rn_eq_app1, rn_eq_app2, rn_eq_app3] at *
+    aesop (config := { terminal := false })
+    apply_assumption <;> rfl
+
+theorem orElse_map (f : SymTerm → SymTerm) (o p : Option SymTerm) : (o.map f <|> p.map f) = (o <|> p).map f := by
+  cases o <;> cases p <;> rfl
+
+theorem selp_tail (hρ : Function.Injective ρ) (o : Option SymTerm) (a b c : SymTerm) :
+    (match o.map (rn ρ) with
+      | some d => d
+      | none => if rn ρ b = rn ρ c then rn ρ b else .app3 .selp (rn ρ a) (rn ρ b) (rn ρ c)) =
+    rn ρ (match o with
+      | some d => d
+      | none => if b = c then b else .app3 .selp a b c) := by
+  cases o with
+  | none => simp only [Option.map, (rn_inj hρ).eq_iff]; split_ifs <;> rfl
+  | some d => rfl
+
+set_option maxHeartbeats 0 in
+set_option linter.unusedSimpArgs false in
+theorem rn_mk3 (hρ : Function.Injective ρ) (f : Fn3) (a b c : SymTerm) :
+    rn ρ (mk3 f a b c) = mk3 f (rn ρ a) (rn ρ b) (rn ρ c) := by
+  have hi := rn_inj hρ
+  unfold mk3
+  split
+  next x b c =>
+    simp only [rn_const]
+    split_ifs <;> rfl
+  next _ _ _ _ ha =>
+    have ha' : ∀ x, rn ρ a ≠ .const x := fun x h => ha x ((rn_eq_const (ρ := ρ)).mp h)
+    symm
+    split
+    all_goals (try (exfalso; simp_all [rn_eq_const]; done))
+    all_goals (try (rw [fastDivOf_rn hρ, fastRemOf_rn hρ, orElse_map]; exact selp_tail hρ _ a b c))
+  all_goals
+    try simp only [rn_const, rn_app1, rn_app2, rn_app3, rn_unknown, rn_var]
+    symm
+    split
+    all_goals (try (exfalso; simp_all [rn_eq_const, rn_eq_unknown]; done))
+  all_goals (try simp only [rn_eq_unknown, hi.eq_iff, apply_ite (rn ρ), rn_mk2 hρ])
+  all_goals (try (split <;> simp))
+  all_goals (try split_ifs)
+  all_goals (try rfl)
+  all_goals simp_all
+
 end
 end Sol.TcAny
