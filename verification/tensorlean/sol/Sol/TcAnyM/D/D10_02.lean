@@ -1,0 +1,11 @@
+import Sol.TcAnyM.DrainLit
+
+namespace Sol.TcAnyM
+open Sol.TcAnyS.K
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem d10_02 : walkDM stw10 10 100 (ckD10.getD 2 s4134) (ckD10.getD 3 s4134) = true := by
+  decide +kernel
+
+end Sol.TcAnyM
