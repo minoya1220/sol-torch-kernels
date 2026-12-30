@@ -16,7 +16,7 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.SymTerm PtxSem.Symbolic.Re
 open PtxSem.Symbolic.Reconstruct.StepVal Sol.Tc.SymTc
 
 theorem tripRel_setTcP {a b : PureRegs} (h : TripRel m a b) (site role n : Nat) (ds : List (Reg B32))
-    (hs : 399 ≤ site) (hr : 4 ≤ role) (hr' : role < 16) (hk : ∀ d ∈ ds, PlainKey (tyCode B32, d.idx)) :
+    (hs : 399 ≤ site) (hr : 4 ≤ role) (hr' : role < 16) (hk : ∀ d ∈ ds, PlainKeyM (tyCode B32, d.idx)) :
     TripRel m (setTcP a site role n ds) (setTcP b site role (n + 3 * m) ds) := by
   unfold setTcP
   suffices ∀ (l : List (Reg B32 × Nat)) (a b : PureRegs), TripRel m a b → (∀ p ∈ l, p.1 ∈ ds) →
@@ -94,7 +94,7 @@ theorem addr_agree {a b : PureRegs} (hb : a.base = b.base) {τ : Ty} (x : Addres
     | shared off => simp [PureRegs.addr, PureRegs.sharedAddr, hb]
 
 /-- On a plain source holding no accumulator, the right side holds the renamed value. -/
-theorem get_rn_of_plain {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+theorem get_rn_of_plain {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i))
     (hn : IsAcc (a.get τ i) = false) : b.get τ i = rn (ρL (768 * m)) (a.get τ i) := by
   rcases plain_get h hk with ⟨hx, -⟩ | ⟨-, hx⟩
   · rw [hn] at hx; cases hx
@@ -114,8 +114,8 @@ open Sol.TcKS.GemmRunG in
 theorem iex_sim_tcRes {gi : GInstr} (hg : gi.guard = none) (htc : isTcI gi.instr = true)
     (hnc : ∀ dA sA x o, gi.instr ≠ .cpAsync dA sA x o) (hs : 399 ≤ gi.site)
     {a b : PureRegs} (h : TripRel m a b) (hbase : rn (ρL (768 * m)) a.base = a.base)
-    (hsrc : ∀ p ∈ gi.instr.srcs, PlainKey (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false)
-    (hdst : ∀ p ∈ gi.instr.dsts, PlainKey (tyCode p.1, p.2))
+    (hsrc : ∀ p ∈ gi.instr.srcs, PlainKeyM (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false)
+    (hdst : ∀ p ∈ gi.instr.dsts, PlainKeyM (tyCode p.1, p.2))
     (n₀ : Nat) (hocc₀ : occOf (TLx M).K a gi.site = some n₀) (hocc : occOf (TLx M).K b gi.site = some (n₀ + 3 * m))
     (hldm : ∀ A, (TLx M).ldm.lookup (gi.site, n₀) = some A → (TLx M).ldm.lookup (gi.site, n₀ + 3 * m) = some (rn (ρL (256 * (3 * m))) A))
     (hmma : ∀ As Bs Cs, (TLx M).mma.lookup (gi.site, n₀) = some (As, Bs, Cs) →

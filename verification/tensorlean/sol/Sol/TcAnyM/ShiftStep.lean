@@ -75,7 +75,7 @@ theorem setp_stepInstr {a b : PureRegs} (h : TripRel m a b) {block : Dim3} {ps :
     {cmp : Cmp} {t : ITy} {d : Reg .pred} {r : Reg (.bits t.width)} {y : Operand (.bits t.width)} {z δ k : ℤ}
     (hza : a.get (.bits t.width) r.idx = .const z) (hzb : b.get (.bits t.width) r.idx = .const (z + δ))
     (hya : a.opnd y = .const k) (hyb : b.opnd y = .const k)
-    (hkd : PlainKey (tyCode .pred, d.idx))
+    (hkd : PlainKeyM (tyCode .pred, d.idx))
     (hc : Fn2.eval (.setp cmp t) z k = Fn2.eval (.setp cmp t) (z + δ) k)
     {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}
     (ha : pureStepInstr block ps a (.setp cmp t d (.reg r) y) D = some (a', rs)) :
@@ -145,7 +145,7 @@ its constant, given that the register rewrite leaves both sums alone. -/
 theorem addr_stepInstr {a b : PureRegs} (h : TripRel m a b) {block : Dim3} {ps : List ParamSpec} {D : Bool}
     {t : ITy} {d rb ro : Reg (.bits t.width)} {z : ℤ}
     (hdV : ∀ v, paramSpecIntVar ps (ρL (768 * m) v) = paramSpecIntVar ps v)
-    (hkb : PlainKey (tyCode (.bits t.width), rb.idx)) (hnacc : IsAcc (a.get (.bits t.width) rb.idx) = false)
+    (hkb : PlainKeyM (tyCode (.bits t.width), rb.idx)) (hnacc : IsAcc (a.get (.bits t.width) rb.idx) = false)
     (hza : a.get (.bits t.width) ro.idx = .const z) (hzb : b.get (.bits t.width) ro.idx = .const (z + 384 * m))
     (hkd : addrKey (tyCode (.bits t.width), d.idx) = true)
     (hXc : ∀ c, a.get (.bits t.width) rb.idx ≠ .const c) (hXu : a.get (.bits t.width) rb.idx ≠ .unknown)

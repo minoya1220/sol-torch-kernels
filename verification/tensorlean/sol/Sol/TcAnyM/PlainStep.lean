@@ -61,8 +61,8 @@ theorem keys_rnR (ρ : Var → Var) (x : PureRegs) : (rnR ρ x).entries.map (·.
 
 theorem plain_stepInstr {a b : PureRegs} (h : TripRel m a b) (hbase : rn (ρL (768 * m)) a.base = a.base)
     {block : Dim3} {ps : List ParamSpec} {D : Bool} {i : Instr} (hk : LocKind i)
-    (hsrc : ∀ p ∈ i.srcs, PlainKey (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false)
-    (hdst : ∀ p ∈ i.dsts, PlainKey (tyCode p.1, p.2))
+    (hsrc : ∀ p ∈ i.srcs, PlainKeyM (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false)
+    (hdst : ∀ p ∈ i.dsts, PlainKeyM (tyCode p.1, p.2))
     {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}
     (ha : pureStepInstr block ps a i D = some (a', rs)) :
     ∃ b' rs', pureStepInstr block ps b i D = some (b', rs') ∧ TripRel m a' b' ∧ rs'.isEmpty = rs.isEmpty := by
@@ -73,10 +73,10 @@ theorem plain_stepInstr {a b : PureRegs} (h : TripRel m a b) (hbase : rn (ρL (7
   simp only [Option.map_some] at hR
   have hag : AgreeOn i.srcs (rnR (ρL (768 * m)) a) b := by
     intro p hp
-    obtain ⟨⟨h1, h2, h3, h4⟩, hacc⟩ := hsrc p hp
+    obtain ⟨⟨⟨h1, h2, h3, h4⟩, h6⟩, hacc⟩ := hsrc p hp
     have := hr p.1 p.2
     unfold KeyRel at this
-    simp only [h1, h2, h3, h4, hacc, if_false, Bool.false_eq_true] at this
+    simp only [h1, h2, h3, h4, h6, hacc, if_false, Bool.false_eq_true] at this
     rw [get_rn hL.initReg, this]
   have hbs : (rnR (ρL (768 * m)) a).base = b.base := by simp only [rnR]; rw [hbase, hb]
   obtain ⟨W, hW1, hW2, hW3⟩ := pureStepInstr_local hk hbs hag hR
@@ -110,7 +110,7 @@ theorem mk2_fbin_app {op : FBin} {mods : FMods} {t : FTy} {x y : SymTerm} (hc : 
   · rcases hc with h | h <;> simp [IsAcc] at h
   all_goals first | (simp_all) | rfl
 
-theorem tripRel_setAcc {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+theorem tripRel_setAcc {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i))
     {va vb : SymTerm} (ha : IsAcc va = true) (hb : IsAcc vb = true) : TripRel m (a.set τ i va) (b.set τ i vb) := by
   obtain ⟨hb0, hks, hr⟩ := h
   refine ⟨hb0, keys_assocSet _ _ hks _ _ _, ?_⟩
@@ -119,24 +119,24 @@ theorem tripRel_setAcc {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} 
   split
   · rename_i he
     rw [beq_iff_eq.mp he]
-    obtain ⟨h1, h2, h3, h4⟩ := hk
+    obtain ⟨⟨h1, h2, h3, h4⟩, h6⟩ := hk
     unfold KeyRel
-    simp only [h1, h2, h3, h4, ha, hb, if_false, if_true, Bool.false_eq_true]
+    simp only [h1, h2, h3, h4, h6, ha, hb, if_false, if_true, Bool.false_eq_true]
   · exact hr τ' j
 
 /-- A plain register of `a` and its partner in `b`: renamed, or both accumulators. -/
-theorem plain_get {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i)) :
+theorem plain_get {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i)) :
     (IsAcc (a.get τ i) = true ∧ IsAcc (b.get τ i) = true) ∨
       (IsAcc (a.get τ i) = false ∧ b.get τ i = rn (ρL (768 * m)) (a.get τ i)) := by
-  obtain ⟨h1, h2, h3, h4⟩ := hk
+  obtain ⟨⟨h1, h2, h3, h4⟩, h6⟩ := hk
   have := h.2.2 τ i
   unfold KeyRel at this
-  simp only [h1, h2, h3, h4, if_false, Bool.false_eq_true] at this
+  simp only [h1, h2, h3, h4, h6, if_false, Bool.false_eq_true] at this
   cases hacc : IsAcc (a.get τ i)
   · simp only [hacc, Bool.false_eq_true, if_false] at this; exact Or.inr ⟨rfl, this⟩
   · simp only [hacc, if_true] at this; exact Or.inl ⟨rfl, this⟩
 
-theorem ne_unknown_partner {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+theorem ne_unknown_partner {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i))
     (hu : a.get τ i ≠ .unknown) : b.get τ i ≠ .unknown := by
   rcases plain_get h hk with ⟨-, hb⟩ | ⟨-, hb⟩
   · intro e; rw [e] at hb; simp [IsAcc] at hb
@@ -145,8 +145,8 @@ theorem ne_unknown_partner {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : N
 /-- An accumulate step: `fbin` of two registers, one an accumulator, neither unknown. -/
 theorem acc_stepInstr {a b : PureRegs} (h : TripRel m a b) {block : Dim3} {ps : List ParamSpec} {D : Bool}
     {op : FBin} {mods : FMods} {t : FTy} {d rx ry : Reg (.bits t.width)}
-    (hkd : PlainKey (tyCode (.bits t.width), d.idx)) (hkx : PlainKey (tyCode (.bits t.width), rx.idx))
-    (hky : PlainKey (tyCode (.bits t.width), ry.idx))
+    (hkd : PlainKeyM (tyCode (.bits t.width), d.idx)) (hkx : PlainKeyM (tyCode (.bits t.width), rx.idx))
+    (hky : PlainKeyM (tyCode (.bits t.width), ry.idx))
     (hux : a.get (.bits t.width) rx.idx ≠ .unknown) (huy : a.get (.bits t.width) ry.idx ≠ .unknown)
     (hacc : IsAcc (a.get (.bits t.width) rx.idx) = true ∨ IsAcc (a.get (.bits t.width) ry.idx) = true)
     {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}

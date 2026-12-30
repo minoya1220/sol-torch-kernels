@@ -1,4 +1,5 @@
 import Sol.TcAnyS.TripRel
+import Sol.TcAnyM.AccRel
 import Sol.Conc
 
 /-! # The K = 512 three-trip relation
@@ -44,6 +45,7 @@ def KeyRel (m : Nat) (k : RegKey) (x y : SymTerm) : Prop :=
     Sol.TcKS.GemmRunG.uniP x = x ∧ Sol.TcKS.GemmRunG.uniP y = y
   else if ktKey k then ktMap m k x = some y ∧
     Sol.TcKS.GemmRunG.uniP x = x ∧ Sol.TcKS.GemmRunG.uniP y = y
+  else if accKeyB k then IsAcc x = true ∧ accExt m x = some y
   else if IsAcc x then IsAcc y = true
   else y = rn (ρL (768 * m)) x
 
@@ -63,6 +65,14 @@ theorem keyRel_uniP {m : Nat} {k : RegKey} {x y : SymTerm} (h : KeyRel m k x y) 
     exact ⟨t, X, c, by rw [hux, hx], by rw [huy, hy], by rw [hux, hux], by rw [huy, huy]⟩
   · obtain ⟨hm, hux, huy⟩ := h
     exact ⟨by rw [hux, huy, hm], by rw [hux, hux], by rw [huy, huy]⟩
+  · obtain ⟨hax, he⟩ := h
+    have hy : IsAcc y = true := by
+      obtain ⟨f, p, q, rfl⟩ : ∃ f p q, x = .app2 f p q := by
+        cases x <;> simp [IsAcc] at hax; exact ⟨_, _, _, rfl⟩
+      obtain ⟨p', q', rfl⟩ := accExt_head he
+      cases f <;> simp_all [IsAcc]
+    rw [uniP_acc hax, uniP_acc hy]
+    exact ⟨hax, he⟩
   all_goals first
     | (rw [h, uniP_rn]; done)
     | (simp only [isAcc_uniP] at *; simp_all)
@@ -82,13 +92,16 @@ theorem tripRel_mapRegs {m : Nat} {a b : PureRegs} (h : TripRel m a b) :
   · simp only [ha, hb', Option.getD_some, Option.map_some] at hri ⊢
     exact keyRel_uniP hri
 
-theorem keyRel_plain {m : Nat} {k : RegKey} (hk : PlainKey k) (v : SymTerm) : KeyRel m k v (rn (ρL (768 * m)) v) := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := hk
+/-- A register the relation treats by renaming: not a shifted, address, K-term or chain register. -/
+def PlainKeyM (k : RegKey) : Prop := PlainKey k ∧ accKeyB k = false
+
+theorem keyRel_plain {m : Nat} {k : RegKey} (hk : PlainKeyM k) (v : SymTerm) : KeyRel m k v (rn (ρL (768 * m)) v) := by
+  obtain ⟨⟨h1, h2, h3, h4, h5⟩, h6⟩ := hk
   unfold KeyRel
-  simp only [h1, h2, h3, h4, h5, if_false, Bool.false_eq_true, isAcc_rn]
+  simp only [h1, h2, h3, h4, h5, h6, if_false, Bool.false_eq_true, isAcc_rn]
   split_ifs <;> trivial
 
-theorem tripRel_set {m : Nat} {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKey (tyCode τ, i))
+theorem tripRel_set {m : Nat} {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i))
     (v : SymTerm) : TripRel m (a.set τ i v) (b.set τ i (rn (ρL (768 * m)) v)) := by
   obtain ⟨hb, hks, hr⟩ := h
   refine ⟨hb, keys_assocSet _ _ hks _ _ _, ?_⟩

@@ -257,7 +257,7 @@ def kt43OK (a : PureRegs) (gi : GInstr) : Bool :=
   gi.guard.isNone && match gi.instr with
   | .setp cmp t d (.reg r₁) (.reg r₂) =>
       d.idx == 43 && decide (tyCode (.bits t.width) = 3) && r₁.idx == 668 &&
-      plainKeyB (tyCode (.bits t.width), r₂.idx) && !IsAcc (a.get (.bits t.width) r₂.idx) &&
+      plainKeyBM (tyCode (.bits t.width), r₂.idx) && !IsAcc (a.get (.bits t.width) r₂.idx) &&
       symTermEq (rn (ρL 768) (a.get (.bits t.width) r₂.idx)) (a.get (.bits t.width) r₂.idx) &&
       match a.get (.bits t.width) r₁.idx, a.get (.bits t.width) r₂.idx with
       | .const z, .app2 g p q => (List.range (Mmax + 1)).all fun j =>
@@ -296,7 +296,7 @@ theorem kt43OK_sound {a : PureRegs} {gi : GInstr} (hok : kt43OK a gi = true) (hm
       rw [hR] at hfix hacc
       have hRm := Sol.TcAnyM.rn_fix_any hfix (768 * m)
       have hRb : b.get (.bits t.width) r₂.idx = .app2 g p q := by
-        rw [Sol.TcAnyM.get_rn_of_plain h (plainKey_of hp) (by rw [hR]; exact hacc), hR, hRm]
+        rw [Sol.TcAnyM.get_rn_of_plain h (plainKeyM_of hp) (by rw [hR]; exact hacc), hR, hRm]
       obtain ⟨b', hb', hr'⟩ := Sol.TcAnyM.ktSetp43_stepInstr h (by rw [hd]; rfl) hz hzb hR hRb hRm
         (by have := hu 0 (by omega); simpa using this) (hu m hm) has
       exact ⟨b', rs, hb', hr'⟩

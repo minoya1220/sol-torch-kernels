@@ -12,20 +12,58 @@ variable {m M : Nat}
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.SymTerm PtxSem.Symbolic.Reconstruct.PureCert
 open PtxSem.Symbolic.Reconstruct.StepVal Sol.Tc.SymTc Sol.TcKS.GemmRunG
 
-theorem ordOK_sound {a : PureRegs} {gi : GInstr} (hok : ordOK a gi = true) {b : PureRegs} (h : TripRel m a b)
+/-- A plain key, as a Boolean: not shifted, address, K-term or chain. -/
+def plainKeyBM (k : RegKey) : Bool := plainKeyB k && !accKeyB k
+
+theorem plainKeyM_of {k : RegKey} (h : plainKeyBM k = true) : PlainKeyM k := by
+  simp only [plainKeyBM, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact ⟨plainKey_of h.1, h.2⟩
+
+def srcsPlainBM (a : PureRegs) (l : List (Ty × Nat)) : Bool :=
+  l.all fun p => plainKeyBM (tyCode p.1, p.2) && !IsAcc (a.get p.1 p.2)
+
+def dstsPlainBM (l : List (Ty × Nat)) : Bool := l.all fun p => plainKeyBM (tyCode p.1, p.2)
+
+theorem srcsPlainM_of {a : PureRegs} {l : List (Ty × Nat)} (h : srcsPlainBM a l = true) :
+    ∀ p ∈ l, PlainKeyM (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false := by
+  intro p hp
+  have := List.all_eq_true.mp h p hp
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
+  exact ⟨plainKeyM_of this.1, this.2⟩
+
+theorem dstsPlainM_of {l : List (Ty × Nat)} (h : dstsPlainBM l = true) : ∀ p ∈ l, PlainKeyM (tyCode p.1, p.2) :=
+  fun p hp => plainKeyM_of (List.all_eq_true.mp h p hp)
+
+/-- Shape 1: an ordinary instruction on plain registers. -/
+def ordOKM (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && locKindB gi.instr && srcsPlainBM a gi.instr.srcs && dstsPlainBM gi.instr.dsts &&
+    symTermEq (rn (ρL 768) a.base) a.base
+
+theorem ordOKM_sound {a : PureRegs} {gi : GInstr} (hok : ordOKM a gi = true) {b : PureRegs} (h : TripRel m a b)
     {r : PureExecResult} (ha : iexX M a gi = some r) :
     ∃ r', iexX M b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
-  simp only [ordOK, Bool.and_eq_true, Option.isNone_iff_eq_none, symTermEq_eq_beq, beq_iff_eq] at hok
+  simp only [ordOKM, Bool.and_eq_true, Option.isNone_iff_eq_none, symTermEq_eq_beq, beq_iff_eq] at hok
   obtain ⟨⟨⟨⟨hg, hk⟩, hs⟩, hd⟩, hb⟩ := hok
   apply Sol.TcAnyM.iex_sim_ordinary hg (locKind_of hk) _ ha
   intro a' rs has
-  obtain ⟨b', rs', hb', hr, -⟩ := Sol.TcAnyM.plain_stepInstr h (Sol.TcAnyM.rn_fix_any hb _) (locKind_of hk) (srcsPlain_of hs) (dstsPlain_of hd) has
+  obtain ⟨b', rs', hb', hr, -⟩ := Sol.TcAnyM.plain_stepInstr h (Sol.TcAnyM.rn_fix_any hb _) (locKind_of hk)
+    (srcsPlainM_of hs) (dstsPlainM_of hd) has
   exact ⟨b', rs', hb', hr⟩
 
-theorem accOK_sound {a : PureRegs} {gi : GInstr} (hok : accOK a gi = true) {b : PureRegs} (h : TripRel m a b)
+/-- Shape 2: an accumulate `fbin` of two plain registers, one an accumulator not kept as a chain. -/
+def accOKM (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+  | .fbin _ _ t d (.reg rx) (.reg ry) =>
+      plainKeyBM (tyCode (.bits t.width), d.idx) && plainKeyBM (tyCode (.bits t.width), rx.idx) &&
+      plainKeyBM (tyCode (.bits t.width), ry.idx) && notUnknownB (a.get (.bits t.width) rx.idx) &&
+      notUnknownB (a.get (.bits t.width) ry.idx) &&
+      (IsAcc (a.get (.bits t.width) rx.idx) || IsAcc (a.get (.bits t.width) ry.idx))
+  | _ => false
+
+theorem accOKM_sound {a : PureRegs} {gi : GInstr} (hok : accOKM a gi = true) {b : PureRegs} (h : TripRel m a b)
     {r : PureExecResult} (ha : iexX M a gi = some r) :
     ∃ r', iexX M b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
-  simp only [accOK, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
+  simp only [accOKM, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
   obtain ⟨hg, hok⟩ := hok
   split at hok
   · rename_i op mods t d rx ry hi
@@ -37,7 +75,8 @@ theorem accOK_sound {a : PureRegs} {gi : GInstr} (hok : accOK a gi = true) {b : 
     rw [hi] at has ⊢
     have hux' : a.get (.bits t.width) rx.idx ≠ .unknown := by intro e; rw [e] at hux; cases hux
     have huy' : a.get (.bits t.width) ry.idx ≠ .unknown := by intro e; rw [e] at huy; cases huy
-    obtain ⟨b', hb', hr⟩ := Sol.TcAnyM.acc_stepInstr h (plainKey_of hd) (plainKey_of hx) (plainKey_of hy) hux' huy' hacc has
+    obtain ⟨b', hb', hr⟩ := Sol.TcAnyM.acc_stepInstr h (plainKeyM_of hd) (plainKeyM_of hx) (plainKeyM_of hy)
+      hux' huy' hacc has
     exact ⟨b', rs, hb', hr⟩
   · cases hok
 
@@ -116,7 +155,14 @@ theorem constOp_sound {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {y : Operan
     · rename_i k' hk; simp only [Option.some.injEq] at hy; subst hy
       have hn : IsAcc (a.get τ ry.idx) = false := by rw [hk]; rfl
       refine ⟨hk, ?_⟩
-      simp only [Sol.TcAnyM.opnd_reg, Sol.TcAnyM.get_rn_of_plain h (plainKey_of hp) hn, hk, rn_const]
+      cases hc : accKeyB (tyCode τ, ry.idx)
+      · have hpm : PlainKeyM (tyCode τ, ry.idx) := ⟨plainKey_of hp, hc⟩
+        simp only [Sol.TcAnyM.opnd_reg, Sol.TcAnyM.get_rn_of_plain h hpm hn, hk, rn_const]
+      · have hr := h.2.2 τ ry.idx
+        obtain ⟨h1, h2, h3, h4, h5⟩ := plainKey_of hp
+        unfold KeyRel at hr
+        simp only [h1, h2, h3, h4, h5, hc, if_false, if_true, Bool.false_eq_true, hn] at hr
+        exact absurd hr.1 (by simp)
     · cases hy
   | shared off => simp [constOpB] at hy
 
@@ -125,7 +171,7 @@ shift up to `Mmax`. -/
 def setpOKM (a : PureRegs) (gi : GInstr) : Bool :=
   gi.guard.isNone && match gi.instr with
   | .setp cmp t d (.reg r) y =>
-      plainKeyB (tyCode .pred, d.idx) &&
+      plainKeyBM (tyCode .pred, d.idx) &&
       match deltaOf (tyCode (.bits t.width), r.idx), a.get (.bits t.width) r.idx, constOpB a y with
       | some δ, .const z, some k => (List.range (Mmax + 1)).all fun j =>
           Fn2.eval (.setp cmp t) z k == Fn2.eval (.setp cmp t) (z + δ * j) k
@@ -152,7 +198,7 @@ theorem setpOKM_sound {a : PureRegs} {gi : GInstr} (hok : setpOKM a gi = true) (
         obtain ⟨z', e1, e2⟩ := (keyRel_const hδk).mp (h.2.2 (.bits t.width) rr.idx)
         rw [hz] at e1; cases e1; exact e2
       obtain ⟨hya, hyb⟩ := constOp_sound h hy
-      obtain ⟨b', hb', hr⟩ := Sol.TcAnyM.setp_stepInstr h hz hzb hya hyb (plainKey_of hd) hc has
+      obtain ⟨b', hb', hr⟩ := Sol.TcAnyM.setp_stepInstr h hz hzb hya hyb (plainKeyM_of hd) hc has
       exact ⟨b', rs, hb', hr⟩
     · cases hok
   · cases hok
@@ -230,7 +276,7 @@ theorem uniP_add_fix {X : SymTerm} (h0 : Sol.Tc.Poly.pev C0 X = none) (h1 : Sol.
 def addrOKM (a : PureRegs) (gi : GInstr) : Bool :=
   gi.guard.isNone && match gi.instr with
   | .ibin .add t d (.reg rb) (.reg ro) =>
-      addrKey (tyCode (.bits t.width), d.idx) && plainKeyB (tyCode (.bits t.width), rb.idx) &&
+      addrKey (tyCode (.bits t.width), d.idx) && plainKeyBM (tyCode (.bits t.width), rb.idx) &&
       !IsAcc (a.get (.bits t.width) rb.idx) && notConstB (a.get (.bits t.width) rb.idx) &&
       notUnknownB (a.get (.bits t.width) rb.idx) &&
       (Sol.Tc.Poly.pev C0 (a.get (.bits t.width) rb.idx)).isNone &&
@@ -269,7 +315,7 @@ theorem addrOKM_sound {a : PureRegs} {gi : GInstr} (hok : addrOKM a gi = true) {
       have hua := uniP_add_fix hp0 hp1 0 t z
       rw [ρL_zero, rn_id] at hua
       have hub := uniP_add_fix hp0 hp1 (768 * m) t (z + 384 * m)
-      obtain ⟨b', hb', hr⟩ := Sol.TcAnyM.addr_stepInstr h hdV (plainKey_of hb) hacc hz hzb hd hXc hXu hz0 hua hub has
+      obtain ⟨b', hb', hr⟩ := Sol.TcAnyM.addr_stepInstr h hdV (plainKeyM_of hb) hacc hz hzb hd hXc hXu hz0 hua hub has
       exact ⟨b', rs, hb', hr⟩
     · cases hok
   · cases hok
@@ -316,7 +362,7 @@ theorem mma_perM {M s n : Nat} {As Bs Cs : List SymTerm} (hM : Mroom M) (hm : m 
 /-- Shape 7 for any `m ≤ Mmax`: `ldmatrix` or `mma.sync` at a loop site, operands plain, occurrence 1 to 15. -/
 def tcResOKM (a : PureRegs) (gi : GInstr) : Bool :=
   gi.guard.isNone && isTcI gi.instr && (match gi.instr with | .cpAsync .. => false | _ => true) &&
-  decide (399 ≤ gi.site) && srcsPlainB a gi.instr.srcs && dstsPlainB gi.instr.dsts &&
+  decide (399 ≤ gi.site) && srcsPlainBM a gi.instr.srcs && dstsPlainBM gi.instr.dsts &&
   symTermEq (rn (ρL 768) a.base) a.base &&
   (match TL.K gi.site with | some k => deltaOf (tyCode B32, k) == some 3 | none => true) &&
   match occOf TL.K a gi.site with
@@ -339,8 +385,8 @@ theorem tcResOKM_sound {a : PureRegs} {gi : GInstr} (hok : tcResOKM a gi = true)
     obtain ⟨h1, h2⟩ := hocc
     have hn0 : occOf (TLx M).K a gi.site = some n := by rw [TLx_K]; exact hn
     have hn3 : occOf (TLx M).K b gi.site = some (n + 3 * m) := by rw [TLx_K]; exact occOf_shift h hK' hn h1
-    exact Sol.TcAnyM.iex_sim_tcRes hg htc hnc' hs h (Sol.TcAnyM.rn_fix_any hb _) (srcsPlain_of hsrc)
-      (dstsPlain_of hdst) n hn0 hn3 (fun A hA => ldm_perM hM hm h1 h2 hA)
+    exact Sol.TcAnyM.iex_sim_tcRes hg htc hnc' hs h (Sol.TcAnyM.rn_fix_any hb _) (srcsPlainM_of hsrc)
+      (dstsPlainM_of hdst) n hn0 hn3 (fun A hA => ldm_perM hM hm h1 h2 hA)
       (fun As Bs Cs hA => mma_perM hM hm h1 h2 hA) ha
   · cases hocc
 
@@ -383,7 +429,7 @@ copy-address register. -/
 def cpaOKM (a : PureRegs) (gi : GInstr) : Bool :=
   gi.guard.isNone && match gi.instr with
   | .cpAsync dA (.reg rs 0) _ (some o) =>
-      srcsPlainB a dA.regs && symTermEq (rn (ρL 768) a.base) a.base &&
+      srcsPlainBM a dA.regs && symTermEq (rn (ρL 768) a.base) a.base &&
       addrKey (tyCode B64, rs.idx) && (constOpB a o).isSome &&
       (match TL.K gi.site with | some k => deltaOf (tyCode B32, k) == some 3 | none => true) &&
       match occOf TL.K a gi.site with
@@ -418,7 +464,7 @@ theorem cpaOKM_sound {a : PureRegs} {gi : GInstr} (hok : cpaOKM a gi = true) (hM
         apply Sol.TcAnyM.addr_agree
         · simp only [rnR]; rw [hb']; exact h.1
         · intro p hp
-          obtain ⟨hk, hn⟩ := srcsPlain_of hsrc p hp
+          obtain ⟨hk, hn⟩ := srcsPlainM_of hsrc p hp
           rw [get_rn hL.initReg]
           exact (Sol.TcAnyM.get_rn_of_plain h hk hn).symm
       have hS : shiftSN m (a.addr (.reg rs 0)) = some (b.addr (.reg rs 0)) := by
@@ -468,7 +514,7 @@ theorem barOK_sound {a : PureRegs} {gi : GInstr} (hok : barOK gi = true) {b : Pu
 
 /-- Any of the shapes, sound for every shift up to `Mmax`. -/
 def posOKM (a : PureRegs) (gi : GInstr) : Bool :=
-  ordOK a gi || accOK a gi || incOKM a gi || setpOKM a gi || mulWOKM a gi || addrOKM a gi || tcResOKM a gi ||
+  ordOKM a gi || accOKM a gi || incOKM a gi || setpOKM a gi || mulWOKM a gi || addrOKM a gi || tcResOKM a gi ||
     cpaOKM a gi || noRegOK gi || barOK gi
 
 theorem posOKM_sound {a : PureRegs} {gi : GInstr} (hok : posOKM a gi = true) (hM : Mroom M) (hm : m ≤ Mmax)
@@ -476,8 +522,8 @@ theorem posOKM_sound {a : PureRegs} {gi : GInstr} (hok : posOKM a gi = true) (hM
     ∃ r', iexX M b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
   simp only [posOKM, Bool.or_eq_true] at hok
   rcases hok with ((((((((hk | hk) | hk) | hk) | hk) | hk) | hk) | hk) | hk) | hk
-  · exact ordOK_sound hk h ha
-  · exact accOK_sound hk h ha
+  · exact ordOKM_sound hk h ha
+  · exact accOKM_sound hk h ha
   · exact incOKM_sound hk hm h ha
   · exact setpOKM_sound hk hm h ha
   · exact mulWOKM_sound hk hm h ha

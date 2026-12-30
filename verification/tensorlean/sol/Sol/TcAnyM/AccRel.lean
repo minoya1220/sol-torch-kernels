@@ -290,4 +290,16 @@ theorem accExt_comp {m : Nat} {f : Fn2} {p q y z : SymTerm} (h1 : accExt 1 (.app
   subst hz
   rw [accExt_app2, if_pos (by simp only [hs, hb, Bool.true_and]; rfl)]
 
+theorem accIdx_ne : ∀ i ∈ accIdx, i ≠ 668 ∧ i ≠ 631 ∧ i ≠ 630 := by decide
+
+/-- A chain register is none of the other kinds. -/
+theorem accKey_other {k : RegKey} (h : accKeyB k = true) :
+    k ≠ (3, 668) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) ∧ addrKey k = false ∧ ktKey k = false := by
+  obtain ⟨k1, k2⟩ := k
+  simp only [accKeyB, Bool.and_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+  obtain ⟨rfl, hm⟩ := h
+  obtain ⟨n1, n2, n3⟩ := accIdx_ne k2 hm
+  refine ⟨by simp [n1], by simp [n2], by simp, by simp [addrKey], ?_⟩
+  simp [ktKey, n3]
+
 end Sol.TcAnyM

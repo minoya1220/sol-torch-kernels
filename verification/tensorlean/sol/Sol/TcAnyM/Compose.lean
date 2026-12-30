@@ -68,6 +68,11 @@ theorem keyRel_comp {k : RegKey} {x y z : SymTerm} (h1 : KeyRel 1 k x y) (h2 : K
   · obtain ⟨h1, hux, -⟩ := h1
     obtain ⟨h2, -, huz⟩ := h2
     exact ⟨ktMap_comp c5 h1 h2, hux, huz⟩
+  · obtain ⟨hax, h1⟩ := h1
+    obtain ⟨-, h2⟩ := h2
+    obtain ⟨f, p, q, rfl⟩ : ∃ f p q, x = .app2 f p q := by
+      cases x <;> simp [IsAcc] at hax; exact ⟨_, _, _, rfl⟩
+    exact ⟨hax, accExt_comp h1 h2⟩
   all_goals first
     | exact h2
     | (rw [h2, h1, rn_two])
@@ -86,16 +91,39 @@ theorem ktMap_one (k : RegKey) (x : SymTerm) : ktMap 1 k x = Sol.TcAnyS.ktMap k 
   rfl
 
 /-- The 16-tile trace's three-trip relation is the relation for one multiple. -/
-theorem keyRel_one {k : RegKey} {x y : SymTerm} (h : Sol.TcAnyS.KeyRel k x y) : KeyRel 1 k x y := by
+theorem keyRel_one {k : RegKey} {x y : SymTerm} (hk : accKeyB k = false) (h : Sol.TcAnyS.KeyRel k x y) :
+    KeyRel 1 k x y := by
   unfold Sol.TcAnyS.KeyRel at h
   unfold KeyRel
-  simp only [Nat.mul_one, Nat.cast_one, mul_one, ktMap_one]
+  simp only [Nat.mul_one, Nat.cast_one, mul_one, ktMap_one, hk, Bool.false_eq_true, if_false]
   exact h
 
-theorem tripRel_one {a b : PureRegs} (h : Sol.TcAnyS.TripRel a b) : TripRel 1 a b :=
-  ⟨h.1, h.2.1, fun τ i => keyRel_one (h.2.2 τ i)⟩
+theorem tyCode_three {τ : Ty} (h : tyCode τ = 3) : τ = .bits .w32 := by
+  cases τ with
+  | pred => simp [tyCode] at h
+  | bits w => cases w <;> simp [tyCode] at h ⊢
 
-theorem cRel_one {a b : CSt} (h : CRel Sol.TcAnyS.TripRel a b) : CRel (TripRel 1) a b :=
-  ⟨h.1, h.2.1, tripRel_one h.2.2⟩
+/-- The 16-tile relation plus the chains three trips on: the relation for one multiple. -/
+theorem tripRel_one {a b : PureRegs} (h : Sol.TcAnyS.TripRel a b)
+    (hc : ∀ i ∈ accIdx, IsAcc (a.get (.bits .w32) i) = true ∧ accExt 1 (a.get (.bits .w32) i) = some (b.get (.bits .w32) i)) :
+    TripRel 1 a b := by
+  refine ⟨h.1, h.2.1, fun τ i => ?_⟩
+  cases hk : accKeyB (tyCode τ, i)
+  · exact keyRel_one hk (h.2.2 τ i)
+  · have hk' := hk
+    simp only [accKeyB, Bool.and_eq_true, beq_iff_eq, List.contains_iff_mem] at hk'
+    obtain ⟨h3, hm⟩ := hk'
+    have hτ := tyCode_three h3
+    subst hτ
+    obtain ⟨n1, n2, n3, n4, n5⟩ := accKey_other hk
+    unfold KeyRel
+    simp only [n1, n2, n3, n4, n5, hk, if_false, if_true, Bool.false_eq_true]
+    exact hc i hm
+
+theorem cRel_one {a b : CSt} (h : CRel Sol.TcAnyS.TripRel a b)
+    (hc : ∀ i ∈ accIdx, IsAcc (a.regs.get (.bits .w32) i) = true ∧
+      accExt 1 (a.regs.get (.bits .w32) i) = some (b.regs.get (.bits .w32) i)) :
+    CRel (TripRel 1) a b :=
+  ⟨h.1, h.2.1, tripRel_one h.2.2 hc⟩
 
 end Sol.TcAnyM
