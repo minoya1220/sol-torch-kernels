@@ -1,0 +1,10 @@
+import Sol.TcAnyM.WVL
+
+namespace Sol.TcAnyM.ThreadM
+open Sol.TcAnyS.K
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem wl9_2_1 : walkL 9 36 4 132 (ckD9.getD 19 s4134) = true := by decide +kernel
+
+end Sol.TcAnyM.ThreadM
