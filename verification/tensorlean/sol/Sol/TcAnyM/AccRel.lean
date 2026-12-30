@@ -90,8 +90,6 @@ def accIdx : List Nat :=
    368, 369, 370, 376, 377, 378, 384, 385, 386, 416, 417, 418, 424, 425, 426, 432, 433, 434, 440, 441, 442,
    448, 449, 450, 456, 457, 458, 464, 465, 466, 472, 473, 474]
 
-/-- An accumulator-chain register. -/
-def accKeyB (k : RegKey) : Bool := k.1 == 3 && accIdx.contains k.2
 
 theorem map_rn_rn (G : List SymTerm) (a b : Nat) :
     (G.map (rn (ρL (256 * a)))).map (rn (ρL (256 * b))) = G.map (rn (ρL (256 * (a + b)))) := by
@@ -290,16 +288,181 @@ theorem accExt_comp {m : Nat} {f : Fn2} {p q y z : SymTerm} (h1 : accExt 1 (.app
   subst hz
   rw [accExt_app2, if_pos (by simp only [hs, hb, Bool.true_and]; rfl)]
 
-theorem accIdx_ne : ∀ i ∈ accIdx, i ≠ 668 ∧ i ≠ 631 ∧ i ≠ 630 := by decide
+/-! ## Chains the other way round
+
+A quarter of the accumulators add the old chain on the left: `((0 + s_n) + …) + s₁`, newest summand
+outermost on the right. The same lists describe them. -/
+
+/-- The summands of a left-nested chain of `f`, newest first, and what is below them. -/
+def chainR (f : Fn2) : SymTerm → List SymTerm × SymTerm
+  | .app2 g r s => if g == f then ((s :: (chainR f r).1), (chainR f r).2) else ([], .app2 g r s)
+  | x => ([], x)
+
+/-- The left-nested chain of `f` with summands `L` (newest first) on `b`. -/
+def chainOfR (f : Fn2) : List SymTerm → SymTerm → SymTerm
+  | [], b => b
+  | s :: L, b => .app2 f (chainOfR f L b) s
+
+/-- A left-nested accumulator three trips on, `m` times. -/
+def accExtM (m : Nat) (x : SymTerm) : Option SymTerm :=
+  match x with
+  | .app2 f _ _ =>
+    if accShapeB (chainR f x).1 && symTermEq (chainR f x).2 (.const 0) then
+      some (chainOfR f (accExtL m (chainR f x).1) (.const 0))
+    else none
+  | _ => none
+
+theorem chainR_chainOfR (f : Fn2) : ∀ L : List SymTerm, chainR f (chainOfR f L (.const 0)) = (L, .const 0)
+  | [] => rfl
+  | s :: L => by simp [chainOfR, chainR, chainR_chainOfR f L]
+
+theorem chainR_app2_self (f : Fn2) (x T : SymTerm) :
+    chainR f (.app2 f x T) = (T :: (chainR f x).1, (chainR f x).2) := by
+  simp [chainR]
+
+theorem accExtM_app2 (m : Nat) (f : Fn2) (p q : SymTerm) :
+    accExtM m (.app2 f p q) =
+      if accShapeB (chainR f (.app2 f p q)).1 && symTermEq (chainR f (.app2 f p q)).2 (.const 0) then
+        some (chainOfR f (accExtL m (chainR f (.app2 f p q)).1) (.const 0)) else none := rfl
+
+theorem accExtM_some {m : Nat} {f : Fn2} {p q y : SymTerm} (h : accExtM m (.app2 f p q) = some y) :
+    accShapeB (chainR f (.app2 f p q)).1 = true ∧ (chainR f (.app2 f p q)).2 = .const 0 ∧
+      y = chainOfR f (accExtL m (chainR f (.app2 f p q)).1) (.const 0) := by
+  rw [accExtM_app2] at h
+  split_ifs at h with hc
+  · simp only [Bool.and_eq_true, symTermEq_iff] at hc
+    simp only [Option.some.injEq] at h
+    exact ⟨hc.1, hc.2, h.symm⟩
+
+theorem accExtM_head {m : Nat} {f : Fn2} {p q y : SymTerm} (h : accExtM m (.app2 f p q) = some y) :
+    ∃ p' q', y = .app2 f p' q' := by
+  obtain ⟨hs, -, rfl⟩ := accExtM_some h
+  cases hL : accExtL m (chainR f (.app2 f p q)).1 with
+  | nil => exact absurd hL (accExtL_ne_nil hs)
+  | cons s L => exact ⟨chainOfR f L (.const 0), s, rfl⟩
+
+/-- A left-nested accumulate step: the old chain on the left, the next summand on the right. -/
+theorem accExtM_step {m : Nat} {f : Fn2} {p q y T : SymTerm} (h : accExtM m (.app2 f p q) = some y)
+    (hT : nextL (chainR f (.app2 f p q)).1 = some T) :
+    accExtM m (.app2 f (.app2 f p q) T) = some (.app2 f y (rn (ρL (768 * m)) T)) := by
+  obtain ⟨hs, hb, rfl⟩ := accExtM_some h
+  have hst : accShapeB (T :: (chainR f (.app2 f p q)).1) = true ∧
+      accExtL m (T :: (chainR f (.app2 f p q)).1) = rn (ρL (768 * m)) T :: accExtL m (chainR f (.app2 f p q)).1 := by
+    obtain ⟨-, k4⟩ := topK_le (chainR f (.app2 f p q)).1
+    rcases Nat.lt_or_ge (topK (chainR f (.app2 f p q)).1) 4 with hk | hk
+    · exact accExtL_step_mid hs hk hT m
+    · exact accExtL_step_new hs (by omega) hT m
+  rw [accExtM_app2, chainR_app2_self, if_pos (by simp only [hst.1, hb, Bool.true_and]; rfl), hst.2]
+  rfl
+
+theorem accExtM_comp {m : Nat} {f : Fn2} {p q y z : SymTerm} (h1 : accExtM 1 (.app2 f p q) = some y)
+    (h2 : accExtM m y = some z) : accExtM (m + 1) (.app2 f p q) = some z := by
+  obtain ⟨p', q', hy⟩ := accExtM_head h1
+  obtain ⟨hs, hb, hy1⟩ := accExtM_some h1
+  obtain ⟨hs2, hm⟩ := accExtL_comp hs m
+  rw [hy] at h2
+  obtain ⟨-, -, hz⟩ := accExtM_some h2
+  rw [← hy, hy1, chainR_chainOfR] at hz
+  rw [hm] at hz
+  subst hz
+  rw [accExtM_app2, if_pos (by simp only [hs, hb, Bool.true_and]; rfl)]
+
+/-- The left-nested chain registers. -/
+def accIdxM : List Nat :=
+  [663, 659, 655, 651, 647, 643, 639, 635, 239, 247, 255, 263, 271, 279, 287, 295,
+   327, 335, 343, 351, 359, 367, 375, 383, 415, 423, 431, 439, 447, 455, 463, 471]
+
+/-- A chain extended, left-nested when `b`. -/
+def accExtB (b : Bool) (m : Nat) (x : SymTerm) : Option SymTerm := if b then accExtM m x else accExt m x
+
+/-- Which way the chain in register `i` is nested. -/
+def mirB (i : Nat) : Bool := accIdxM.contains i
+
+theorem accExtB_head {b : Bool} {m : Nat} {f : Fn2} {p q y : SymTerm} (h : accExtB b m (.app2 f p q) = some y) :
+    ∃ p' q', y = .app2 f p' q' := by
+  cases b
+  · exact accExt_head h
+  · exact accExtM_head h
+
+theorem accExtB_comp {b : Bool} {m : Nat} {f : Fn2} {p q y z : SymTerm} (h1 : accExtB b 1 (.app2 f p q) = some y)
+    (h2 : accExtB b m y = some z) : accExtB b (m + 1) (.app2 f p q) = some z := by
+  cases b
+  · exact accExt_comp h1 h2
+  · exact accExtM_comp h1 h2
+
+set_option maxRecDepth 20000 in
+theorem accIdx_ne : ∀ i ∈ accIdx ++ accIdxM, i ≠ 668 ∧ i ≠ 631 ∧ i ≠ 630 := by decide
+
+/-- An accumulator-chain register, nested either way. -/
+def accKeyB (k : RegKey) : Bool := k.1 == 3 && (accIdx.contains k.2 || accIdxM.contains k.2)
 
 /-- A chain register is none of the other kinds. -/
 theorem accKey_other {k : RegKey} (h : accKeyB k = true) :
     k ≠ (3, 668) ∧ k ≠ (3, 631) ∧ k ≠ (4, 60) ∧ addrKey k = false ∧ ktKey k = false := by
   obtain ⟨k1, k2⟩ := k
-  simp only [accKeyB, Bool.and_eq_true, beq_iff_eq, List.contains_iff_mem] at h
+  simp only [accKeyB, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, List.contains_iff_mem] at h
   obtain ⟨rfl, hm⟩ := h
-  obtain ⟨n1, n2, n3⟩ := accIdx_ne k2 hm
+  obtain ⟨n1, n2, n3⟩ := accIdx_ne k2 (List.mem_append.mpr hm)
   refine ⟨by simp [n1], by simp [n2], by simp, by simp [addrKey], ?_⟩
   simp [ktKey, n3]
+
+/-- The 64-bit registers the epilogue packs accumulator pairs into. -/
+def packKeyB (k : RegKey) : Bool := k.1 == 4 && 89 ≤ k.2 && k.2 ≤ 104
+
+/-- A packed pair of chains, each extended `m` times (the first left-nested when `b`); a constant
+(before the epilogue) stays. -/
+def valExt (b : Bool) (m : Nat) (x : SymTerm) : Option SymTerm :=
+  match x with
+  | .const z => some (.const z)
+  | .app2 (.pack q) X1 X2 =>
+    if IsAcc X1 && IsAcc X2 then
+      match accExtB b m X1, accExt m X2 with
+      | some Y1, some Y2 => some (.app2 (.pack q) Y1 Y2)
+      | _, _ => none
+    else none
+  | _ => none
+
+theorem isAcc_extB {b : Bool} {m : Nat} {x y : SymTerm} (hx : IsAcc x = true) (h : accExtB b m x = some y) :
+    IsAcc y = true := by
+  obtain ⟨f, p, q, rfl⟩ : ∃ f p q, x = .app2 f p q := by
+    cases x <;> simp [IsAcc] at hx; exact ⟨_, _, _, rfl⟩
+  obtain ⟨p', q', rfl⟩ := accExtB_head h
+  cases f <;> simp_all [IsAcc]
+
+theorem isAcc_ext {m : Nat} {x y : SymTerm} (hx : IsAcc x = true) (h : accExt m x = some y) : IsAcc y = true :=
+  isAcc_extB (b := false) hx h
+
+theorem accExtB_comp' {b : Bool} {m : Nat} {x y z : SymTerm} (hx : IsAcc x = true) (h1 : accExtB b 1 x = some y)
+    (h2 : accExtB b m y = some z) : accExtB b (m + 1) x = some z := by
+  obtain ⟨f, p, q, rfl⟩ : ∃ f p q, x = .app2 f p q := by
+    cases x <;> simp [IsAcc] at hx; exact ⟨_, _, _, rfl⟩
+  exact accExtB_comp h1 h2
+
+theorem accExt_comp' {m : Nat} {x y z : SymTerm} (hx : IsAcc x = true) (h1 : accExt 1 x = some y)
+    (h2 : accExt m y = some z) : accExt (m + 1) x = some z :=
+  accExtB_comp' (b := false) hx h1 h2
+
+theorem valExt_comp {b : Bool} {m : Nat} {x y z : SymTerm} (h1 : valExt b 1 x = some y)
+    (h2 : valExt b m y = some z) : valExt b (m + 1) x = some z := by
+  unfold valExt at h1
+  split at h1
+  · simp only [Option.some.injEq] at h1; subst h1
+    simpa [valExt] using h2
+  · rename_i q X1 X2
+    split_ifs at h1 with hc
+    simp only [Bool.and_eq_true] at hc
+    split at h1
+    · rename_i Y1 Y2 e1 e2
+      simp only [Option.some.injEq] at h1; subst h1
+      unfold valExt at h2
+      have hy : IsAcc Y1 && IsAcc Y2 := by simp [isAcc_extB hc.1 e1, isAcc_ext hc.2 e2]
+      simp only [hy, if_true] at h2
+      split at h2
+      · rename_i Z1 Z2 f1 f2
+        simp only [Option.some.injEq] at h2; subst h2
+        simp only [valExt, hc.1, hc.2, Bool.and_self, if_true, accExtB_comp' hc.1 e1 f1, accExt_comp' hc.2 e2 f2]
+      · cases h2
+    · cases h1
+  · cases h1
 
 end Sol.TcAnyM

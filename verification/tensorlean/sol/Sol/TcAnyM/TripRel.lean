@@ -45,7 +45,8 @@ def KeyRel (m : Nat) (k : RegKey) (x y : SymTerm) : Prop :=
     Sol.TcKS.GemmRunG.uniP x = x ∧ Sol.TcKS.GemmRunG.uniP y = y
   else if ktKey k then ktMap m k x = some y ∧
     Sol.TcKS.GemmRunG.uniP x = x ∧ Sol.TcKS.GemmRunG.uniP y = y
-  else if accKeyB k then IsAcc x = true ∧ accExt m x = some y
+  else if accKeyB k then IsAcc x = true ∧ accExtB (mirB k.2) m x = some y
+  else if packKeyB k then valExt (k.2 % 2 == 1) m x = some y
   else if IsAcc x then IsAcc y = true
   else y = rn (ρL (768 * m)) x
 
@@ -53,6 +54,34 @@ def KeyRel (m : Nat) (k : RegKey) (x y : SymTerm) : Prop :=
 def TripRel (m : Nat) (a b : PureRegs) : Prop :=
   a.base = b.base ∧ a.entries.map (·.1) = b.entries.map (·.1) ∧
     ∀ τ i, KeyRel m (tyCode τ, i) (a.get τ i) (b.get τ i)
+
+open Sol.TcKS.GemmRunG in
+theorem uniP_pack_acc {q : PackTy} {X1 X2 : SymTerm} (h : IsAcc X1 = true) :
+    uniP (.app2 (.pack q) X1 X2) = .app2 (.pack q) X1 X2 := by
+  obtain ⟨f, p, q', rfl⟩ : ∃ f p q, X1 = .app2 f p q := by
+    cases X1 <;> simp [IsAcc] at h; exact ⟨_, _, _, rfl⟩
+  cases f <;> simp only [IsAcc, reduceCtorEq] at h
+  rename_i op mods t
+  have e : ∀ C, Sol.Tc.Poly.pev C (.app2 (.pack q) (.app2 (.fbin op mods t) p q') X2) = none := by
+    intro C
+    have h0 := pev_fbin C op mods t p q'
+    rw [Sol.Tc.Poly.pev, h0]; rfl
+  exact uniP_of_pev_none (e _) (e _)
+
+open Sol.TcKS.GemmRunG in
+theorem valExt_fix {b : Bool} {m : Nat} {x y : SymTerm} (h : valExt b m x = some y) : uniP x = x ∧ uniP y = y := by
+  unfold valExt at h
+  split at h
+  · simp only [Option.some.injEq] at h; subst h; exact ⟨rfl, rfl⟩
+  · rename_i q X1 X2
+    split_ifs at h with hc
+    simp only [Bool.and_eq_true] at hc
+    split at h
+    · rename_i Y1 Y2 e1 e2
+      simp only [Option.some.injEq] at h; subst h
+      exact ⟨uniP_pack_acc hc.1, uniP_pack_acc (isAcc_extB hc.1 e1)⟩
+    · cases h
+  · cases h
 
 open Sol.TcKS.GemmRunG in
 theorem keyRel_uniP {m : Nat} {k : RegKey} {x y : SymTerm} (h : KeyRel m k x y) : KeyRel m k (uniP x) (uniP y) := by
@@ -66,13 +95,12 @@ theorem keyRel_uniP {m : Nat} {k : RegKey} {x y : SymTerm} (h : KeyRel m k x y) 
   · obtain ⟨hm, hux, huy⟩ := h
     exact ⟨by rw [hux, huy, hm], by rw [hux, hux], by rw [huy, huy]⟩
   · obtain ⟨hax, he⟩ := h
-    have hy : IsAcc y = true := by
-      obtain ⟨f, p, q, rfl⟩ : ∃ f p q, x = .app2 f p q := by
-        cases x <;> simp [IsAcc] at hax; exact ⟨_, _, _, rfl⟩
-      obtain ⟨p', q', rfl⟩ := accExt_head he
-      cases f <;> simp_all [IsAcc]
+    have hy : IsAcc y = true := isAcc_extB hax he
     rw [uniP_acc hax, uniP_acc hy]
     exact ⟨hax, he⟩
+  · obtain ⟨e1, e2⟩ := valExt_fix h
+    rw [e1, e2]; exact h
+
   all_goals first
     | (rw [h, uniP_rn]; done)
     | (simp only [isAcc_uniP] at *; simp_all)
@@ -93,12 +121,12 @@ theorem tripRel_mapRegs {m : Nat} {a b : PureRegs} (h : TripRel m a b) :
     exact keyRel_uniP hri
 
 /-- A register the relation treats by renaming: not a shifted, address, K-term or chain register. -/
-def PlainKeyM (k : RegKey) : Prop := PlainKey k ∧ accKeyB k = false
+def PlainKeyM (k : RegKey) : Prop := PlainKey k ∧ accKeyB k = false ∧ packKeyB k = false
 
 theorem keyRel_plain {m : Nat} {k : RegKey} (hk : PlainKeyM k) (v : SymTerm) : KeyRel m k v (rn (ρL (768 * m)) v) := by
-  obtain ⟨⟨h1, h2, h3, h4, h5⟩, h6⟩ := hk
+  obtain ⟨⟨h1, h2, h3, h4, h5⟩, h6, h7⟩ := hk
   unfold KeyRel
-  simp only [h1, h2, h3, h4, h5, h6, if_false, Bool.false_eq_true, isAcc_rn]
+  simp only [h1, h2, h3, h4, h5, h6, h7, if_false, Bool.false_eq_true, isAcc_rn]
   split_ifs <;> trivial
 
 theorem tripRel_set {m : Nat} {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i))

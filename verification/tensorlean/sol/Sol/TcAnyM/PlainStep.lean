@@ -1,5 +1,6 @@
 import Sol.TcAnyM.TripRel
 import Sol.TcAny.Local
+import Sol.TcAnyM.Local2
 
 /-! # A plain instruction keeps the three-trip relation
 
@@ -73,13 +74,57 @@ theorem plain_stepInstr {a b : PureRegs} (h : TripRel m a b) (hbase : rn (ρL (7
   simp only [Option.map_some] at hR
   have hag : AgreeOn i.srcs (rnR (ρL (768 * m)) a) b := by
     intro p hp
-    obtain ⟨⟨⟨h1, h2, h3, h4⟩, h6⟩, hacc⟩ := hsrc p hp
+    obtain ⟨⟨⟨h1, h2, h3, h4⟩, h6, h7⟩, hacc⟩ := hsrc p hp
     have := hr p.1 p.2
     unfold KeyRel at this
-    simp only [h1, h2, h3, h4, h6, hacc, if_false, Bool.false_eq_true] at this
+    simp only [h1, h2, h3, h4, h6, h7, hacc, if_false, Bool.false_eq_true] at this
     rw [get_rn hL.initReg, this]
   have hbs : (rnR (ρL (768 * m)) a).base = b.base := by simp only [rnR]; rw [hbase, hb]
   obtain ⟨W, hW1, hW2, hW3⟩ := pureStepInstr_local hk hbs hag hR
+  refine ⟨_, _, hW2, ⟨?_, ?_, ?_⟩, by simp⟩
+  · have e := congrArg PureRegs.base hW1
+    rw [setAll_base] at e
+    simp only [rnR, hbase] at e
+    rw [setAll_base, ← hb]
+    exact rn_inj hL.inj (e.trans hbase.symm)
+  · have e := congrArg (fun x : PureRegs => x.entries.map (·.1)) hW1
+    simp only [keys_rnR] at e
+    rw [e]
+    exact keys_setAll (by rw [keys_rnR, hks]) W
+  · intro τ j
+    by_cases hin : (tyCode τ, j) ∈ wkeys W
+    · rw [← get_setAll_in (rnR (ρL (768 * m)) a) b W τ j hin, ← hW1, get_rn hL.initReg]
+      obtain ⟨w, hw, hwk⟩ := List.mem_map.mp hin
+      have hp := hdst _ (hW3 w hw)
+      rw [hwk] at hp
+      exact keyRel_plain hp _
+    · rw [get_setAll_out b W τ j hin]
+      have e : (rnR (ρL (768 * m)) a').get τ j = (setAll (rnR (ρL (768 * m)) a) W).get τ j := by rw [hW1]
+      rw [get_setAll_out _ W τ j hin, get_rn hL.initReg, get_rn hL.initReg] at e
+      rw [rn_inj hL.inj e]
+      exact hr τ j
+
+theorem plain_stepInstr2 {a b : PureRegs} (h : TripRel m a b) (hbase : rn (ρL (768 * m)) a.base = a.base)
+    {block : Dim3} {ps : List ParamSpec} {D : Bool} {i : Instr} (hk : LocKind2 i)
+    (hsrc : ∀ p ∈ i.srcs, PlainKeyM (tyCode p.1, p.2) ∧ IsAcc (a.get p.1 p.2) = false)
+    (hdst : ∀ p ∈ i.dsts, PlainKeyM (tyCode p.1, p.2))
+    {a' : PureRegs} {rs : List Reconstruct.StmtCert.SymGlobalRead}
+    (ha : pureStepInstr block ps a i D = some (a', rs)) :
+    ∃ b' rs', pureStepInstr block ps b i D = some (b', rs') ∧ TripRel m a' b' ∧ rs'.isEmpty = rs.isEmpty := by
+  have hL := ρL_loopRn (d := 768 * m) (by omega)
+  obtain ⟨hb, hks, hr⟩ := h
+  have hR := pureStepInstr_rn hL block ps a i D
+  rw [ha] at hR
+  simp only [Option.map_some] at hR
+  have hag : AgreeOn i.srcs (rnR (ρL (768 * m)) a) b := by
+    intro p hp
+    obtain ⟨⟨⟨h1, h2, h3, h4⟩, h6, h7⟩, hacc⟩ := hsrc p hp
+    have := hr p.1 p.2
+    unfold KeyRel at this
+    simp only [h1, h2, h3, h4, h6, h7, hacc, if_false, Bool.false_eq_true] at this
+    rw [get_rn hL.initReg, this]
+  have hbs : (rnR (ρL (768 * m)) a).base = b.base := by simp only [rnR]; rw [hbase, hb]
+  obtain ⟨W, hW1, hW2, hW3⟩ := pureStepInstr_local2 hk hbs hag hR
   refine ⟨_, _, hW2, ⟨?_, ?_, ?_⟩, by simp⟩
   · have e := congrArg PureRegs.base hW1
     rw [setAll_base] at e
@@ -119,19 +164,19 @@ theorem tripRel_setAcc {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} 
   split
   · rename_i he
     rw [beq_iff_eq.mp he]
-    obtain ⟨⟨h1, h2, h3, h4⟩, h6⟩ := hk
+    obtain ⟨⟨h1, h2, h3, h4⟩, h6, h7⟩ := hk
     unfold KeyRel
-    simp only [h1, h2, h3, h4, h6, ha, hb, if_false, if_true, Bool.false_eq_true]
+    simp only [h1, h2, h3, h4, h6, h7, ha, hb, if_false, if_true, Bool.false_eq_true]
   · exact hr τ' j
 
 /-- A plain register of `a` and its partner in `b`: renamed, or both accumulators. -/
 theorem plain_get {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {i : Nat} (hk : PlainKeyM (tyCode τ, i)) :
     (IsAcc (a.get τ i) = true ∧ IsAcc (b.get τ i) = true) ∨
       (IsAcc (a.get τ i) = false ∧ b.get τ i = rn (ρL (768 * m)) (a.get τ i)) := by
-  obtain ⟨⟨h1, h2, h3, h4⟩, h6⟩ := hk
+  obtain ⟨⟨h1, h2, h3, h4⟩, h6, h7⟩ := hk
   have := h.2.2 τ i
   unfold KeyRel at this
-  simp only [h1, h2, h3, h4, h6, if_false, Bool.false_eq_true] at this
+  simp only [h1, h2, h3, h4, h6, h7, if_false, Bool.false_eq_true] at this
   cases hacc : IsAcc (a.get τ i)
   · simp only [hacc, Bool.false_eq_true, if_false] at this; exact Or.inr ⟨rfl, this⟩
   · simp only [hacc, if_true] at this; exact Or.inl ⟨rfl, this⟩

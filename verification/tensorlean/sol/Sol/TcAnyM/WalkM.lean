@@ -20,15 +20,16 @@ variable {m M : Nat}
 
 /-- Any of the instruction checks. -/
 def instrOKM (a : PureRegs) (gi : GInstr) : Bool :=
-  posOKM a gi || accStepOK a gi || ktIncOK a gi || kt45OK a gi || kt43OK a gi
+  posOKM a gi || accStepOK a gi || accStepROK a gi || ktIncOK a gi || kt45OK a gi || kt43OK a gi
 
 theorem instrOKM_sound {a : PureRegs} {gi : GInstr} (hok : instrOKM a gi = true) (hM : Mroom M) (hm : m ≤ Mmax)
     {b : PureRegs} (h : TripRel m a b) {r : PureExecResult} (ha : iexX M a gi = some r) :
     ∃ r', iexX M b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
   simp only [instrOKM, Bool.or_eq_true] at hok
-  rcases hok with (((hk | hk) | hk) | hk) | hk
+  rcases hok with ((((hk | hk) | hk) | hk) | hk) | hk
   · exact posOKM_sound hk hM hm h ha
   · exact accStepOK_sound hk h ha
+  · exact accStepROK_sound hk h ha
   · exact ktIncOK_sound hk h ha
   · exact kt45OK_sound hk h ha
   · exact kt43OK_sound hk hm h ha
@@ -42,7 +43,8 @@ theorem guardOK_soundM {T : Nat} {a b : PureRegs} {g : Guard} (hok : guardOK a g
   have hL := ρL_loopRn (d := 768 * m) (by omega)
   simp only [guardOK, Bool.and_eq_true, Bool.not_eq_true'] at hok
   have hg : b.get .pred g.pred.idx = rn (ρL (768 * m)) (a.get .pred g.pred.idx) :=
-    get_rn_of_plain h ⟨plainKey_of hok.1, by simp [accKeyB, show tyCode Ty.pred = 0 from rfl]⟩ hok.2
+    get_rn_of_plain h ⟨plainKey_of hok.1, by simp [accKeyB, show tyCode Ty.pred = 0 from rfl],
+      by simp [packKeyB, show tyCode Ty.pred = 0 from rfl]⟩ hok.2
   have : b.guard g = rn (ρL (768 * m)) (a.guard g) := by
     simp only [PureRegs.guard, hg, pureMk1_eq]
     split_ifs <;> simp [rn_mk1 hL.inj]

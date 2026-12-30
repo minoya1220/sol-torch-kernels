@@ -13,11 +13,11 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.SymTerm PtxSem.Symbolic.Re
 open PtxSem.Symbolic.Reconstruct.StepVal Sol.Tc.SymTc Sol.TcKS.GemmRunG
 
 /-- A plain key, as a Boolean: not shifted, address, K-term or chain. -/
-def plainKeyBM (k : RegKey) : Bool := plainKeyB k && !accKeyB k
+def plainKeyBM (k : RegKey) : Bool := plainKeyB k && !accKeyB k && !packKeyB k
 
 theorem plainKeyM_of {k : RegKey} (h : plainKeyBM k = true) : PlainKeyM k := by
   simp only [plainKeyBM, Bool.and_eq_true, Bool.not_eq_true'] at h
-  exact ⟨plainKey_of h.1, h.2⟩
+  exact ⟨plainKey_of h.1.1, h.1.2, h.2⟩
 
 def srcsPlainBM (a : PureRegs) (l : List (Ty × Nat)) : Bool :=
   l.all fun p => plainKeyBM (tyCode p.1, p.2) && !IsAcc (a.get p.1 p.2)
@@ -47,6 +47,22 @@ theorem ordOKM_sound {a : PureRegs} {gi : GInstr} (hok : ordOKM a gi = true) {b 
   apply Sol.TcAnyM.iex_sim_ordinary hg (locKind_of hk) _ ha
   intro a' rs has
   obtain ⟨b', rs', hb', hr, -⟩ := Sol.TcAnyM.plain_stepInstr h (Sol.TcAnyM.rn_fix_any hb _) (locKind_of hk)
+    (srcsPlainM_of hs) (dstsPlainM_of hd) has
+  exact ⟨b', rs', hb', hr⟩
+
+/-- Shape 1b: a conversion, predicate operation or low multiply-add on plain registers. -/
+def ord2OKM (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && locKind2B gi.instr && srcsPlainBM a gi.instr.srcs && dstsPlainBM gi.instr.dsts &&
+    symTermEq (rn (ρL 768) a.base) a.base
+
+theorem ord2OKM_sound {a : PureRegs} {gi : GInstr} (hok : ord2OKM a gi = true) {b : PureRegs} (h : TripRel m a b)
+    {r : PureExecResult} (ha : iexX M a gi = some r) :
+    ∃ r', iexX M b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  simp only [ord2OKM, Bool.and_eq_true, Option.isNone_iff_eq_none, symTermEq_eq_beq, beq_iff_eq] at hok
+  obtain ⟨⟨⟨⟨hg, hk⟩, hs⟩, hd⟩, hb⟩ := hok
+  apply Sol.TcAnyM.iex_sim_ordinary2 hg (locKind2_of hk) _ ha
+  intro a' rs has
+  obtain ⟨b', rs', hb', hr, -⟩ := Sol.TcAnyM.plain_stepInstr2 h (Sol.TcAnyM.rn_fix_any hb _) (locKind2_of hk)
     (srcsPlainM_of hs) (dstsPlainM_of hd) has
   exact ⟨b', rs', hb', hr⟩
 
@@ -155,12 +171,17 @@ theorem constOp_sound {a b : PureRegs} (h : TripRel m a b) {τ : Ty} {y : Operan
     · rename_i k' hk; simp only [Option.some.injEq] at hy; subst hy
       have hn : IsAcc (a.get τ ry.idx) = false := by rw [hk]; rfl
       refine ⟨hk, ?_⟩
+      have hr := h.2.2 τ ry.idx
+      obtain ⟨h1, h2, h3, h4, h5⟩ := plainKey_of hp
       cases hc : accKeyB (tyCode τ, ry.idx)
-      · have hpm : PlainKeyM (tyCode τ, ry.idx) := ⟨plainKey_of hp, hc⟩
-        simp only [Sol.TcAnyM.opnd_reg, Sol.TcAnyM.get_rn_of_plain h hpm hn, hk, rn_const]
-      · have hr := h.2.2 τ ry.idx
-        obtain ⟨h1, h2, h3, h4, h5⟩ := plainKey_of hp
-        unfold KeyRel at hr
+      · cases hc2 : packKeyB (tyCode τ, ry.idx)
+        · have hpm : PlainKeyM (tyCode τ, ry.idx) := ⟨plainKey_of hp, hc, hc2⟩
+          simp only [Sol.TcAnyM.opnd_reg, Sol.TcAnyM.get_rn_of_plain h hpm hn, hk, rn_const]
+        · unfold KeyRel at hr
+          simp only [h1, h2, h3, h4, h5, hc, hc2, if_false, if_true, Bool.false_eq_true, hk, valExt,
+            Option.some.injEq] at hr
+          simp only [Sol.TcAnyM.opnd_reg, ← hr]
+      · unfold KeyRel at hr
         simp only [h1, h2, h3, h4, h5, hc, if_false, if_true, Bool.false_eq_true, hn] at hr
         exact absurd hr.1 (by simp)
     · cases hy
