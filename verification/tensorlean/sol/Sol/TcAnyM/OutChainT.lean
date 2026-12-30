@@ -220,7 +220,8 @@ theorem outShape_of {T0 : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : outShape
 chains over the products of four sites at one element, at occurrences `T0 + 3 m - 1` down to `0`. -/
 theorem stwExt_canon {T0 m : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) {s : Nat} {A V : SymTerm}
     (h : (stwExt m (stwOf T0)).lookup s = some (A, V)) :
-    ∃ q p1 p2, p1.ok = true ∧ p2.ok = true ∧ p2.b = false ∧ V = packV q p1 p2 (T0 + 3 * m) := by
+    ∃ q p1 p2, p1.ok = true ∧ p2.ok = true ∧ p2.b = false ∧ V = packV q p1 p2 (T0 + 3 * m) ∧
+      ∃ V0, (stwOf T0).lookup s = some (A, V0) ∧ readV V0 = some (q, p1, p2) := by
   obtain ⟨A0, V0, h0, rfl, rfl⟩ : ∃ A0 V0, (stwOf T0).lookup s = some (A0, V0) ∧ A0 = A ∧ extV m V0 = V := by
     generalize stwOf T0 = l at h
     induction l with
@@ -238,10 +239,10 @@ theorem stwExt_canon {T0 m : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) {s : Na
   have hall := List.all_eq_true.mp (outShape_of hT0) _ (lookup_memQ h0)
   simp only at hall
   split at hall
-  · rename_i q p1 p2 _
+  · rename_i q p1 p2 hrd
     simp only [Bool.and_eq_true, Bool.not_eq_true', symTermEq_iff] at hall
     obtain ⟨⟨⟨⟨h1, h2⟩, hb⟩, hx⟩, he⟩ := hall
-    refine ⟨q, p1, p2, h1, h2, hb, ?_⟩
+    refine ⟨q, p1, p2, h1, h2, hb, ?_, V0, h0, hrd⟩
     rw [he] at hx ⊢
     exact extV_pack h1 h2 hb (by rcases hT0 with rfl | rfl | rfl <;> omega) hx m
   · cases hall
