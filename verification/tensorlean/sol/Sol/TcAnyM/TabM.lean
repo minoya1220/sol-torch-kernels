@@ -102,4 +102,23 @@ theorem cpaX_perN {M : Nat} : ∀ (m : Nat) {s n : Nat} {D S : SymTerm} {z : Int
       push_cast; ring
     · cases hSm
 
+
+/-- A term the renaming by 768 places leaves alone holds no moved value, so every renaming leaves it. -/
+theorem rn_fix_any {x : SymTerm} (h : rn (ρL 768) x = x) (d : Nat) : rn (ρL d) x = x := by
+  induction x with
+  | const z => rfl
+  | unknown => rfl
+  | var v =>
+    cases v with
+    | warpValue s p mm =>
+      simp only [rn, ρL, SymTerm.var.injEq, Var.warpValue.injEq] at h ⊢
+      by_cases hm : movedW s p
+      · simp only [hm, if_true] at h; omega
+      · simp [hm]
+    | _ => rfl
+  | app1 f a ih => simp only [rn, SymTerm.app1.injEq, true_and] at h ⊢; exact ih h
+  | app2 f a b iha ihb => simp only [rn, SymTerm.app2.injEq, true_and] at h ⊢; exact ⟨iha h.1, ihb h.2⟩
+  | app3 f a b c iha ihb ihc =>
+    simp only [rn, SymTerm.app3.injEq, true_and] at h ⊢; exact ⟨iha h.1, ihb h.2.1, ihc h.2.2⟩
+
 end Sol.TcAnyM
