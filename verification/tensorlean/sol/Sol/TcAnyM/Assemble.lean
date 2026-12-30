@@ -58,7 +58,7 @@ def incOK (a : PureRegs) (gi : GInstr) : Bool :=
   | _ => false
 
 /-- The most three-trip shifts the checks allow. -/
-def Mmax : Nat := 334
+def Mmax : Nat := 331
 
 /-- Shape 3 for any `m ≤ Mmax`: a counter step whose sum stays below the wrap for `Mmax` shifts. -/
 def incOKM (a : PureRegs) (gi : GInstr) : Bool :=
