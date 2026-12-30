@@ -128,12 +128,12 @@ theorem binOK_sound {a : PureRegs} {gi : GInstr} (hok : binOK a gi = true) {b : 
 /-- A guard whose decision on the image three trips on is the same. -/
 def ktGuardOK (a : PureRegs) (g : Guard) : Bool :=
   match imgKey (tyCode .pred, g.pred.idx) (a.get .pred g.pred.idx) with
-  | some w => (decK 16 (a.guard g)).isSome &&
-      decK 16 (a.guard g) == decK 16 (if g.neg then pureMk1 .pnot w else w)
+  | some w => (decS 16 (a.guard g)).isSome &&
+      decS 16 (a.guard g) == decS 16 (if g.neg then pureMk1 .pnot w else w)
   | none => false
 
 theorem ktGuardOK_sound {a b : PureRegs} {g : Guard} (hok : ktGuardOK a g = true) (h : TripRel a b) :
-    decK 16 (a.guard g) = decK 16 (b.guard g) := by
+    decS 16 (a.guard g) = decS 16 (b.guard g) := by
   unfold ktGuardOK at hok
   split at hok
   · rename_i w hw

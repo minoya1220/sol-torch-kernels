@@ -6,7 +6,7 @@ open Sol.TcAny Sol.TcAnyS Sol.TcKS.GemmRunG Sol.Tc.SymTc
 set_option maxRecDepth 100000
 
 /-- The state at step 4134. -/
-def s4134 : CSt := (cstepN Sol.Tc.Gemm.body iex (decK 16) 134 (ck 20)).getD cs0
+def s4134 : CSt := (cstepN Sol.Tc.Gemm.body iex (decS 16) 134 (ck 20)).getD cs0
 
 set_option maxHeartbeats 0 in
 theorem base_ok : (decide ((ck 12).fr = s4134.fr) && (ck 12).exited == s4134.exited &&

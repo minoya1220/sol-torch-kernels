@@ -16,7 +16,7 @@ def guardOK (a : PureRegs) (g : Guard) : Bool :=
   plainKeyB (tyCode .pred, g.pred.idx) && !IsAcc (a.get .pred g.pred.idx)
 
 theorem guardOK_sound {a b : PureRegs} {g : Guard} (hok : guardOK a g = true) (h : TripRel a b) :
-    (decK 16) (a.guard g) = (decK 16) (b.guard g) := by
+    (decS 16) (a.guard g) = (decS 16) (b.guard g) := by
   have hL := ρL_loopRn (d := 768) (by norm_num)
   simp only [guardOK, Bool.and_eq_true, Bool.not_eq_true'] at hok
   have hg : b.get .pred g.pred.idx = rn (ρL 768) (a.get .pred g.pred.idx) :=
@@ -24,7 +24,7 @@ theorem guardOK_sound {a b : PureRegs} {g : Guard} (hok : guardOK a g = true) (h
   have : b.guard g = rn (ρL 768) (a.guard g) := by
     simp only [PureRegs.guard, hg, pureMk1_eq]
     split_ifs <;> simp [rn_mk1 hL.inj]
-  rw [this, decK_rn _ 16]
+  rw [this, decS_rn _ 16]
 
 /-- The check at one state. -/
 def stepOKAt (c : CSt) : Bool :=
@@ -38,13 +38,13 @@ def stepOKAt (c : CSt) : Bool :=
 /-- `n` checked steps from `a` reach `b`. -/
 def walkOK : Nat → CSt → CSt → Bool
   | 0, a, b => cstEq a b
-  | n + 1, a, b => stepOKAt a && match ctstep Sol.Tc.Gemm.body iex (decK 16) a with
+  | n + 1, a, b => stepOKAt a && match ctstep Sol.Tc.Gemm.body iex (decS 16) a with
     | some (a', _) => walkOK n a' b
     | none => false
 
 theorem walkOK_sound : ∀ {n : Nat} {a b : CSt}, walkOK n a b = true →
-    cstepN Sol.Tc.Gemm.body iex (decK 16) n a = some b ∧
-      ∀ m < n, ∀ c, cstepN Sol.Tc.Gemm.body iex (decK 16) m a = some c → stepOKAt c = true
+    cstepN Sol.Tc.Gemm.body iex (decS 16) n a = some b ∧
+      ∀ m < n, ∀ c, cstepN Sol.Tc.Gemm.body iex (decS 16) m a = some c → stepOKAt c = true
   | 0, a, b, h => by
     simp only [walkOK] at h
     exact ⟨by rw [cstEq_eq h]; rfl, fun m hm => absurd hm (Nat.not_lt_zero _)⟩
@@ -84,7 +84,7 @@ theorem iexSimW_ok : IexSimW TripRel iex Sol.Tc.Gemm.body Wok := by
   simp only [Wok, stepOKAt, Bool.not_false, Bool.true_and, hf] at hW
   exact posOK_sound hW hR ha
 
-theorem decSimW_ok : DecSimW TripRel (decK 16) Sol.Tc.Gemm.body Wok := by
+theorem decSimW_ok : DecSimW TripRel (decS 16) Sol.Tc.Gemm.body Wok := by
   intro f k a b g s₁ s₂ hW hf hR
   simp only [Wok, stepOKAt, Bool.not_false, Bool.true_and, hf] at hW
   exact guardOK_sound hW hR
@@ -92,7 +92,7 @@ theorem decSimW_ok : DecSimW TripRel (decK 16) Sol.Tc.Gemm.body Wok := by
 /-- The trip lemma from a checked run: if `n` checked steps take `a` to `a'` and `b` is related to `a`,
 then `n` steps from `b` reach a state related to `a'`. -/
 theorem trip_of_walk {n : Nat} {a a' b : CSt} (hw : walkOK n a a' = true) (h : CRel TripRel a b) :
-    ∃ b', cstepN Sol.Tc.Gemm.body iex (decK 16) n b = some b' ∧ CRel TripRel a' b' := by
+    ∃ b', cstepN Sol.Tc.Gemm.body iex (decS 16) n b = some b' ∧ CRel TripRel a' b' := by
   obtain ⟨hN, hW⟩ := walkOK_sound hw
   exact cstepN_simW iexSimW_ok decSimW_ok n hW h hN
 

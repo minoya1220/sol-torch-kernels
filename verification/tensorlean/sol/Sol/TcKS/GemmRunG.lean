@@ -222,3 +222,14 @@ def decK (T : Nat) (g : SymTerm) : Option Bool :=
   | none => none
 
 end Sol.TcKS.GemmRunG
+
+namespace Sol.TcKS.GemmRunG
+
+/-- Branch decisions for `T` k-tiles that use the tile count only where the symbolic decision
+(K a symbol) can't decide: the loop guard and the copy-issue test. -/
+def decS (T : Nat) (g : SymTerm) : Option Bool :=
+  match decAllG g with
+  | some b => some b
+  | none => decK T g
+
+end Sol.TcKS.GemmRunG

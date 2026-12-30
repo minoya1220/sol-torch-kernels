@@ -16,7 +16,7 @@ theorem walk_trip2 : walkOK 578 (ck 12) s2978 = true := by
   rw [show 200 + 200 + 178 = 578 from rfl] at h
   exact h
 
-theorem trip_KS : ∃ b', cstepN Sol.Tc.Gemm.body iex (decK 16) 578 s4134 = some b' ∧ CRel TripRel s2978 b' :=
+theorem trip_KS : ∃ b', cstepN Sol.Tc.Gemm.body iex (decS 16) 578 s4134 = some b' ∧ CRel TripRel s2978 b' :=
   trip_of_walk walk_trip2 base_rel
 
 end Sol.TcAnyS.K

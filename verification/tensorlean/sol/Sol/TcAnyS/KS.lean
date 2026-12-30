@@ -157,4 +157,9 @@ open Sol.TcKS.GemmRunG in
 theorem decK_rn (d T : Nat) (g : SymTerm) : decK T (rn (ρL d) g) = decK T g := by
   simp only [decK, decOfK_rn]
 
+
+open Sol.TcKS.GemmRunG in
+theorem decS_rn (d T : Nat) (g : SymTerm) : decS T (rn (ρL d) g) = decS T g := by
+  simp only [decS, decAllG_rn, decK_rn]
+
 end Sol.TcAnyS

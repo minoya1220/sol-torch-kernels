@@ -36,7 +36,7 @@ def DL : ExecCfg := { packD := true, shfls := shflsL }
 
 /-- One instruction of the trace: the proved executor with the recorded tables. -/
 def iex (pr : PureRegs) (gi : GInstr) : Option PureExecResult :=
-  pathExecT 0 DL TL block ps rmG (decK 16) pr (.instr gi)
+  pathExecT 0 DL TL block ps rmG (decS 16) pr (.instr gi)
 
 /-- The trace's start: the body, the initial registers. -/
 def s0 : TSt := ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩
@@ -44,7 +44,7 @@ def s0 : TSt := ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩
 /-- `f` steps of the trace from `s` (`none` if it ends sooner). -/
 def stepN : Nat → TSt → Option TSt
   | 0, s => some s
-  | f + 1, s => match tstep iex (decK 16) s with
+  | f + 1, s => match tstep iex (decS 16) s with
     | some (s', _) => stepN f s'
     | none => none
 
@@ -60,7 +60,7 @@ def stretch : Nat := 200
 /-- States every `stretch` steps from `s`, `m` of them. -/
 def ckFrom : Nat → CSt → List CSt
   | 0, _ => []
-  | m + 1, s => s :: ckFrom m ((cstepN Sol.Tc.Gemm.body iex (decK 16) stretch s).getD s)
+  | m + 1, s => s :: ckFrom m ((cstepN Sol.Tc.Gemm.body iex (decS 16) stretch s).getD s)
 
 set_option maxRecDepth 200000 in
 -- The trace's states at steps 0, 200, ..., 3200, recorded from one run.
