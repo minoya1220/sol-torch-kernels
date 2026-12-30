@@ -165,7 +165,7 @@ theorem cpa_cellsT (i : Fin 128) {k : Nat} {s : TSt} {gi : GInstr} {rest : List 
       ∀ j < 8, (vecCellTerm St ⟨.b, .w16⟩ j).evalVal (envT L M₀ c M T T0 m i) M₀ =
         some (.int ((srcQ L M₀ c M T i k : ℤ) + 2 * j)) := by
   obtain ⟨hq, hn, hsrc⟩ := cpa_stepT (𝕜 := 𝕜) hM hT0 hm hT h4 hs hc hocc hcp hl
-  obtain ⟨v, hv, h0, h1, -, hcell⟩ := cell_valT hF hz h9 hok M₀ c M T0 m i hl (by unfold Nmx; omega)
+  obtain ⟨v, hv, h0, h1, -, -, hcell⟩ := cell_valT hF hz h9 hok M₀ c M T0 m i hl (by unfold Nmx; omega)
   obtain ⟨-, -, hmw, hf⟩ := cpaX_P M hl
   have hgr : St.evalVal (gridEnvV L 128 c i) M₀ = some (.int v) := by
     rw [← hv]
@@ -284,7 +284,7 @@ theorem hsal_okT (o : Fin 128) (q : Nat) (hq : IsCp T q) : srcQ L M₀ c M T o q
   obtain ⟨cp, hcpn, rfl⟩ := hq
   obtain ⟨s', n, D, S, z, hk, hl, -⟩ := cp_entry hM h9' h4 hcpn
   have hn := keyF_occ h4 hk
-  obtain ⟨v, hv, h0, -, h16, -⟩ := cell_valT hF hz h9 hok M₀ c M T0 m o hl (by unfold Nmx; omega)
+  obtain ⟨v, hv, h0, -, h16, -, -⟩ := cell_valT hF hz h9 hok M₀ c M T0 m o hl (by unfold Nmx; omega)
   obtain ⟨-, -, hmw, hf⟩ := cpaX_P M hl
   have hgr : S.evalVal (gridEnvV L 128 c o) M₀ = some (.int v) := by
     rw [← hv]

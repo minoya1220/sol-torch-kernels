@@ -30,11 +30,30 @@ def shapeOK (S : SymTerm) (n : Nat) : Bool :=
       c % 16 == 0
   | _ => true
 
+/-- The A tensor's end, `pA + 2 M K Z` bytes, and the B tensor's. -/
+def endA : Poly := add (scale 16 (atom 4)) (scale 8192 (mul (mul mP zP) (add (const 3) (atom 9))))
+def endB : Poly := add (scale 16 (atom 5)) (scale 8192 (mul (mul nP zP) (add (const 3) (atom 9))))
+
+/-- The source at occurrence `n` in the A tensor: at least `pA`, and its copy `T - 3 - n` occurrences on
+(`128` bytes each) still below the end. -/
+def inAT (B : Nat → Nat) (p : Poly) (n : Nat) : Bool :=
+  decide (0 ≤ (ival B (sub p (scale 16 (atom 4)))).1) &&
+  decide (0 ≤ (ival B (sub endA (add p (add (scale 128 (atom 9)) (const (16 - 128 * (n : Int))))))).1)
+
+def inBT (B : Nat → Nat) (p : Poly) (n : Nat) : Bool :=
+  decide (0 ≤ (ival B (sub p (scale 16 (atom 5)))).1) &&
+  decide (0 ≤ (ival B (sub endB (add p (add (scale 128 (atom 9)) (const (16 - 128 * (n : Int))))))).1)
+
+/-- In A or B, as values. -/
+def inABv (a : Nat → Int) (v : Int) (n : Nat) : Prop :=
+  (16 * a 4 ≤ v ∧ v + 128 * a 9 + 16 - 128 * n ≤ eval a endA) ∨
+  (16 * a 5 ≤ v ∧ v + 128 * a 9 + 16 - 128 * n ≤ eval a endB)
+
 /-- A recorded source reads as a polynomial in every lane, within `[0, 2^61 + 128 n]`. -/
 def cellOK (Z B9 n : Nat) (S : SymTerm) : Bool :=
   (List.range 128).all (fun t => match pev (CZ Z B9 t) S with
     | some p => decide (0 ≤ (ival (BdZ Z B9) p).1) && decide ((ival (BdZ Z B9) p).2 ≤ Hc + 128 * n) &&
-        allDvd 16 p
+        allDvd 16 p && (inAT (BdZ Z B9) p n || inBT (BdZ Z B9) p n)
     | none => false) && shapeOK S n
 
 def cpaCellOK (Z B9 : Nat) : Bool := TL.cpa.all fun e => cellOK Z B9 e.1.2 e.2.2.1
@@ -44,7 +63,7 @@ def Nmx : Nat := 2 ^ 40
 
 /-- The copy table invariant at occurrence `n`. -/
 def cpaInv (Z B9 n : Nat) (e : SymTerm × SymTerm × Int) : Prop :=
-  n ≤ Nmx → (∀ t < 128, ∀ a, InB (BdZ Z B9) a → ∃ v, e.2.1.eval (ceG t a) = some v ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n ∧ v % 16 = 0) ∧
+  n ≤ Nmx → (∀ t < 128, ∀ a, InB (BdZ Z B9) a → ∃ v, e.2.1.eval (ceG t a) = some v ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n ∧ v % 16 = 0 ∧ inABv a v n) ∧
     shapeOK e.2.1 n = true ∧ e.2.1.mentions isWarpV = false
 
 /-- `extE_inv` with the occurrence. -/
@@ -91,22 +110,18 @@ theorem genTab_invN {α : Type} {base : List ((Nat × Nat) × α)} {sh : α → 
 /-- The check on entries `a` to `a + w - 1`. -/
 def cpaCellOKr (Z B9 a w : Nat) : Bool := ((TL.cpa.drop a).take w).all fun e => cellOK Z B9 e.1.2 e.2.2.1
 
-theorem split4 {α : Type} (f : α → Bool) (l : List α) (hl : l.length = 128)
-    (h0 : ((l.drop 0).take 32).all f = true) (h1 : ((l.drop 32).take 32).all f = true)
-    (h2 : ((l.drop 64).take 32).all f = true) (h3 : ((l.drop 96).take 32).all f = true) : l.all f = true := by
-  rw [List.all_eq_true] at *
+theorem split8 {α : Type} (f : α → Bool) (l : List α) (hl : l.length = 128)
+    (h : ∀ a < 8, ((l.drop (16 * a)).take 16).all f = true) : l.all f = true := by
+  rw [List.all_eq_true]
   intro x hx
   obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
-  rcases (by omega : i < 32 ∨ (32 ≤ i ∧ i < 64) ∨ (64 ≤ i ∧ i < 96) ∨ 96 ≤ i) with h | h | h | h
-  · exact h0 _ (List.mem_iff_getElem.mpr ⟨i, by simp; omega, by simp⟩)
-  · exact h1 _ (List.mem_iff_getElem.mpr ⟨i - 32, by simp; omega, by simp; congr 1; omega⟩)
-  · exact h2 _ (List.mem_iff_getElem.mpr ⟨i - 64, by simp; omega, by simp; congr 1; omega⟩)
-  · exact h3 _ (List.mem_iff_getElem.mpr ⟨i - 96, by simp; omega, by simp; congr 1; omega⟩)
+  have := List.all_eq_true.mp (h (i / 16) (by omega)) (l[i])
+    (List.mem_iff_getElem.mpr ⟨i % 16, by simp; omega, by simp; congr 1; omega⟩)
+  exact this
 
-theorem cpaCellOK_of (Z B9 : Nat) (h0 : cpaCellOKr Z B9 0 32 = true) (h1 : cpaCellOKr Z B9 32 32 = true)
-    (h2 : cpaCellOKr Z B9 64 32 = true) (h3 : cpaCellOKr Z B9 96 32 = true) (hl : TL.cpa.length = 128) :
+theorem cpaCellOK_of (Z B9 : Nat) (h : ∀ a < 8, cpaCellOKr Z B9 (16 * a) 16 = true) (hl : TL.cpa.length = 128) :
     cpaCellOK Z B9 = true :=
-  split4 _ _ hl h0 h1 h2 h3
+  split8 _ _ hl h
 
 theorem cpa_len : TL.cpa.length = 128 := by decide +kernel
 
@@ -122,13 +137,23 @@ theorem cpaInv_base {Z B9 : Nat} (hok : cpaCellOK Z B9 = true) {s n : Nat} {e : 
   rcases hp : pev (CZ Z B9 t) e.2.1 with _ | p <;> rw [hp] at hl
   · cases hl
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hl
-  obtain ⟨hl, hl3⟩ := hl
-  replace hl := And.intro hl hl3
+  obtain ⟨⟨hl, hl3⟩, hl4⟩ := hl
+  replace hl := And.intro hl (And.intro hl3 hl4)
   have hg : Good (CZ Z B9 t) (ceG t a) a := ⟨ha, fun v q hv => by simp only [CZ] at hv; simp [ceG, hv]⟩
   have hev := pev_sound hg _ hp
   have hb := ival_sound ha p
-  have hd := eval_divBy a hl.2
-  exact ⟨_, hev, by omega, by omega, by rw [hd]; simp⟩
+  have hd := eval_divBy a hl.2.1
+  refine ⟨_, hev, by omega, by omega, by rw [hd]; simp, ?_⟩
+  simp only [inAT, inBT, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hl
+  rcases hl.2.2 with ⟨h1, h2⟩ | ⟨h1, h2⟩
+  · have b1 := (ival_sound ha (sub p (scale 16 (atom 4)))).1
+    have b2 := (ival_sound ha (sub endA (add p (add (scale 128 (atom 9)) (const (16 - 128 * (n : Int))))))).1
+    simp only [eval_sub, eval_add, eval_scale, eval_atom, eval_const] at b1 b2
+    left; constructor <;> omega
+  · have b1 := (ival_sound ha (sub p (scale 16 (atom 5)))).1
+    have b2 := (ival_sound ha (sub endB (add p (add (scale 128 (atom 9)) (const (16 - 128 * (n : Int))))))).1
+    simp only [eval_sub, eval_add, eval_scale, eval_atom, eval_const] at b1 b2
+    right; constructor <;> omega
 
 theorem read64 {t : ITy} (hw : t.width = .w64) {z : Int} (h0 : 0 ≤ z) (h1 : z < 2 ^ 63) : t.read z = z := by
   unfold ITy.read toSigned
@@ -177,9 +202,11 @@ theorem cpaInv_shift {Z B9 n : Nat} {v v' : SymTerm × SymTerm × Int} (hv : cpa
       simp only [Nmx, Hc] at hN hc1
       push_cast at hN
       refine ⟨fun t' ht' a ha => ?_, ?_, ?_⟩
-      · obtain ⟨v0, hv0, hv00, hv01, hv16⟩ := hA t' ht' a ha
+      · obtain ⟨v0, hv0, hv00, hv01, hv16, hab⟩ := hA t' ht' a ha
         obtain ⟨x, hx, hxv⟩ := eval_add64 htw hc0 (by omega) hv0
-        refine ⟨v0 + 384, ?_, by omega, by simp only [Hc] at hv01 ⊢; push_cast; omega, by omega⟩
+        refine ⟨v0 + 384, ?_, by omega, by simp only [Hc] at hv01 ⊢; push_cast; omega, by omega, ?_⟩
+        swap
+        · unfold inABv at hab ⊢; push_cast; omega
         simp only [SymTerm.eval, hX, hx, bind, Option.bind, Fn2.eval, IBin.eval, Option.map_some, htw, Width.bits,
           Option.some.injEq]
         rw [read64 htw (by omega : (0 : Int) ≤ c + 384) (by omega)]
@@ -229,11 +256,11 @@ theorem cell_valT (hok : cpaCellOK Z B9 = true) (M₀ : Mem 𝕜) (c : Fin L.nct
     (i : Fin 128) {s n : Nat} {D S : SymTerm} {z : Int} (h : (TLx M).cpa.lookup (s, n) = some (D, S, z))
     (hn : n ≤ Nmx) :
     ∃ v : ℤ, S.evalVal (envT L M₀ c M T T0 m i) M₀ = some (.int v) ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n ∧ v % 16 = 0 ∧
-      ∀ j < 8, (vecCellTerm S ⟨.b, .w16⟩ j).evalVal (envT L M₀ c M T T0 m i) M₀ = some (.int (v + 2 * j)) := by
+      inABv (aOfT L T c) v n ∧ ∀ j < 8, (vecCellTerm S ⟨.b, .w16⟩ j).evalVal (envT L M₀ c M T T0 m i) M₀ = some (.int (v + 2 * j)) := by
   obtain ⟨hA, -, -⟩ := cpaInvX hok h hn
-  obtain ⟨v, hev, h0, h1, h16⟩ := hA i i.isLt (aOfT L T c) (inB_box hF hz h9 c)
+  obtain ⟨v, hev, h0, h1, h16, hab⟩ := hA i i.isLt (aOfT L T c) (inB_box hF hz h9 c)
   have hce := conc_okT hF M₀ c M T0 m i
-  refine ⟨v, evalV_of hce hev, h0, h1, h16, fun j hj => ?_⟩
+  refine ⟨v, evalV_of hce hev, h0, h1, h16, hab, fun j hj => ?_⟩
   apply evalV_of hce
   unfold vecCellTerm
   split
