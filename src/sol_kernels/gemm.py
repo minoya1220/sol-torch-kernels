@@ -403,6 +403,9 @@ def gemm_builder(a: torch.Tensor, b: torch.Tensor, *extras: torch.Tensor, out_li
 
     for t in (a, b) + extras:  # the kernel indexes with 32-bit integers
         assert sum((n - 1) * abs(s) for n, s in zip(t.shape, t.stride())) < 2**31
+    # out's offset within a batch is a 32-bit product; the step between batches is 64-bit
+    assert (M - 1) * abs(out_like.stride(1)) + (N - 1) * abs(out_like.stride(2)) < 2**31, \
+        "out's offsets within one batch must fit in 32 bits"
     a_k_major = a.stride(2) == 1 and K > 1 or a.stride(1) != 1
     b_k_major = b.stride(1) == 1 and K > 1 or b.stride(2) != 1
     assert a.stride(2 if a_k_major else 1) == 1 and b.stride(1 if b_k_major else 2) == 1, "one dim of stride 1"

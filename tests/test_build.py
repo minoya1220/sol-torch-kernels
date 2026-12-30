@@ -45,3 +45,40 @@ def test_matmul_builds(name, case):
     op = OPS[name]
     inputs = op.make_inputs(case, torch.Generator().manual_seed(0))
     assert callable(op.build(*inputs, **op.options(case)))
+
+
+# The GEMM's offset into out within one batch is a 32-bit product, and the step between batches
+# is 64-bit. Operands are small tensors expanded and out is a meta tensor, so nothing big is allocated.
+def _operands(L, M, N, K=64):
+    a = torch.empty(1, 1, K, dtype=torch.bfloat16).expand(L, M, K)
+    b = torch.empty(1, K, 1, dtype=torch.bfloat16).expand(L, K, N)
+    return a, b
+
+
+def _out(shape, stride):
+    return torch.empty(1, dtype=torch.bfloat16, device="meta").as_strided(shape, stride)
+
+
+def test_gemm_out_offsets_within_a_batch_fit_32_bits():
+    from sol_kernels.gemm import gemm_builder
+    # 46340^2 - 1 is the last offset below 2^31; 46341^2 - 1 is past it
+    assert callable(gemm_builder(*_operands(1, 46340, 46340), out_like=_out((1, 46340, 46340), (0, 46340, 1))))
+    with pytest.raises(AssertionError, match="within one batch"):
+        gemm_builder(*_operands(1, 46341, 46341), out_like=_out((1, 46341, 46341), (0, 46341, 1)))
+    with pytest.raises(AssertionError, match="within one batch"):  # a padded row stride
+        gemm_builder(*_operands(1, 2**15 + 1, 256), out_like=_out((1, 2**15 + 1, 256), (0, 2**16, 1)))
+    # 600 batches of 2048 x 2048 span 2.5e9 elements in all, each batch 4.2e6
+    assert callable(gemm_builder(*_operands(600, 2048, 2048),
+                                 out_like=_out((600, 2048, 2048), (2048 * 2048, 2048, 1))))
+
+
+def test_gemv_out_offsets_fit_32_bits():
+    # M or N of 1 runs on the reduction builder, whose own check covers the output
+    from sol_kernels.gemm import gemm_builder
+    a, b = _operands(1, 2**16, 1)
+    assert callable(gemm_builder(a, b, out_like=_out((1, 2**16, 1), (0, 2**14, 1))))
+    with pytest.raises(AssertionError):
+        gemm_builder(a, b, out_like=_out((1, 2**16, 1), (0, 2**16, 1)))
+    a, b = _operands(1, 1, 2**16)
+    with pytest.raises(AssertionError):
+        gemm_builder(a, b, out_like=_out((1, 1, 2**16), (0, 0, 2**16)))
