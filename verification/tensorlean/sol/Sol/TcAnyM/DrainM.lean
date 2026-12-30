@@ -35,15 +35,15 @@ theorem iexL_le (M : Nat) (s : List (Nat × SymTerm × SymTerm)) {pr : PureRegs}
 
 /-! ## The drain's K guards -/
 
-/-- Check: a K guard numbered 1 to 10, on its own register, not negated. -/
-def ktGuardDM (a : PureRegs) (g : Guard) : Bool :=
+/-- Check: a K guard numbered 1 to `T0 + 1`, on its own register, not negated. -/
+def ktGuardDM (T0 : Nat) (a : PureRegs) (g : Guard) : Bool :=
   !g.neg && (g.pred.idx == 45 || g.pred.idx == 43) &&
   match K.kGuard (a.get .pred g.pred.idx) with
-  | some e => decide (1 ≤ e.2) && decide (e.2 ≤ 10)
+  | some e => decide (1 ≤ e.2) && decide (e.2 ≤ T0 + 1)
   | none => false
 
 /-- The K guards decide for `T0` tiles on the left as for `T0 + 3m` on the right. -/
-theorem ktGuardDM_sound {T0 : Nat} {a b : PureRegs} {g : Guard} (hok : ktGuardDM a g = true) (h : TripRel m a b)
+theorem ktGuardDM_sound {T0 : Nat} {a b : PureRegs} {g : Guard} (hok : ktGuardDM T0 a g = true) (h : TripRel m a b)
     (h9 : 9 ≤ T0) (h4 : T0 + 3 * m ≤ 1000) : decS T0 (a.guard g) = decS (T0 + 3 * m) (b.guard g) := by
   simp only [ktGuardDM, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq] at hok
   obtain ⟨⟨hneg, hidx⟩, hok⟩ := hok
@@ -76,8 +76,8 @@ theorem ktGuardDM_sound {T0 : Nat} {a b : PureRegs} {g : Guard} (hok : ktGuardDM
   · cases hok
 
 /-- A plain guard decided without the tile count, or a drain K guard. -/
-def guardDM (a : PureRegs) (g : Guard) : Bool :=
-  (guardOK a g && (decAllG (a.guard g)).isSome) || ktGuardDM a g
+def guardDM (T0 : Nat) (a : PureRegs) (g : Guard) : Bool :=
+  (guardOK a g && (decAllG (a.guard g)).isSome) || ktGuardDM T0 a g
 
 theorem decS_of_all {T T' : Nat} {g : SymTerm} (h : (decAllG g).isSome = true) : decS T g = decS T' g := by
   unfold decS
@@ -85,7 +85,7 @@ theorem decS_of_all {T T' : Nat} {g : SymTerm} (h : (decAllG g).isSome = true) :
   | none => rw [hg] at h; cases h
   | some b => rfl
 
-theorem guardDM_sound {T0 : Nat} {a b : PureRegs} {g : Guard} (hok : guardDM a g = true) (h : TripRel m a b)
+theorem guardDM_sound {T0 : Nat} {a b : PureRegs} {g : Guard} (hok : guardDM T0 a g = true) (h : TripRel m a b)
     (h9 : 9 ≤ T0) (h4 : T0 + 3 * m ≤ 1000) : decS T0 (a.guard g) = decS (T0 + 3 * m) (b.guard g) := by
   simp only [guardDM, Bool.or_eq_true, Bool.and_eq_true] at hok
   rcases hok with ⟨hk, hs⟩ | hk
@@ -94,37 +94,91 @@ theorem guardDM_sound {T0 : Nat} {a b : PureRegs} {g : Guard} (hok : guardDM a g
 
 /-! ## The drain's instructions -/
 
+/-- The copy-issue test as `kt43OK`, for the drain's larger trip numbers: multiples up to 330. -/
+def kt43DOK (a : PureRegs) (gi : GInstr) : Bool :=
+  gi.guard.isNone && match gi.instr with
+  | .setp cmp t d (.reg r₁) (.reg r₂) =>
+      d.idx == 43 && decide (tyCode (.bits t.width) = 3) && r₁.idx == 668 &&
+      plainKeyBM (tyCode (.bits t.width), r₂.idx) && !IsAcc (a.get (.bits t.width) r₂.idx) &&
+      symTermEq (rn (ρL 768) (a.get (.bits t.width) r₂.idx)) (a.get (.bits t.width) r₂.idx) &&
+      match a.get (.bits t.width) r₁.idx, a.get (.bits t.width) r₂.idx with
+      | .const z, .app2 g p q => (List.range 331).all fun j =>
+          symTermEq (uniP (.app2 (.setp cmp t) (.const (z + 3 * j)) (.app2 g p q)))
+            (.app2 (.setp cmp t) (.const (z + 3 * j)) (.app2 g p q))
+      | _, _ => false
+  | _ => false
+
+theorem kt43DOK_sound {a : PureRegs} {gi : GInstr} (hok : kt43DOK a gi = true) (hm : m ≤ 330) {b : PureRegs}
+    (h : TripRel m a b) {r : PureExecResult} (ha : iexX M a gi = some r) :
+    ∃ r', iexX M b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
+  simp only [kt43DOK, Bool.and_eq_true, Option.isNone_iff_eq_none] at hok
+  obtain ⟨hg, hok⟩ := hok
+  split at hok
+  · rename_i cmp t d r₁ r₂ hi
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true', symTermEq_eq_beq] at hok
+    obtain ⟨⟨⟨⟨⟨⟨hd, hty⟩, hr₁⟩, hp⟩, hacc⟩, hfix⟩, hok⟩ := hok
+    split at hok
+    · rename_i z g p q hz hR
+      have hu : ∀ j : Nat, j ≤ 330 → uniP (.app2 (.setp cmp t) (.const (z + 3 * j)) (.app2 g p q)) =
+          .app2 (.setp cmp t) (.const (z + 3 * j)) (.app2 g p q) := by
+        intro j hj
+        have := List.all_eq_true.mp hok j (List.mem_range.mpr (by omega))
+        simpa [symTermEq_eq_beq] using this
+      have hk : LocKind gi.instr := by rw [hi]; trivial
+      apply Sol.TcAnyM.iex_sim_ordinary hg hk _ ha
+      intro a' rs has
+      rw [hi] at has ⊢
+      have hzb : b.get (.bits t.width) r₁.idx = .const (z + 3 * m) := by
+        have hy := h.2.2 (.bits t.width) r₁.idx
+        rw [hz, hty, hr₁] at hy
+        unfold KeyRel at hy
+        simp only [if_true] at hy
+        obtain ⟨z', e1, e2⟩ := hy
+        cases e1; rw [hr₁]; exact e2
+      rw [hR] at hfix hacc
+      have hRm := Sol.TcAnyM.rn_fix_any hfix (768 * m)
+      have hRb : b.get (.bits t.width) r₂.idx = .app2 g p q := by
+        rw [Sol.TcAnyM.get_rn_of_plain h (plainKeyM_of hp) (by rw [hR]; exact hacc), hR, hRm]
+      obtain ⟨b', hb', hr'⟩ := Sol.TcAnyM.ktSetp43_stepInstr h (by rw [hd]; rfl) hz hzb hR hRb hRm
+        (by have := hu 0 (by omega); simpa using this) (hu m hm) has
+      exact ⟨b', rs, hb', hr'⟩
+    · cases hok
+  · cases hok
+
+
+
 /-- Any of the checks, with the left store table `s`. -/
 def instrDM (s : List (Nat × SymTerm × SymTerm)) (a : PureRegs) (gi : GInstr) : Bool :=
-  (notStw gi && (instrOKM a gi || epiOKM a gi || ldvOKM a gi)) || stwOKM s a gi
+  (notStw gi && (instrOKM a gi || epiOKM a gi || ldvOKM a gi || kt43DOK a gi)) || stwOKM s a gi
 
 theorem instrDM_sound {s : List (Nat × SymTerm × SymTerm)} {a : PureRegs} {gi : GInstr}
-    (hok : instrDM s a gi = true) (hM : Mroom M) (hm : m ≤ Mmax)
+    (hok : instrDM s a gi = true) (hM : Mroom M) (hm : m ≤ Mmax) (hm' : m ≤ 330)
     {b : PureRegs} (h : TripRel m a b) {r : PureExecResult} (ha : iexC (TLy M s) a gi = some r) :
     ∃ r', iexC (TLy M (stwExt m s)) b gi = some r' ∧ TripRel m r.regs r'.regs ∧ r.mayExit = r'.mayExit := by
   simp only [instrDM, Bool.or_eq_true, Bool.and_eq_true] at hok
-  rcases hok with ⟨hn, (hk | hk) | hk⟩ | hk
+  rcases hok with ⟨hn, ((hk | hk) | hk) | hk⟩ | hk
   · rw [iexC_TLy hn] at ha ⊢; exact instrOKM_sound hk hM hm h ha
   · rw [iexC_TLy hn] at ha ⊢; exact epiOKM_sound hk h ha
   · rw [iexC_TLy hn] at ha; rw [iexX_eq] at ha
     rw [iexC_TLy hn, iexX_eq]; exact ldvOKM_sound hk h ha
+  · rw [iexC_TLy hn] at ha ⊢; exact kt43DOK_sound hk hm' h ha
   · exact stwOKM_sound hk h ha
 
 /-! ## The drain walk -/
 
 /-- The check at one state. -/
-def stepDM (s : List (Nat × SymTerm × SymTerm)) (c : CSt) : Bool :=
+def stepDM (s : List (Nat × SymTerm × SymTerm)) (T0 : Nat) (c : CSt) : Bool :=
   !c.exited && match c.fr with
   | f :: _ => match f.dec Sol.Tc.Gemm.body with
     | some (.instr gi) => instrDM s c.regs gi
-    | some (.ite g _ _) => guardDM c.regs g
+    | some (.ite g _ _) => guardDM T0 c.regs g
     | _ => true
   | [] => true
 
 /-- `n` checked steps for `T0` tiles from `a` reach `b`. -/
 def walkDM (s : List (Nat × SymTerm × SymTerm)) (T0 : Nat) : Nat → CSt → CSt → Bool
   | 0, a, b => cstEq a b
-  | n + 1, a, b => stepDM s a && match ctstep Sol.Tc.Gemm.body (iexL s) (decS T0) a with
+  | n + 1, a, b => stepDM s T0 a && match ctstep Sol.Tc.Gemm.body (iexL s) (decS T0) a with
     | some (a', _) => walkDM s T0 n a' b
     | none => false
 
@@ -144,7 +198,7 @@ theorem walkDM_append {s : List (Nat × SymTerm × SymTerm)} {T0 n k : Nat} {a b
 theorem walkDM_sound {s : List (Nat × SymTerm × SymTerm)} {T0 : Nat} :
     ∀ {n : Nat} {a b : CSt}, walkDM s T0 n a b = true →
       cstepN Sol.Tc.Gemm.body (iexC (TLy M s)) (decS T0) n a = some b ∧
-        ∀ k < n, ∀ c, cstepN Sol.Tc.Gemm.body (iexC (TLy M s)) (decS T0) k a = some c → stepDM s c = true
+        ∀ k < n, ∀ c, cstepN Sol.Tc.Gemm.body (iexC (TLy M s)) (decS T0) k a = some c → stepDM s T0 c = true
   | 0, a, b, h => by
     simp only [walkDM] at h
     exact ⟨by rw [cstEq_eq h]; rfl, fun k hk => absurd hk (Nat.not_lt_zero _)⟩
@@ -171,10 +225,10 @@ theorem drain_of_walk {s : List (Nat × SymTerm × SymTerm)} {T0 n : Nat} (h9 : 
     ∃ e', cstepN Sol.Tc.Gemm.body (iexC (TLy M (stwExt m s))) (decS (T0 + 3 * m)) n b = some e' ∧
       CRel (TripRel m) e e' := by
   obtain ⟨hN, hW⟩ := walkDM_sound (M := M) hw
-  refine ⟨hN, cstepN_simW3 (W := fun c => stepDM s c = true) ?_ ?_ n hW h hN⟩
+  refine ⟨hN, cstepN_simW3 (W := fun c => stepDM s T0 c = true) ?_ ?_ n hW h hN⟩
   · intro f k a b gi r hWc hf hR ha
     simp only [stepDM, Bool.not_false, Bool.true_and, hf] at hWc
-    exact instrDM_sound hWc hM hm hR ha
+    exact instrDM_sound hWc hM hm (by omega) hR ha
   · intro f k a b g s₁ s₂ hWc hf hR
     simp only [stepDM, Bool.not_false, Bool.true_and, hf] at hWc
     exact guardDM_sound hWc hR h9 h4

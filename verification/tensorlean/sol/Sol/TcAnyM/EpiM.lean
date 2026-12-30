@@ -142,10 +142,13 @@ theorem stv_sim {gi : GInstr} {t : ITy} {w : Width} {x : Address (.bits .w64)} {
       exact tripRel_mapRegs h
   · cases ea
 
-/-- Check: an unguarded global vector store, its address from plain registers. -/
+/-- Check: an unguarded global vector store, its address from plain registers; its address and values
+fixed by the renaming (so both sides store the same terms). -/
 def stvOKM (a : PureRegs) (gi : GInstr) : Bool :=
   gi.guard.isNone && symTermEq (rn (ρL 768) a.base) a.base && match gi.instr with
-  | .stv .global _ _ x _ => srcsPlainBM a x.regs
+  | .stv .global _ _ x vs => srcsPlainBM a x.regs &&
+      (symTermEq (rn (ρL 768) (a.addr x)) (a.addr x) &&
+        vs.all (fun v => srcsPlainBM a v.regs && symTermEq (rn (ρL 768) (a.opnd v)) (a.opnd v)))
   | _ => false
 
 theorem stvOKM_sound {a : PureRegs} {gi : GInstr} (hok : stvOKM a gi = true) {b : PureRegs}
@@ -155,7 +158,8 @@ theorem stvOKM_sound {a : PureRegs} {gi : GInstr} (hok : stvOKM a gi = true) {b 
   obtain ⟨⟨hg, hb⟩, hok⟩ := hok
   split at hok
   · rename_i t w x vs hi
-    exact stv_sim hg hi h (Sol.TcAnyM.rn_fix_any hb _) (srcsPlainM_of hok) ha
+    simp only [Bool.and_eq_true] at hok
+    exact stv_sim hg hi h (Sol.TcAnyM.rn_fix_any hb _) (srcsPlainM_of hok.1) ha
   · cases hok
 
 /-- Check: the return. -/
