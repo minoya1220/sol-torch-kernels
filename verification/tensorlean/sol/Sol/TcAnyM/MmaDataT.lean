@@ -368,7 +368,7 @@ theorem iex_mmaT {M T0 m : Nat} {pr : PureRegs} {gi : GInstr} {r : PureExecResul
 section LaneM
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
-  {src dst : Fin 128 → Nat → Nat} {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+  {src dst : Fin 128 → Nat → Nat} {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
   (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
 
 set_option maxRecDepth 20000 in
@@ -406,7 +406,7 @@ section MmaD
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
   {R_env : Fin 128 → Nat → Width → Prop} {src dst : Fin 128 → Nat → Nat}
-  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 set_option maxRecDepth 20000 in

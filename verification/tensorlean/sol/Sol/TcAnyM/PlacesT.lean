@@ -74,7 +74,7 @@ theorem nOf_eq {T0 : Nat} (h : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : nOf T0 = bOff T
   rcases h with rfl | rfl | rfl <;> rfl
 
 /-- Every step of the T-tile run: its event is the formula's. -/
-theorem evAt_kdF {T T0 m k : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem evAt_kdF {T T0 m k : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (hk : k < endT T) : evAt T0 m k = kdF T k := by
   have hb : barLast T = 4134 + 1734 * m + bOff T0 := by
     unfold barLast bOff; rcases hT0 with rfl | rfl | rfl <;> omega
@@ -140,7 +140,7 @@ theorem evD_nodup {T0 : Nat} (h : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : ((evDOf T0).
   rcases h with rfl | rfl | rfl <;> decide +kernel
 
 /-- Every step of the T-tile run: its head is a notable kind `kd` exactly where the formula says. -/
-theorem kdF_at {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem kdF_at {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hk : k < endT T) :
     ∃ c, runT M T T0 m k = some c ∧ ∀ kd, kdF T k = some kd ↔ notable (headKd c) = true ∧ kd = headKd c := by
   have hn := nOf_eq hT0

@@ -40,7 +40,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 section C
 variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
   {W_all : Fin 128 → List SymGlobalWrite} {src dst : Fin 128 → Nat → Nat}
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
   (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
 
 /-- The invariant sees only shared memory, the barriers and the copies in flight. -/

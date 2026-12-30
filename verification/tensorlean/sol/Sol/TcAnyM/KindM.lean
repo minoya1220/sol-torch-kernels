@@ -54,7 +54,7 @@ theorem kdT_pre {T T0 m k : Nat} (h9 : 9 ≤ T) (h4 : T ≤ 1003) (hk : k ≤ 41
   simp [kdT, h1, h2]
 
 /-- From step 2400 to the drain: the kind repeats every 1734 steps. -/
-theorem kdT_loop {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem kdT_loop {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hk1 : 2400 ≤ k) (hk2 : k < 4134 + 1734 * m) :
     kdT M T T0 m k = (rec16 (2400 + (k - 2400) % 1734)).map headKd := by
   by_cases hk3 : k < 4134
@@ -67,7 +67,7 @@ theorem kdT_loop {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T
     simp [kdT, h1, h2, headKd_crel hr]
 
 /-- The drain: the `T0` drain's kind. -/
-theorem kdT_drain {T T0 m j : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem kdT_drain {T T0 m j : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hj : j ≤ nOf T0) :
     kdT M T T0 m (4134 + 1734 * m + j) = (recD T0 j).map headKd := by
   obtain ⟨c, c', h1, h2, hr⟩ := place_drain (M := M) hM hT0 hm hT h4 hj

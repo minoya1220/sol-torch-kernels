@@ -54,7 +54,7 @@ theorem wr_of {T0 : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) {j : Nat} (hj : 
     have hj' : j - 3100 < 88 := by simp [nOf] at hj; omega
     exact walkR_sound wr11 _ hj' c hc
 
-theorem rn_okT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem rn_okT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {k : Nat} {sw : SymGlobalWrite}
     (h : sw ∈ writesAt (iexT M T0 m) (decS T) (gemmST M T T0 m) k) : valRn sw.val = true := by
   obtain ⟨s, gi, rest, r, hs, hc, hie, hsw⟩ := writes_memT h
@@ -155,7 +155,7 @@ theorem EchT_le {amax S : 𝕜} {T : Nat} (ham0 : 0 ≤ amax) (ham : amax ≤ 2 
 section Launch
 variable {L : Launch 𝕜} {T pA pB pC Z B9 : Nat} (hF : LaunchT L T pA pB pC) (hz : L.nctaid.z ≤ Z)
   (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true) (hsok : srcOK Z B9 = true)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hF hz h9 hok hsok hM hT0 hm hT h4
 

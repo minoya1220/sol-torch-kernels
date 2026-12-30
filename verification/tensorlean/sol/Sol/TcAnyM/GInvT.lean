@@ -177,7 +177,7 @@ theorem init_ctaT (h9 : 9 ≤ T) (ths : Fin 128 → SThread 𝕜)
   cases h0
 
 variable {L envV M₀ W_all src dst M T T0 m}
-variable (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
+variable (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
 
 include hM hT0 hm hT h4 in
 /-- A thread at a place whose head is an instruction: the instruction is the body's. -/

@@ -1,4 +1,5 @@
 import Sol.TcAnyM.OneExecM
+import Sol.TcAnyM.ZeroM
 import Sol.TcAnyM.P.P_00
 import Sol.TcAnyM.P.P_01
 import Sol.TcAnyM.P.P_02
@@ -42,6 +43,15 @@ theorem pre_4134 : preW 4134 cs0 s4134 = true := by
     (200 + (200 + (200 + (200 + (200 + (200 + 134))))))))))))))))))) = 4134 from rfl] at h
   exact h
 
+theorem pre_2400 : preW 2400 cs0 (ck 12) = true := by
+  rw [← ck0_eq]
+  have h := preW_append p_00 (preW_append p_01 (preW_append p_02 (preW_append p_03 (preW_append p_04
+    (preW_append p_05 (preW_append p_06 (preW_append p_07 (preW_append p_08 (preW_append p_09
+    (preW_append p_10 p_11))))))))))
+  rw [show 200 + (200 + (200 + (200 + (200 + (200 + (200 + (200 + (200 + (200 + (200 + 200)))))))))) = 2400
+    from rfl] at h
+  exact h
+
 /-- A checked stretch of trips, the right side with any store table. -/
 theorem trip_of_walkC {T n : Nat} (s : List (Nat × SymTerm × SymTerm)) (h9 : 9 ≤ T) (h4 : T ≤ 1003)
     (hM : Mroom M) (hm : m ≤ Mmax) (hT : 3 * m + 8 ≤ T) {a a' b : CSt} (hw : walkOKM n a a' = true)
@@ -59,10 +69,10 @@ theorem trip_of_walkC {T n : Nat} (s : List (Nat × SymTerm × SymTerm)) (h9 : 9
 
 /-- The steady trips with one executor. -/
 theorem steadyC {T M : Nat} (s : List (Nat × SymTerm × SymTerm)) (h9 : 9 ≤ T) (h4 : T ≤ 1003) (hM : Mroom M) :
-    ∀ m, 1 ≤ m → 3 * m + 5 ≤ T →
+    ∀ m, 0 ≤ m → 3 * m + 5 ≤ T →
       ∃ b, cstepN Sol.Tc.Gemm.body (iexC (TLy M s)) (decS T) (2400 + 1734 * m) cs0 = some b ∧
         CRel (TripRel m) (ck 12) b
-  | 0, h1, _ => absurd h1 (by omega)
+  | 0, _, _ => ⟨ck 12, preW_sound s h9 h4 pre_2400, cRel_zero⟩
   | 1, _, _ => ⟨s4134, preW_sound s h9 h4 pre_4134, base_relM⟩
   | m + 2, _, hT => by
     obtain ⟨b, hb, hr⟩ := steadyC s h9 h4 hM (m + 1) (by omega) (by omega)
@@ -73,7 +83,7 @@ theorem steadyC {T M : Nat} (s : List (Nat × SymTerm × SymTerm)) (h9 : 9 ≤ T
     exact hb'
 
 /-- `T0 + 3m` tiles, `m ≥ 1`: the whole run with one executor, its exit related to the `T0` exit. -/
-theorem gemm_one_large {T M m T0 : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem gemm_one_large {T M m T0 : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) :
     ∃ e, cstepN Sol.Tc.Gemm.body (iexC (TLy M (stwExt m (stwOf T0)))) (decS T) (4134 + 1734 * m + nOf T0) cs0 =
         some e ∧ e.exited = true ∧ CRel (TripRel m) (endOf T0) e := by

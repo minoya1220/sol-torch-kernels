@@ -297,7 +297,7 @@ theorem hstA_okT (o : Fin 128) (q a : Nat) (_hq : q < endT T) (_hk : kdT T q = .
 end Items
 
 section Site
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 include hM hT0 hm hT h4 in
@@ -441,7 +441,7 @@ theorem partAt_fitsT {w u : Val 𝕜} {h : Nat} (hf : w.IntFits .w64) (hp : w.pa
 section Shl
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
-  {src dst : Fin 128 → Nat → Nat} {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+  {src dst : Fin 128 → Nat → Nat} {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
   (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
 
 set_option maxRecDepth 20000 in

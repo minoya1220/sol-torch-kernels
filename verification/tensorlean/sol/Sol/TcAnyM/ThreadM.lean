@@ -216,7 +216,7 @@ theorem frame_instr_mem {f : Frame} {gi : GInstr} (h : f.dec body = some (.instr
 
 
 /-- A live place: the run steps on from it, so its state has not exited. -/
-theorem runT_live {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem runT_live {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hk : k < endT T) {c : CSt} (hc : runT M T T0 m k = some c) :
     c.exited = false := by
   obtain ⟨e, he, -⟩ := runT_end (M := M) hM hT0 hm hT h4
@@ -229,7 +229,7 @@ theorem runT_live {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 �
 
 /-- The head instruction of a place with something left to run: before the end, in the body, and
 of the kind the formula says. -/
-theorem head_info_T {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem head_info_T {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} {gi : GInstr} {rest : List Stmt}
     (hs : gemmST M T T0 m k = some s) (hc : s.cont = .instr gi :: rest) :
     k < endT T ∧ gi ∈ flat body ∧ ∀ kd, kdF T k = some kd ↔ notable (kdOf gi.instr) = true ∧ kd = kdOf gi.instr := by
@@ -294,7 +294,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 
 /-- A GEMM thread step: a structural one, which changes nothing but the continuation, or one plain
 instruction. Either way the step is the same under any global memory. -/
-theorem step_kinds_T {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem step_kinds_T {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {L : Launch 𝕜} {tid : Nat} {st st' : SThread 𝕜} {sh sh' : CTAShared 𝕜} {k : Nat} {s : TSt}
     (hs : gemmST M T T0 m k = some s) (hc : st.cont = s.cont) (h : sexec L tid st sh = some (.next st' sh')) :
     k < endT T ∧

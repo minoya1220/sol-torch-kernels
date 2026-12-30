@@ -54,7 +54,7 @@ theorem cdecode_consT {c : CSt} {s : TSt} (hd : cdecode body c = some s) {f : Fr
   exact ⟨l', rfl, rfl, rfl⟩
 
 section Launch
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hM hT0 hm hT h4
 
@@ -152,7 +152,7 @@ theorem codes_of {T0 : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : coverOK (co
 
 section Cover
 variable {L : Launch 𝕜} {T pA pB pC : Nat} (hF : LaunchT L T pA pB pC)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hF hM hT0 hm hT h4
 

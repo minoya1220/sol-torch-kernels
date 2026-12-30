@@ -45,7 +45,7 @@ theorem endOf_exited {T0 : Nat} (h : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : (endOf T0
   rcases h with rfl | rfl | rfl <;> decide +kernel
 
 /-- `T0 + 3m` tiles, `m ≥ 1`: start to exit, the exit related to the `T0` exit. -/
-theorem gemm_run_large {T M m T0 : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem gemm_run_large {T M m T0 : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) :
     ∃ b, cstepN Sol.Tc.Gemm.body (iexX M) (decS T) (4134 + 1734 * m) cs0 = some b ∧
       ∃ e, cstepN Sol.Tc.Gemm.body (iexC (TLy M (stwExt m (stwOf T0)))) (decS T) (nOf T0) b = some e ∧
@@ -85,7 +85,7 @@ theorem gemm_run_exits {T M : Nat} (hM : Mroom M) (h9 : 9 ≤ T) (h4 : T ≤ 100
     exact ⟨_, _, _, _, hb, he, hx⟩
 
 /-- `T0 + 3m` tiles, `m ≥ 1`: the drain writes the same global terms as the `T0` drain from trip 5. -/
-theorem gemm_writes_large {T M m T0 : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem gemm_writes_large {T M m T0 : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) :
     ∃ b, cstepN Sol.Tc.Gemm.body (iexX M) (decS T) (4134 + 1734 * m) cs0 = some b ∧
       ∃ ws, cstepNW Sol.Tc.Gemm.body (iexC (TLy M (stwOf T0))) (decS T0) (nOf T0) s4134 = some (endOf T0, ws) ∧

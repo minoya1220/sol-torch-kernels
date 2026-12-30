@@ -37,7 +37,7 @@ theorem wv_of {T0 a : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (ha : a < 8) {
     have hj' : j - 3100 < 88 := by simp [nOf] at hj; omega
     exact stvV_of_L fun q hq => walkL_sound (wl11 a q ha hq) _ hj' c hc
 
-theorem out_okT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem out_okT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {k : Nat} {sw : SymGlobalWrite}
     (h : sw ∈ writesAt (iexT M T0 m) (decS T) (gemmST M T T0 m) k) : ∀ t < 128, outOK T0 t sw = true := by
   obtain ⟨s, gi, rest, r, hs, hc, hie, hsw⟩ := writes_memT h

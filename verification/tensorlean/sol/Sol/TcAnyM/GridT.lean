@@ -114,7 +114,7 @@ theorem inCT_eval (c : Fin Lg.nctaid.size) {p : Sol.Tc.Poly.Poly} (hc : inCT p =
   refine ⟨by omega, by nlinarith, ⟨_, Sol.Tc.Poly.eval_divBy _ hd⟩⟩
 
 variable {Z B9 : Nat} (hz : Lg.nctaid.z ≤ Z) (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 include hF hM hT0 hm hT h4 in
@@ -238,7 +238,7 @@ writes, each at its address, and the rest is the initial memory. What it takes: 
 and B lie outside C, and no initial cell straddles C's edge. -/
 theorem gemm_gridT {Lg : Launch 𝕜} {M₀ : Mem 𝕜} {T pA pB pC : Nat} (hF : LaunchT Lg T pA pB pC)
     {Z B9 : Nat} (hz : Lg.nctaid.z ≤ Z) (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true)
-    {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+    {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
     (h4 : T ≤ 1000)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
     (hMb : ∀ (c : Fin Lg.nctaid.size) (o : Fin 128) cp cc, cp < n_cp T → cc < 8 →

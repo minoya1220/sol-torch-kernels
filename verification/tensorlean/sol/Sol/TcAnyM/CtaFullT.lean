@@ -32,7 +32,7 @@ def W_allT (M T T0 m : Nat) (_ : Fin 128) : List SymGlobalWrite :=
   (List.range (endT T + 1)).flatMap (writesAt (iexT M T0 m) (decS T) (gemmST M T T0 m))
 
 section
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hM hT0 hm hT h4
 
@@ -60,7 +60,7 @@ theorem hWc_okT (M T T0 m : Nat) (i : Fin 128) :
 section Full
 variable {Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size} {T pA pB pC Z B9 : Nat}
   (hF : LaunchT Lg T pA pB pC) (hz : Lg.nctaid.z ≤ Z) (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 include hF in

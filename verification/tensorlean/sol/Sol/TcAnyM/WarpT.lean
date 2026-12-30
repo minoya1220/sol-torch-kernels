@@ -20,7 +20,7 @@ theorem kdT_eq_kdW {T k : Nat} {i : Instr} (h : ∀ kd, kdF T k = some kd ↔ no
     kdT T k = kdW i := by
   rcases kdT_instr h with ⟨hn, e⟩ | ⟨hn, e⟩ <;> rw [e] <;> simp [kdW, hn]
 
-theorem gemmST_after {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem gemmST_after {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) : ∀ k s, gemmST M T T0 m k = some s →
     tstep (iexT M T0 m) (decS T) s = none → ∀ k', k < k' → gemmST M T T0 m k' = none := by
   obtain ⟨e, he, -, hfr⟩ := runT_end' (M := M) hM hT0 hm hT h4
@@ -341,7 +341,7 @@ open PtxSem.Symbolic.Reconstruct.FootprintCert (group_mem_waiting group_mem_same
 variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
   {R_env : Fin 128 → Nat → Width → Prop} {K : Nat → Option Nat}
   {W_all : Fin 128 → List SymGlobalWrite} {src dst : Fin 128 → Nat → Nat}
-  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
   (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
   (hinit : ∀ (i : Fin 128) (rf : RegFile 𝕜),
     (gemmST M T T0 m 0).isSome ∧ (∀ s, gemmST M T T0 m 0 = some s → s.cont = [body] ∧ s.exited = false ∧

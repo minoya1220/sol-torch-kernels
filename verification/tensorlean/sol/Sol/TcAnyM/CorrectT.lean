@@ -84,7 +84,7 @@ def T0of (T : Nat) : Nat := 9 + T % 3
 def mOf (T : Nat) : Nat := (T - T0of T) / 3
 
 theorem T0_cases (T : Nat) : T0of T = 9 ∨ T0of T = 10 ∨ T0of T = 11 := by unfold T0of; omega
-theorem T_split {T : Nat} (h : 12 ≤ T) : T = T0of T + 3 * mOf T ∧ 1 ≤ mOf T := by unfold mOf T0of; omega
+theorem T_split {T : Nat} (h : 9 ≤ T) : T = T0of T + 3 * mOf T ∧ 0 ≤ mOf T := by unfold mOf T0of; omega
 
 /-- **The GEMM kernel computes `C_b = A_b·B_bᵀ` for every batched launch of full 64×64 tiles with
 `K = 64 T`, `12 ≤ T ≤ 1000`, within the batch limits** (`CovT`: up to 2 batches with `T ≤ 1003`, down

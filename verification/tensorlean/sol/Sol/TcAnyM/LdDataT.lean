@@ -70,7 +70,7 @@ theorem tcCase_ldmT {T : TcCfg} {defV : Var → Bool} {pr : PureRegs} {gi : GIns
   exact ⟨m, A, hm, hl⟩
 
 section KeyState
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 include hM hT0 hm hT h4 in
@@ -207,7 +207,7 @@ theorem tile_key {T k s n : Nat} (h9 : 9 ≤ T) (hkey : keyF T k = some (.ldm, s
 /-! ## A lane at an `ldmatrix` -/
 
 section Lane0
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 include hM hT0 hm hT h4 in
@@ -252,7 +252,7 @@ theorem iex_ldmT {M T0 m : Nat} {pr : PureRegs} {gi : GInstr} {r : PureExecResul
 section Lane
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
-  {src dst : Fin 128 → Nat → Nat} {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+  {src dst : Fin 128 → Nat → Nat} {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
   (hT : T = T0 + 3 * m) (h4 : T ≤ 1000)
 
 /-- A thread at an instruction stands at its invariant's place in the trace. -/
@@ -316,7 +316,7 @@ section Ldm
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
   {R_env : Fin 128 → Nat → Width → Prop} {src dst : Fin 128 → Nat → Nat}
-  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 set_option maxRecDepth 20000 in

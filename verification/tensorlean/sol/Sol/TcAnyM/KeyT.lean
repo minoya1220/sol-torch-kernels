@@ -137,7 +137,7 @@ theorem keyF_pre {T k : Nat} (h9 : 9 ≤ T) (hk : k < 4134) : keyF T k = keyF 9 
   · rw [keyF_trip (by omega) (by unfold barLast; omega), keyF_trip (by omega) (by unfold barLast; omega)]
 
 /-- Every step of the T-tile run: the next instruction's key is the formula's. -/
-theorem keyF_at {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem keyF_at {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hk : k < endT T) :
     ∃ c, runT M T T0 m k = some c ∧ tcInfo c = keyF T k := by
   have hn := nOf_eq hT0

@@ -25,7 +25,7 @@ theorem recD_end {T0 : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : recD T0 (nO
   exact hc1
 
 /-- At the end of the run the state has exited. -/
-theorem runT_end {T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem runT_end {T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) : ∃ e, runT M T T0 m (endT T) = some e ∧ e.exited = true := by
   obtain ⟨c, c', hc1, hc2, hr⟩ := place_drain (M := M) hM hT0 hm hT h4 (j := nOf T0) le_rfl
   rw [recD_end hT0] at hc1
@@ -40,7 +40,7 @@ theorem cstepN_exited {B : Stmt} {e : PureRegs → GInstr → Option PureExecRes
   simp only [cstepN, ctstep, h, ite_true]
 
 /-- Live places lie before the end. -/
-theorem gemmST_lt {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem gemmST_lt {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} (hs : gemmST M T T0 m k = some s) (hx : s.exited = false) :
     k < endT T := by
   obtain ⟨e, he, hex⟩ := runT_end (M := M) hM hT0 hm hT h4
@@ -60,7 +60,7 @@ theorem endOf_fr {T0 : Nat} (h : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) : (endOf T0).fr
   rcases h with rfl | rfl | rfl <;> decide +kernel
 
 /-- At the end of the run the state has exited with nothing left to run. -/
-theorem runT_end' {T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem runT_end' {T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) :
     ∃ e, runT M T T0 m (endT T) = some e ∧ e.exited = true ∧ e.fr = [] := by
   obtain ⟨c, c', hc1, hc2, hr⟩ := place_drain (M := M) hM hT0 hm hT h4 (j := nOf T0) le_rfl
@@ -72,7 +72,7 @@ theorem runT_end' {T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0
   exact ⟨c', hc2, hr.2.1 ▸ endOf_exited hT0, hr.1 ▸ endOf_fr hT0⟩
 
 /-- Places with something left to run lie before the end. -/
-theorem gemmST_lt' {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem gemmST_lt' {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} (hs : gemmST M T T0 m k = some s) (hne : s.cont ≠ []) :
     k < endT T := by
   obtain ⟨e, he, hex, hfr⟩ := runT_end' (M := M) hM hT0 hm hT h4
@@ -91,7 +91,7 @@ theorem gemmST_lt' {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨
     exact hne rfl
 
 /-- A structural step of the trace: no notable event at its place. -/
-theorem struct_kdF {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem struct_kdF {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} {st : Stmt} {rest : List Stmt}
     (hs : gemmST M T T0 m k = some s) (hc : s.cont = st :: rest) (hst : ∀ gi, st ≠ .instr gi) :
     k < endT T ∧ kdF T k = none := by
@@ -130,7 +130,7 @@ theorem struct_kdF {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨
   | some kd => exact absurd ((hc2 kd).mp h).1 (by rw [hh]; decide)
 
 /-- At a live instruction of the trace, the formula gives its kind when that kind is notable. -/
-theorem head_kdF {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem head_kdF {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} {gi : GInstr} {rest : List Stmt}
     (hs : gemmST M T T0 m k = some s) (hx : s.exited = false) (hc : s.cont = .instr gi :: rest) :
     k < endT T ∧ ∀ kd, kdF T k = some kd ↔ notable (kdOf gi.instr) = true ∧ kd = kdOf gi.instr := by
