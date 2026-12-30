@@ -26,13 +26,15 @@ def Hc : Int := 2 ^ 61
 /-- A source of the trip-shift shape has a 64-bit add and a small constant. -/
 def shapeOK (S : SymTerm) (n : Nat) : Bool :=
   match S with
-  | .app2 (.ibin .add t) _ (.const c) => t.width == .w64 && decide (0 ≤ c) && decide (c ≤ Hc + 128 * n)
+  | .app2 (.ibin .add t) _ (.const c) => t.width == .w64 && decide (0 ≤ c) && decide (c ≤ Hc + 128 * n) &&
+      c % 16 == 0
   | _ => true
 
 /-- A recorded source reads as a polynomial in every lane, within `[0, 2^61 + 128 n]`. -/
 def cellOK (Z B9 n : Nat) (S : SymTerm) : Bool :=
   (List.range 128).all (fun t => match pev (CZ Z B9 t) S with
-    | some p => decide (0 ≤ (ival (BdZ Z B9) p).1) && decide ((ival (BdZ Z B9) p).2 ≤ Hc + 128 * n)
+    | some p => decide (0 ≤ (ival (BdZ Z B9) p).1) && decide ((ival (BdZ Z B9) p).2 ≤ Hc + 128 * n) &&
+        allDvd 16 p
     | none => false) && shapeOK S n
 
 def cpaCellOK (Z B9 : Nat) : Bool := TL.cpa.all fun e => cellOK Z B9 e.1.2 e.2.2.1
@@ -42,7 +44,7 @@ def Nmx : Nat := 2 ^ 40
 
 /-- The copy table invariant at occurrence `n`. -/
 def cpaInv (Z B9 n : Nat) (e : SymTerm × SymTerm × Int) : Prop :=
-  n ≤ Nmx → (∀ t < 128, ∀ a, InB (BdZ Z B9) a → ∃ v, e.2.1.eval (ceG t a) = some v ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n) ∧
+  n ≤ Nmx → (∀ t < 128, ∀ a, InB (BdZ Z B9) a → ∃ v, e.2.1.eval (ceG t a) = some v ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n ∧ v % 16 = 0) ∧
     shapeOK e.2.1 n = true ∧ e.2.1.mentions isWarpV = false
 
 /-- `extE_inv` with the occurrence. -/
@@ -120,10 +122,13 @@ theorem cpaInv_base {Z B9 : Nat} (hok : cpaCellOK Z B9 = true) {s n : Nat} {e : 
   rcases hp : pev (CZ Z B9 t) e.2.1 with _ | p <;> rw [hp] at hl
   · cases hl
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hl
+  obtain ⟨hl, hl3⟩ := hl
+  replace hl := And.intro hl hl3
   have hg : Good (CZ Z B9 t) (ceG t a) a := ⟨ha, fun v q hv => by simp only [CZ] at hv; simp [ceG, hv]⟩
   have hev := pev_sound hg _ hp
   have hb := ival_sound ha p
-  exact ⟨_, hev, by omega, by omega⟩
+  have hd := eval_divBy a hl.2
+  exact ⟨_, hev, by omega, by omega, by rw [hd]; simp⟩
 
 theorem read64 {t : ITy} (hw : t.width = .w64) {z : Int} (h0 : 0 ≤ z) (h1 : z < 2 ^ 63) : t.read z = z := by
   unfold ITy.read toSigned
@@ -167,14 +172,14 @@ theorem cpaInv_shift {Z B9 n : Nat} {v v' : SymTerm × SymTerm × Int} (hv : cpa
       simp only [SymTerm.mentions, Bool.or_eq_false_iff] at hw
       have hX : rn (ρL 768) X = X := rn_noWarp (ρL_noWarp 768) hw.1
       simp only [shapeOK, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hsh
-      obtain ⟨⟨htw, hc0⟩, hc1⟩ := hsh
+      obtain ⟨⟨⟨htw, hc0⟩, hc1⟩, hc16⟩ := hsh
       have hN : (n : Int) ≤ Nmx := by exact_mod_cast (show n ≤ Nmx by omega)
       simp only [Nmx, Hc] at hN hc1
       push_cast at hN
       refine ⟨fun t' ht' a ha => ?_, ?_, ?_⟩
-      · obtain ⟨v0, hv0, hv00, hv01⟩ := hA t' ht' a ha
+      · obtain ⟨v0, hv0, hv00, hv01, hv16⟩ := hA t' ht' a ha
         obtain ⟨x, hx, hxv⟩ := eval_add64 htw hc0 (by omega) hv0
-        refine ⟨v0 + 384, ?_, by omega, by simp only [Hc] at hv01 ⊢; push_cast; omega⟩
+        refine ⟨v0 + 384, ?_, by omega, by simp only [Hc] at hv01 ⊢; push_cast; omega, by omega⟩
         simp only [SymTerm.eval, hX, hx, bind, Option.bind, Fn2.eval, IBin.eval, Option.map_some, htw, Width.bits,
           Option.some.injEq]
         rw [read64 htw (by omega : (0 : Int) ≤ c + 384) (by omega)]
@@ -223,12 +228,12 @@ theorem inB_box (c : Fin L.nctaid.size) : InB (BdZ Z B9) (aOfT L T c) := by
 theorem cell_valT (hok : cpaCellOK Z B9 = true) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (M T0 m : Nat)
     (i : Fin 128) {s n : Nat} {D S : SymTerm} {z : Int} (h : (TLx M).cpa.lookup (s, n) = some (D, S, z))
     (hn : n ≤ Nmx) :
-    ∃ v : ℤ, S.evalVal (envT L M₀ c M T T0 m i) M₀ = some (.int v) ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n ∧
+    ∃ v : ℤ, S.evalVal (envT L M₀ c M T T0 m i) M₀ = some (.int v) ∧ 0 ≤ v ∧ v ≤ Hc + 128 * n ∧ v % 16 = 0 ∧
       ∀ j < 8, (vecCellTerm S ⟨.b, .w16⟩ j).evalVal (envT L M₀ c M T T0 m i) M₀ = some (.int (v + 2 * j)) := by
   obtain ⟨hA, -, -⟩ := cpaInvX hok h hn
-  obtain ⟨v, hev, h0, h1⟩ := hA i i.isLt (aOfT L T c) (inB_box hF hz h9 c)
+  obtain ⟨v, hev, h0, h1, h16⟩ := hA i i.isLt (aOfT L T c) (inB_box hF hz h9 c)
   have hce := conc_okT hF M₀ c M T0 m i
-  refine ⟨v, evalV_of hce hev, h0, h1, fun j hj => ?_⟩
+  refine ⟨v, evalV_of hce hev, h0, h1, h16, fun j hj => ?_⟩
   apply evalV_of hce
   unfold vecCellTerm
   split
