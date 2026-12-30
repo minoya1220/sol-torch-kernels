@@ -257,6 +257,37 @@ theorem head_info_T {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 
       obtain ⟨rfl, _⟩ := hll
       exact frame_instr_mem hst'
 
+section C
+variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
+  [Spec.Transcendental 𝕜]
+
+/-! ## The copy-group instructions -/
+
+/-- `commit_group`'s effect on a copy in flight. -/
+def commitF (tid g : Nat) (op : AsyncOp) : AsyncOp :=
+  match op with
+  | .asyncCopy s d n k t none => .asyncCopy s d n k t (if t = tid then some g else none)
+  | op => op
+
+theorem exec_commit {L : Launch 𝕜} {tid : Nat} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (h : exec L tid .cpAsyncCommit th sh = .next th' sh') :
+    sh'.inflight = sh.inflight.map (commitF tid th.cpGroups) := by
+  simp only [exec, Outcome.next.injEq] at h
+  obtain ⟨-, rfl⟩ := h
+  rfl
+
+theorem exec_wait {L : Launch 𝕜} {tid m : Nat} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
+    (h : exec L tid (.cpAsyncWait m) th sh = .next th' sh') :
+    ∀ op ∈ sh.inflight, ∀ s d n k g, op = .asyncCopy s d n k tid (some g) → ¬ g + m < th.cpGroups := by
+  simp only [exec] at h
+  split_ifs at h with hany
+  intro op hop s d n k g hop' hlt
+  apply hany
+  rw [List.any_eq_true]
+  exact ⟨op, hop, by subst hop'; simpa using hlt⟩
+
+end C
+
 section S
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
