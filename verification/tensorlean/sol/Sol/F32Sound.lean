@@ -128,24 +128,30 @@ theorem regMap (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
   regMapSound_nzRewrite (z := W) (by simp only [gridEnvV, threadEnv]; exact hL.pW) hL.W1
     (by have := hL.W2; omega)
 
-/-- Integer value of a node gives its value in the thread's environment. -/
-theorem evalV (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
-    (c : Fin L.nctaid.size) (i : Fin E.ntid) {x : SymTerm} {z : ℤ}
-    (h : x.eval (envI (shape a b o n W T sa sb so c i)) = some z) :
-    x.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int z) :=
-  SymTerm.evalVal_of_eval M₀ (envI_sound hL c i) (fun a w z h => by simp [envI] at h) x h
+theorem launchFits (hL : F32Launch L G a b o n W T p36 sa sb so) : E.LaunchFits block L := by
+  have hTW : 0 ≤ T / W := Int.ediv_nonneg hL.T0 (by have := hL.W1; omega)
+  have := mul_nonneg hTW hL.sa0; have := mul_nonneg hTW hL.sb0; have := mul_nonneg hTW hL.so0
+  obtain ⟨⟩ := hL
+  refine elem_launchFits ‹_› rfl ‹_› (by omega) ?_
+  simp only [ps, List.forall_mem_cons]
+  refine ⟨⟨a, ‹_›, ?_⟩, ⟨b, ‹_›, ?_⟩, ⟨o, ‹_›, ?_⟩, ⟨n, ‹_›, ?_⟩, ⟨W, ‹_›, ?_⟩, ⟨T, ‹_›, ?_⟩, ⟨p36, ‹_›, ?_⟩, ⟨sa, ‹_›, ?_⟩,
+    ⟨sb, ‹_›, ?_⟩, ⟨so, ‹_›, ?_⟩, nofun⟩ <;> simp only [Width.bits] <;> omega
+
+/-- Where a working thread's rows and window lie, for the launch-wide bounds. -/
+theorem rowFacts (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid)
+    (ht : (shape a b o n W T sa sb so c i).t < T) (s : Sh) (hs : s = shape a b o n W T sa sb so c i) :
+    s.P = o + 4 * (s.q * so) ∧ s.A = a + 4 * (s.q * sa) ∧ s.B = b + 4 * (s.q * sb) ∧ s.W = W ∧ s.n = n ∧ s.T = T ∧ s.t < T ∧
+      0 ≤ s.q * so ∧ s.q * so ≤ T / W * so ∧ 0 ≤ s.q * sa ∧ s.q * sa ≤ T / W * sa ∧ 0 ≤ s.q * sb ∧ s.q * sb ≤ T / W * sb := by
+  subst hs
+  have hq := qW (preT hL c i)
+  have hqle : (shape a b o n W T sa sb so c i).q ≤ T / W := Int.ediv_le_ediv (by have := hL.W1; omega) (by omega)
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, ht, Int.mul_nonneg hq.1 hL.so0, Int.mul_le_mul_of_nonneg_right hqle hL.so0,
+    Int.mul_nonneg hq.1 hL.sa0, Int.mul_le_mul_of_nonneg_right hqle hL.sa0, Int.mul_nonneg hq.1 hL.sb0,
+    Int.mul_le_mul_of_nonneg_right hqle hL.sb0⟩
 
 end
 
-/-! ## Path records -/
-
-theorem chk_tail (hP : PathsOk bd ut) (m : Nat) (hm : m ≤ 3) :
-    checkRun (runWith bd (tailTbl m)) ((tailW ut).take m) (tailR.take (2 * m)) [] [] = true := by
-  interval_cases m
-  · exact hP.tail0
-  · exact hP.tail1
-  · exact hP.tail2
-  · exact hP.tail3
+/-! ## Each thread's path -/
 
 def cell32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
 def lo64 (x : SymTerm) : SymTerm := .app1 (Fn1.lo PackTy.b64) (.app1 (Fn1.initCell Width.w64) x)
@@ -157,126 +163,64 @@ def tailVals (ut : SymTerm → SymTerm → SymTerm) : List SymTerm :=
   [ut (cell32 n52) (cell32 n61), ut (cell32 n92) (cell32 n93), ut (cell32 n71) (cell32 n72),
     ut (cell32 n96) (cell32 n97)]
 
-theorem vecW_run {s : Sh} (h : PreW s) : IsRun (envI s) (vecW ut) (s.P + 16 * s.r) .w32 (vecVals ut) := by
-  is_run [e67 h, e68 h, e69 h, e70 h]
-
-theorem tailW_run {s : Sh} (h : PreW s) : IsRun (envI s) (tailW ut) (s.P + 16 * s.r) .w32 (tailVals ut) := by
-  is_run [e64 h, e91 h, e94 h, e95 h]
-
-/-! ## Reads stay in the inputs -/
-
-def InRows (s : Sh) (x : ℤ) (w : Width) : Prop :=
-  (s.A ≤ x ∧ x + w.bytes ≤ s.A + 16 * s.r + 16) ∨ (s.B ≤ x ∧ x + w.bytes ≤ s.B + 16 * s.r + 16)
-
-theorem vecR_mem {s : Sh} (h : PreW s) {rd : SymGlobalRead} (hm : rd ∈ vecR) :
-    rd.guard = .const 1 ∧ ∃ x, rd.addr.eval (envI s) = some x ∧ InRows s x rd.width := by
-  have hr := rFacts h
-  simp only [vecR, List.mem_cons, List.not_mem_nil, or_false] at hm
-  rcases hm with rfl | rfl | rfl | rfl
-  · exact ⟨rfl, _, e52 h, Or.inl (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e71 h, Or.inl (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e61 h, Or.inr (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e72 h, Or.inr (by simp [Width.bytes]; omega)⟩
-
-theorem tailR_mem {s : Sh} (h : PreW s) {m : Nat} {rd : SymGlobalRead} (hm : rd ∈ tailR.take (2 * m)) :
-    rd.guard = .const 1 ∧ ∃ x, rd.addr.eval (envI s) = some x ∧ InRows s x rd.width := by
-  have hr := rFacts h
-  have hm' : rd ∈ tailR := List.mem_of_mem_take hm
-  simp only [tailR, List.mem_cons, List.not_mem_nil, or_false] at hm'
-  rcases hm' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exact ⟨rfl, _, e52 h, Or.inl (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e61 h, Or.inr (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e92 h, Or.inl (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e93 h, Or.inr (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e71 h, Or.inl (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e72 h, Or.inr (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e96 h, Or.inl (by simp [Width.bytes]; omega)⟩
-  · exact ⟨rfl, _, e97 h, Or.inr (by simp [Width.bytes]; omega)⟩
-
-/-! ## Each thread's path -/
+def exitP : Path := { tbl := exitTbl }
+def vecP (ut : SymTerm → SymTerm → SymTerm) : Path :=
+  { tbl := vecTbl, W := vecW ut, R := vecR, B := vecB, vals := vecVals ut }
+def tailP (ut : SymTerm → SymTerm → SymTerm) (m : ℕ) : Path :=
+  { tbl := tailTbl m, W := (tailW ut).take m, R := tailR.take (2 * m), vals := (tailVals ut).take m }
 
 def tailLen (s : Sh) : Nat := (s.n - 4 * s.r).toNat
 
-def thTbl (s : Sh) : List (SymTerm × Bool) :=
-  if s.T ≤ s.t then exitTbl else if 4 * s.r + 4 ≤ s.n then vecTbl else tailTbl (tailLen s)
+/-- Thread `s`'s path: it exits when it has no window, else handles a full window or the row's tail. -/
+def path (ut : SymTerm → SymTerm → SymTerm) (s : Sh) : Path :=
+  if s.T ≤ s.t then exitP else if 4 * s.r + 4 ≤ s.n then vecP ut else tailP ut (tailLen s)
 
-def thW (ut : SymTerm → SymTerm → SymTerm) (s : Sh) : List SymGlobalWrite :=
-  if s.T ≤ s.t then [] else if 4 * s.r + 4 ≤ s.n then vecW ut else (tailW ut).take (tailLen s)
-
-def thR (s : Sh) : List SymGlobalRead :=
-  if s.T ≤ s.t then [] else if 4 * s.r + 4 ≤ s.n then vecR else tailR.take (2 * tailLen s)
-
-def thB (s : Sh) : List SymStvBase :=
-  if s.T ≤ s.t then [] else if 4 * s.r + 4 ≤ s.n then vecB else []
-
-/-- The values thread `s` stores, in address order from `P + 16 r` on. -/
-def thVals (ut : SymTerm → SymTerm → SymTerm) (s : Sh) : List SymTerm :=
-  if s.T ≤ s.t then [] else if 4 * s.r + 4 ≤ s.n then vecVals ut else (tailVals ut).take (tailLen s)
-
-theorem tailLen_le {s : Sh} (h : PreT s) (hn : ¬ 4 * s.r + 4 ≤ s.n) : tailLen s ≤ 3 := by
-  unfold tailLen; omega
-
-theorem thRun (hP : PathsOk bd ut) {s : Sh} (h : PreT s) :
-    checkRun (runWith bd (thTbl s)) (thW ut s) (thR s) (thB s) [] = true := by
-  unfold thTbl thW thR thB
+theorem path_run (hP : PathsOk bd ut) {s : Sh} (h : PreT s) :
+    checkRun (runWith bd (path ut s).tbl) (path ut s).W (path ut s).R (path ut s).B (path ut s).G = true := by
+  unfold path
   split_ifs with h1 h2
   · exact hP.exit
   · exact hP.vec
-  · exact chk_tail hP _ (tailLen_le h h2)
-
-theorem thW_run {s : Sh} (hW : s.t < s.T → PreW s) :
-    IsRun (envI s) (thW ut s) (s.P + 16 * s.r) .w32 (thVals ut s) := by
-  unfold thW thVals
-  split_ifs with h1 h2
-  · exact IsRun.nil
-  · exact vecW_run (hW (by omega))
-  · exact (tailW_run (hW (by omega))).take _
-
-theorem thVals_length {s : Sh} (h : PreT s) :
-    ((thVals ut s).length : ℤ) = if s.T ≤ s.t then 0 else if 4 * s.r + 4 ≤ s.n then 4 else max (s.n - 4 * s.r) 0 := by
-  unfold thVals
-  split_ifs with h1 h2
-  · rfl
-  · rfl
-  · have := tailLen_le h h2
-    simp only [List.length_take, tailVals, List.length_cons, List.length_nil]
-    unfold tailLen at *; omega
+  · have : tailLen s ≤ 3 := by unfold tailLen; omega
+    generalize tailLen s = m at *
+    interval_cases m
+    exacts [hP.tail0, hP.tail1, hP.tail2, hP.tail3]
 
 section
 variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so : ℤ}
 
-theorem thTbl_sound (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
-    (c : Fin L.nctaid.size) (i : Fin E.ntid) :
-    ∀ p ∈ thTbl (shape a b o n W T sa sb so c i),
-      p.1.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int (if p.2 then 1 else 0)) := by
-  have hT := preT hL c i
-  have e6v := evalV hL M₀ c i (e6 hT)
-  intro p hp
-  unfold thTbl at hp
-  split_ifs at hp with h1 h2
-  · simp only [exitTbl, List.mem_cons, List.not_mem_nil, or_false] at hp
-    subst hp; rw [e6v]; simp [h1]
-  · have hW := preW hL c i (by have hTT : (shape a b o n W T sa sb so c i).T = T := rfl; omega)
-    simp only [vecTbl, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl | rfl | rfl
-    · rw [e6v]; simp [h1]
-    · rw [evalV hL M₀ c i (e45 hW)]; simp; omega
-    · exact evalV hL M₀ c i (e55 hW)
-    · exact evalV hL M₀ c i (e63 hW)
-  · have hW := preW hL c i (by have hTT : (shape a b o n W T sa sb so c i).T = T := rfl; omega)
-    simp only [tailTbl, List.mem_append, List.mem_cons, List.not_mem_nil, or_false, List.mem_map,
-      List.mem_range] at hp
-    rcases hp with (rfl | rfl) | ⟨j, hj, rfl⟩
-    · rw [e6v]; simp [h1]
-    · rw [evalV hL M₀ c i (e45 hW)]; simp; omega
-    · have hm : tailLen (shape a b o n W T sa sb so c i) ≤ j ↔ (shape a b o n W T sa sb so c i).n ≤ 4 * (shape a b o n W T sa sb so c i).r + j := by
-        unfold tailLen; omega
-      interval_cases j <;> simp only [tailGs, List.getD_cons_succ, List.getD_cons_zero] <;>
-      first
-        | (rw [evalV hL M₀ c i (e74 hW)]; simp only [decide_eq_true_eq]; split_ifs <;> first | rfl | omega)
-        | (rw [evalV hL M₀ c i (e79 hW)]; simp only [decide_eq_true_eq]; split_ifs <;> first | rfl | omega)
-        | (rw [evalV hL M₀ c i (e84 hW)]; simp only [decide_eq_true_eq]; split_ifs <;> first | rfl | omega)
-        | (rw [evalV hL M₀ c i (e90 hW)]; simp only [decide_eq_true_eq]; split_ifs <;> first | rfl | omega)
+theorem path_ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin E.ntid)
+    (s : Sh) (hs : s = shape a b o n W T sa sb so c i) :
+    (path ut s).Ok (envI s) (gridEnvV L E.ntid c i) M₀ s.t s.P s.r n T o (o + 4 * (T / W * so) + 16 * W) 4 16 .w32 := by
+  have hT : PreT s := hs ▸ preT hL c i
+  have henv : ∀ v z, envI s v = some z → gridEnvV L E.ntid c i v = some (.int z) := hs ▸ envI_sound hL c i
+  have hcell : ∀ a w z, envI s (.initCell a w) = some z → False := fun a w z h => by simp [envI] at h
+  have hTT : s.T = T := by rw [hs]; rfl
+  unfold path
+  split_ifs with h1 h2
+  · exact ⟨by unfold exitP exitTbl; path_tbl henv hcell hT, .nil, .inl rfl, nofun, nofun, nofun⟩
+  all_goals
+    have hW : PreW s := hs ▸ preW hL c i (by rw [← hs]; omega)
+    have hf := facts hW
+    have hrow := rowFacts hL c i (by rw [← hs]; omega) s hs
+    have := hL.sepA; have := hL.sepB
+    have e6 := fun h : PreW s => e6 h.toPreT
+  · exact ⟨by unfold vecP vecTbl; path_tbl henv hcell hW, by is_run hW 4,
+      .inr (by simp only [vecP, vecVals, List.length_cons, List.length_nil, Width.bytes]; omega),
+      by unfold vecP vecR; path_reads hW, by unfold vecP vecB; path_reads hW, nofun⟩
+  · have hm : (tailLen s : ℤ) = max (s.n - 4 * s.r) 0 := by unfold tailLen; omega
+    generalize tailLen s = m at *
+    refine ⟨?_, IsRun.take (W := tailW ut) (vals := tailVals ut) (by is_run hW 4) m, ?_,
+      fun rd h => ?_, nofun, nofun⟩
+    · show ∀ x ∈ [(n6, false), (n45, true), (n74, decide (m ≤ 0)), (n79, decide (m ≤ 1)), (n84, decide (m ≤ 2)),
+        (n90, decide (m ≤ 3))], _
+      path_tbl henv hcell hW
+    · rcases Nat.eq_zero_or_pos m with rfl | h0
+      · exact .inl rfl
+      · right; simp only [tailP, tailVals, List.length_take, List.length_cons, List.length_nil, Width.bytes]; omega
+    · have all : ∀ rd ∈ tailR, ∃ x, rd.addr.eval (envI s) = some x ∧
+        (x + rd.width.bytes + 8 ≤ o ∨ o + 4 * (T / W * so) + 16 * W + 8 ≤ x) := by unfold tailR; path_reads hW
+      exact all rd (List.mem_of_mem_take h)
 
 end
 end Sol.F32
