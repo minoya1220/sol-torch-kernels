@@ -8,7 +8,10 @@ kernel's memory stays small. The facts about every place of the trace are checke
 (`fused`): most of their time is looking the places up in the table, and the kernel then does that once. -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
-open Sol.Tc.GemmRunG Sol.Tc.GemmPosG
+open Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
+open Sol.Tc.GemmEpiG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmEpiTabG Sol.Tc.GemmIexG
+open Sol.Tc.GemmInstrG Sol.Tc.GemmGridG Sol.Tc.GemmFragG Sol.Tc.GemmOutG
+open Sol.Tc.GemmErrG
 
 namespace Sol.Tc
 
@@ -26,12 +29,19 @@ theorem all_chunk (m : Nat) [NeZero m] {n : Nat} {p : Nat → Bool}
 def fusedAt (L : List (Nat × (Nat → Bool))) (m c : Nat) : Bool :=
   L.all fun q => (List.range' (m * c) m).all fun k => decide (q.1 ≤ k) || q.2 k
 
+/-- Every check of `L`, one after the other. -/
+def FusedP : List (Nat × (Nat → Bool)) → Prop
+  | [] => True
+  | q :: L => (List.range q.1).all q.2 = true ∧ FusedP L
+
+theorem fusedP_of : ∀ {L : List (Nat × (Nat → Bool))}, (∀ q ∈ L, (List.range q.1).all q.2 = true) → FusedP L
+  | [], _ => trivial
+  | q :: _, h => ⟨h q (.head _), fusedP_of fun r hr => h r (.tail _ hr)⟩
+
 theorem fused (m : Nat) [NeZero m] (N : Nat) {L : List (Nat × (Nat → Bool))} (hN : (L.all fun q => decide (q.1 ≤ N)) = true)
-    (h : ∀ c, c < N / m + 1 → fusedAt L m c = true) (j : Nat) (hj : j < L.length) :
-    (List.range L[j].1).all L[j].2 = true := by
-  have hN := of_decide_eq_true (List.all_eq_true.mp hN _ (List.getElem_mem hj))
-  exact all_chunk m fun c hc => List.all_eq_true.mp
-    (h c (hc.trans_le (Nat.succ_le_succ (Nat.div_le_div_right hN)))) _ (List.getElem_mem hj)
+    (h : ∀ c, c < N / m + 1 → fusedAt L m c = true) : FusedP L :=
+  fusedP_of fun q hq => all_chunk m fun c hc => List.all_eq_true.mp
+    (h c (hc.trans_le (Nat.succ_le_succ (Nat.div_le_div_right (of_decide_eq_true (List.all_eq_true.mp hN q hq)))))) q hq
 
 open Lean Meta Elab Term in
 /-- `kpred% f`, for a check `f` that is `(List.range n).all p`, alone or beside an `&&`: the pair `(n, p)`. -/
@@ -91,32 +101,32 @@ macro "gemm_checks " s:term:max l:term:max : term => `(
     epi_wrOK_ok := by keach
     grid_ok := by kcases <;> exact ⟨by decide +kernel, by decide +kernel⟩
     outPart_ok := by keach
-    placesOK_ok := h 0 (by decide)
-    ph7OK_ok := h 1 (by decide)
+    placesOK_ok := h.1
+    ph7OK_ok := h.2.1
     lateOK_ok := by decide +kernel
-    stepsOK_ok := h 2 (by decide)
+    stepsOK_ok := h.2.2.1
     ldmLOK_ok := by decide +kernel
-    ldPosOK_ok := h 3 (by decide)
+    ldPosOK_ok := h.2.2.2.1
     ldOK_ok := by kchunk 12
-    lwMono_ok := h 4 (by decide)
-    phLow_ok := h 5 (by decide)
+    lwMono_ok := h.2.2.2.2.1
+    phLow_ok := h.2.2.2.2.2.1
     ldIdxOK_ok := by decide +kernel
     mmaLOK_ok := by decide +kernel
     ldSitePhOK_ok := by decide +kernel
-    mmaPosOK_ok := h 6 (by decide)
+    mmaPosOK_ok := h.2.2.2.2.2.2.1
     mmaSitePhOK_ok := by decide +kernel
     mmaShapeOK_ok := by decide +kernel
     ldTabOK_ok := by decide +kernel
-    shflPosOK_ok := h 7 (by decide)
+    shflPosOK_ok := h.2.2.2.2.2.2.2.1
     stwLOK_ok := by decide +kernel
     ldvLOK_ok := by decide +kernel
     stAlOK_ok := by decide +kernel
     stSlotsOK_ok := by decide +kernel
     wrLen_ok := by decide +kernel
     stPlOK_ok := by decide +kernel
-    ldPlOK_ok := h 8 (by decide)
-    ph8OK_ok := h 9 (by decide)
-    stvPlOK_ok := Bool.and_eq_true_iff.mpr ⟨by decide +kernel, h 10 (by decide)⟩
+    ldPlOK_ok := h.2.2.2.2.2.2.2.2.1
+    ph8OK_ok := h.2.2.2.2.2.2.2.2.2.1
+    stvPlOK_ok := Bool.and_eq_true_iff.mpr ⟨by decide +kernel, h.2.2.2.2.2.2.2.2.2.2.1⟩
     tabOK_ok := by decide +kernel
     cpaKeyOK_ok := by decide +kernel
     srcTOK_ok := by exact Bool.and_eq_true_iff.mpr ⟨by decide +kernel, by kchunk 32⟩
