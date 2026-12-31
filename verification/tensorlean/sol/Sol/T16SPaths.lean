@@ -2,10 +2,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The 16-bit three-input kernel's paths, all three inputs strided
-
-As for the contiguous one-input kernel (`UnSymPaths.lean`): each path is a run of `pathExec` with a
-decision table for the branch guards it meets. -/
+/-! # The 16-bit three-input kernel's paths, all three inputs strided -/
 
 namespace Sol.T16S
 

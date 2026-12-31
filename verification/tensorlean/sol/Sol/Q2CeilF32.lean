@@ -14,7 +14,7 @@ open Sol.F32O (off)
 def body : Stmt := stmt_of% (include_str "ceil_f32_o2.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32Int32_Int32Int32Int32Int32_Int32_0"
 
 /-- The value stored for one input element `x` (32-bit). -/
-def ut (x : SymTerm) : SymTerm := .app1 (.cvtData (some .rp) {} (CTy.flt .f32) (CTy.flt .f32) .w32 .w32) x
+def ut (x : SymTerm) : SymTerm := .app1 (.cvtData (some .rp) {} (.flt .f32) (.flt .f32) .w32 .w32) x
 
 instance_of unop_o2_every_element ut
 

@@ -12,10 +12,10 @@ open Sol.T16
 def body : Stmt := stmt_of% (include_str "addcmul_f16.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 
 /-- The value stored for input elements `x` (of `a`), `y` (of `b`) and `z` (of `e`), 16-bit cells. -/
-def ut (x y z : SymTerm) : SymTerm := .app1 (.cvtData none {} (CTy.flt .f16) (CTy.flt .f32) .w16 .w32) (.app3 (.ffmaMix {} .f32 .f16) y z (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) x))
+def ut (x y z : SymTerm) : SymTerm := .app1 (.cvtData none {} (.flt .f16) (.flt .f32) .w16 .w32) (.app3 (.ffmaMix {} .f32 .f16) y z (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) x))
 
 /-- The value stored for 32-bit input pairs `x` (of `a`), `y` (of `b`) and `z` (of `e`). -/
-def vt (x y z : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.hi .b32) y) (.app1 (.hi .b32) z) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) (.app1 (.hi .b32) x))) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.lo .b32) y) (.app1 (.lo .b32) z) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) (.app1 (.lo .b32) x)))
+def vt (x y z : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.hi .b32) y) (.app1 (.hi .b32) z) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) (.app1 (.hi .b32) x))) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.lo .b32) y) (.app1 (.lo .b32) z) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) (.app1 (.lo .b32) x)))
 
 instance_of ternop16_every_element ut vt
 

@@ -2,10 +2,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The vector-width-1 fp32 one-input kernel's paths
-
-Three paths: the thread has no row (`t ≥ T`), its element is in the row (`0 ≤ r < n`), or it is not.
-Each is a run of `pathExec` with a decision table for the branch guards it meets. -/
+/-! # The vector-width-1 fp32 one-input kernel's paths -/
 
 namespace Sol.V1U
 

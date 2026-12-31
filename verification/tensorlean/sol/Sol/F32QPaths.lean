@@ -3,11 +3,7 @@ import Sol.NodeEval2
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The fp32 one-input kernel's paths, two outer dimensions
-
-As for the two-input kernel (`F32OPaths.lean`): each path is a run of `pathExec` with a decision table
-for the branch guards it meets. Both the window count (offset 20) and the first outer size (offset 28)
-are divisors, rewritten by `nzRewrite2`. -/
+/-! # The fp32 one-input kernel's paths, two outer dimensions -/
 
 namespace Sol.F32Q
 open IntEval

@@ -2,12 +2,7 @@ import Sol.T16WPaths
 import Sol.NodeEval
 open PtxSem.Semantics PtxSem.Symbolic
 
-/-!
-# Values of the integer terms, for symbolic shapes
-
-`Facts` is what a thread with a window needs. `node_values` finds and proves the value of
-each recorded term: the rows' first bytes, the tests that choose the path, and the addresses.
--/
+/-! # The bf16 and fp16 `where` kernels' integer terms and their values -/
 
 namespace Sol.T16W
 open IntEval

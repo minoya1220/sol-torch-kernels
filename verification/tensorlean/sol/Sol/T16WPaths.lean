@@ -3,10 +3,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The bf16 and fp16 `where` kernels' paths
-
-As for the fp32 kernel (`F32WPaths.lean`), with windows of 8 elements: each path is a run of `pathExec`
-with a decision table for the branch guards it meets, checked for both kernels. -/
+/-! # The bf16 and fp16 `where` kernels' paths -/
 
 namespace Sol.T16W
 

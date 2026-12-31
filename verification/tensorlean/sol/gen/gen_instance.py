@@ -41,7 +41,7 @@ if run.returncode or not values:
 
 def short(term):
     """`SymTerm.app2 (Fn2.fbin FBin.add { } FTy.f32) x y` as `.app2 (.fbin .add {} .f32) x y`"""
-    return re.sub(r"\b(?:SymTerm|Fn[123]|FBin|FTy|Cmp|Width|PackTy|FUn|CTy|FRnd|IRnd|Rnd)\.(?=\w)", ".", " ".join(term.split())).replace("{ }", "{}")
+    return re.sub(r"\b(?:SymTerm|Fn[123]|FBin|FTy|Cmp|Width|PackTy|FUn|CTy|FRnd|IRnd|Rnd|IBin|PBin)\.(?=\w)", ".", " ".join(term.split())).replace("{ }", "{}")
 
 
 out = re.sub(r"^def body : Stmt := .*$", lambda _: f"def body : Stmt := {body}", src, flags=re.M)

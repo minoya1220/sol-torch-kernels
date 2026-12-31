@@ -12,10 +12,10 @@ open Sol.UnSym
 def body : Stmt := stmt_of% (include_str "reciprocal_f16.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32_Int32_0"
 
 /-- The value stored for one input element `x` (a 16-bit cell). -/
-def ut (x : SymTerm) : SymTerm := .app1 (.cvtData none {} (CTy.flt .f16) (CTy.flt .f32) .w16 .w32) (.app1 (.fun1 .rcp {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) x))
+def ut (x : SymTerm) : SymTerm := .app1 (.cvtData none {} (.flt .f16) (.flt .f32) .w16 .w32) (.app1 (.fun1 .rcp {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) x))
 
 /-- The value stored for a 32-bit input pair `c`. -/
-def vt (c : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app1 (.fun1 .rcp {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) (.app1 (.hi .b32) c))) (.app1 (.fun1 .rcp {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) (.app1 (.lo .b32) c)))
+def vt (c : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app1 (.fun1 .rcp {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) (.app1 (.hi .b32) c))) (.app1 (.fun1 .rcp {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) (.app1 (.lo .b32) c)))
 
 instance_of unop_bf16_every_element ut vt
 

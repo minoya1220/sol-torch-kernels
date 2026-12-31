@@ -2,10 +2,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The fp32 three-input kernel's paths, all inputs strided
-
-As for the two-input kernel (`F32Paths.lean`): each path is a run of `pathExec` with a decision table
-for the branch guards it meets. -/
+/-! # The fp32 three-input kernel's paths, all inputs strided -/
 
 namespace Sol.F32S3
 

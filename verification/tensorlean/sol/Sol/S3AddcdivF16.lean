@@ -13,11 +13,11 @@ open Sol.T16 (TCongr)
 def body : Stmt := stmt_of% (include_str "addcdiv_f16_sss.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 
 /-- The value stored for input elements `x` (of `a`), `y` (of `b`) and `z` (of `e`), 16-bit cells. -/
-def ut (x y z : SymTerm) : SymTerm := .app1 (.cvtData none {} (CTy.flt .f16) (CTy.flt .f32) .w16 .w32) (.app3 (.ffmaMix {} .f32 .f16) x (.const 15360) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) y) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) z)))
+def ut (x y z : SymTerm) : SymTerm := .app1 (.cvtData none {} (.flt .f16) (.flt .f32) .w16 .w32) (.app3 (.ffmaMix {} .f32 .f16) x (.const 15360) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) y) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) z)))
 
 /-- The value stored in a 32-bit cell for input elements `x0`, `y0`, `z0` (low half) and `x1`, `y1`, `z1`
 (high half) of `a`, `b` and `e`. -/
-def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app3 (.ffmaMix {} .f32 .f16) x1 (.const 15360) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) y1) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) z1))) (.app3 (.ffmaMix {} .f32 .f16) x0 (.const 15360) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) y0) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) z0)))
+def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app3 (.ffmaMix {} .f32 .f16) x1 (.const 15360) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) y1) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) z1))) (.app3 (.ffmaMix {} .f32 .f16) x0 (.const 15360) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) y0) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) z0)))
 
 instance_of ternss_b16_every_element ut ht
 

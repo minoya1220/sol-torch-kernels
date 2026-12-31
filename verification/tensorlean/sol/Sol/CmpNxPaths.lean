@@ -3,11 +3,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The fp32 comparison kernel's paths, the first input strided and the second contiguous, symbolic shapes
-
-Each path is a run of `pathExec` with a decision table for the branch guards it meets; the Lean
-kernel checks that each run's writes, reads, store bases and leftover guards are the recorded
-ones (`N.vecW` etc.). -/
+/-! # The fp32 comparison kernel's paths, the first input strided and the second contiguous, symbolic shapes -/
 
 namespace Sol.CmpNx
 

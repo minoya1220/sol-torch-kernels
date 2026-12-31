@@ -13,11 +13,11 @@ open Sol.AddSym (BCongr)
 def body : Stmt := stmt_of% (include_str "div_f16_cs.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
 /-- The value stored for input elements `x` (first input) and `y` (second input), both 16-bit cells. -/
-def bt (x y : SymTerm) : SymTerm := .app1 (.cvtData none {} (CTy.flt .f16) (CTy.flt .f32) .w16 .w32) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) x) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) y))
+def bt (x y : SymTerm) : SymTerm := .app1 (.cvtData none {} (.flt .f16) (.flt .f32) .w16 .w32) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) x) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) y))
 
 /-- The value stored in a 32-bit output cell: `x` is the first input's 32-bit cell (two elements), `y`
 and `z` the second input's elements behind the low and the high half. -/
-def vt (x y z : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) (.app1 (.hi .b32) x)) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) z)) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) (.app1 (.lo .b32) x)) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) y))
+def vt (x y z : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) (.app1 (.hi .b32) x)) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) z)) (.app2 (.fbin .div {} .f32) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) (.app1 (.lo .b32) x)) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) y))
 
 instance_of binm_b16_every_element bt vt
 

@@ -2,12 +2,7 @@ import Sol.F32S3Paths
 import Sol.NodeEval
 open PtxSem.Semantics PtxSem.Symbolic
 
-/-!
-# Values of the integer terms, for symbolic shapes
-
-`Facts` is what a thread with a window needs. `node_values` finds and proves the value of
-each recorded term: the rows' first bytes, the tests that choose the path, and the addresses.
--/
+/-! # The fp32 three-input kernel's integer terms and their values, all inputs strided -/
 
 namespace Sol.F32S3
 open IntEval

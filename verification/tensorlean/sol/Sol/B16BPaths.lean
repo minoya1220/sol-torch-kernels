@@ -2,10 +2,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The 16-bit kernel's paths, second input broadcast along the row
-
-As for the two-input kernel (`AddSymPaths.lean`): each path is a run of `pathExec` with a decision
-table for the branch guards it meets. -/
+/-! # The 16-bit kernel's paths, second input broadcast along the row -/
 
 namespace Sol.B16B
 

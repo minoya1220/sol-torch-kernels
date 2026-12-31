@@ -13,7 +13,7 @@ open Sol.UnSym (UCongr)
 def body : Stmt := stmt_of% (include_str "trunc_f16_v1.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32_Int32_0"
 
 /-- The value stored for input element `x`, 16-bit cell. -/
-def u (x : SymTerm) : SymTerm := .app1 (.cvtData (some .rz) {} (CTy.flt .f16) (CTy.flt .f16) .w16 .w16) x
+def u (x : SymTerm) : SymTerm := .app1 (.cvtData (some .rz) {} (.flt .f16) (.flt .f16) .w16 .w16) x
 
 instance_of v1u_b16_every_element u
 

@@ -14,11 +14,11 @@ open Sol.T16S (HCongr)
 def body : Stmt := stmt_of% (include_str "addcmul_f16_scc.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 
 /-- The value stored in a tail element for input elements `x`, `y`, `z` (first, second, third input). -/
-def ut (x y z : SymTerm) : SymTerm := .app1 (.cvtData none {} (CTy.flt .f16) (CTy.flt .f32) .w16 .w32) (.app3 (.ffmaMix {} .f32 .f16) y z (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) x))
+def ut (x y z : SymTerm) : SymTerm := .app1 (.cvtData none {} (.flt .f16) (.flt .f32) .w16 .w32) (.app3 (.ffmaMix {} .f32 .f16) y z (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) x))
 
 /-- The value stored in a 32-bit full-window cell for its six operands (a strided input's two elements,
 a contiguous input's 32-bit cell in both of its places, low half used in the first). -/
-def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.hi PackTy.b32) y1) (.app1 (.hi PackTy.b32) z1) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) x1)) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.lo PackTy.b32) y0) (.app1 (.lo PackTy.b32) z0) (.app1 (.cvtData none {} (CTy.flt .f32) (CTy.flt .f16) .w32 .w16) x0))
+def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := .app2 (.cvtPack .f16x2) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.hi .b32) y1) (.app1 (.hi .b32) z1) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) x1)) (.app3 (.ffmaMix {} .f32 .f16) (.app1 (.lo .b32) y0) (.app1 (.lo .b32) z0) (.app1 (.cvtData none {} (.flt .f32) (.flt .f16) .w32 .w16) x0))
 
 instance_of ternx_b16_every_element ut ht
 

@@ -2,11 +2,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The bf16 and fp16 three-input kernels' paths, symbolic shapes
-
-Each path is a run of `pathExec` with a decision table for the branch guards it meets; the Lean
-kernel checks that each run's writes, reads, store bases and leftover guards are the recorded
-ones (`N.vecW` etc.). -/
+/-! # The bf16 and fp16 three-input kernels' paths, symbolic shapes -/
 
 namespace Sol.T16
 

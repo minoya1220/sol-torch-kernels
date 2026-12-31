@@ -68,6 +68,9 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* : command => do
         old := old.push x
         new := new.push (mkAppN (Lean.mkConst name) scalars)
       let rest := xs.filter (!old.contains ·)
+      for x in rest do
+        let ty ← inferType x
+        if vars[1:].any fun v => ty.containsFVar v.fvarId! then throwError "{ty} would stay a hypothesis on a value function"
       let value := mkAppN (Lean.mkConst tmplName) (xs.map (·.replaceFVars old new))
       let type ← mkForallFVars rest concl
       let value ← mkLambdaFVars rest value

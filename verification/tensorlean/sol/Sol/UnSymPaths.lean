@@ -2,10 +2,7 @@ import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The one-input kernel's paths
-
-As for the add kernel (`AddSymPaths.lean`): each path is a run of `pathExec` with a decision table
-for the branch guards it meets. -/
+/-! # The one-input kernel's paths -/
 
 namespace Sol.UnSym
 
