@@ -52,7 +52,7 @@ theorem prods_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha
     hia, hib, rowAddr_eq (aOf L c) hla (by omega), rowAddr_eq (aOf L c) hlb (by omega), hia, hib]
   simp only [if_true, Bool.false_eq_true, if_false]
   simp only [Aval, Bval]
-  have hch : 16 * chunk s n < (64 * nT) := by rw [← a3]; exact Nat.mod_lt _ (by omega)
+  have hch : 16 * chunk s n < (64 * nT) := by rw [← a3]; exact Nat.mod_lt _ (by have := nT_ge; omega)
   generalize (rowLoc (ldI sa na) (32 * (i.val / 32))).2 = oa at a2 a3 ⊢
   generalize (rowLoc (ldI sb nb) (32 * (i.val / 32))).2 = ob at b2 b3 ⊢
   generalize aBase (aOf L c) = a0
@@ -60,11 +60,15 @@ theorem prods_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha
   generalize chunk s n = ch at hch a3 b3 ⊢
   rw [show a0 + oa +
       2 * ((64 * nT) * roA (8 * (idxA r k / 2) + laneA r k / 4) + coA (8 * (idxA r k / 2) + laneA r k / 4)) +
-      2 * (2 * (laneA r k % 4) + idxA r k % 2) = a0 + 2 * ((64 * nT) * (oa / 2 / (64 * nT) + r) + (16 * ch + k)) by rw [ra]; omega]
+      2 * (2 * (laneA r k % 4) + idxA r k % 2) = a0 + 2 * ((64 * nT) * (oa / 2 / (64 * nT) + r) + (16 * ch + k)) by
+        have := Nat.div_add_mod (oa / 2) (64 * nT)
+        rw [ra, Nat.mul_add (64 * nT) (oa / 2 / (64 * nT))]; omega]
   rw [show b0 + ob +
       2 * ((64 * nT) * roB (8 * (bo + idxB k cc / 2) + laneB k cc / 4) + coB (8 * (bo + idxB k cc / 2) + laneB k cc / 4)) +
       2 * (2 * (laneB k cc % 4) + idxB k cc % 2) = b0 + 2 * ((64 * nT) * (ob / 2 / (64 * nT) + cc + 8 * bo) + (16 * ch + k)) by
-    rw [rb]; omega]
+    have := Nat.div_add_mod (ob / 2) (64 * nT)
+    rw [rb, Nat.add_assoc (ob / 2 / (64 * nT)), Nat.mul_add (64 * nT) (ob / 2 / (64 * nT))]
+    rw [show 64 * nT * (cc + 8 * bo) = 64 * nT * (8 * bo + cc) by ring] at *; omega]
 
 /-! ## The hardware's valuation -/
 
@@ -234,6 +238,9 @@ theorem Stile_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (r 
   rw [Stile, range256, List.map_flatMap, sum_flatMap']
   congr 1
 
+theorem nT8 : (nT : 𝕜) ≤ 8 := by exact_mod_cast nT_le
+theorem nT0 : (0 : 𝕜) ≤ nT := Nat.cast_nonneg _
+
 theorem Stile_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (amax : 𝕜) (ham0 : 0 ≤ amax)
     (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval M₀ (aBase (aOf L c)) r k| ≤ amax)
@@ -251,7 +258,7 @@ theorem Stile_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (am
   have := List.sum_le_length_nsmul _ _ hle
   simp only [List.length_map, List.length_range, nsmul_eq_mul] at this
   have h2 : amax * amax ≤ 2 ^ (40 : ℕ) * 2 ^ (40 : ℕ) := mul_le_mul ham ham ham0 (by positivity)
-  have h3 : ((64 * nT) : 𝕜) * (2 ^ (40 : ℕ) * 2 ^ (40 : ℕ)) ≤ 2 ^ (89 : ℕ) := by norm_num
+  have h3 : ((64 * nT) : 𝕜) * (2 ^ (40 : ℕ) * 2 ^ (40 : ℕ)) ≤ 2 ^ (89 : ℕ) := by have := nT8 (𝕜 := 𝕜); norm_num; linarith
   push_cast at this
   simp only [Stile]
   nlinarith
@@ -341,11 +348,15 @@ theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     have h0 : 0 ≤ ρ * S + (4 * nT) * τ + Mx := by positivity
     have hX : q * (ρ * S + (4 * nT) * τ + Mx) ≤ 2 * (ρ * S + (4 * nT) * τ + Mx) := mul_le_mul_of_nonneg_right hq2 h0
     have hY : q * e ≤ 2 * 1 := mul_le_mul hq2 he1 he0 (by norm_num)
-    have h4 : 2 * (2 * (2 : 𝕜) ^ (89 : ℕ) + (4 * nT)) + (8 * nT) ≤ 2 ^ (127 : ℕ) := by norm_num
+    have h4 : 2 * (2 * (2 : 𝕜) ^ (89 : ℕ) + (4 * nT)) + (8 * nT) ≤ 2 ^ (127 : ℕ) := by
+      have := nT8 (𝕜 := 𝕜); norm_num; linarith
+    have hn := nT0 (𝕜 := 𝕜)
+    have hτn : (4 * nT : 𝕜) * τ ≤ (4 * nT) * 1 := mul_le_mul_of_nonneg_left ht1 (by linarith)
+    have hZ : (4 * nT : 𝕜) * (q * e) ≤ (4 * nT) * (2 * 1) := mul_le_mul_of_nonneg_left hY (by linarith)
     push_cast
     nlinarith
   obtain ⟨w, h, hw, hof, herr, hnum⟩ := tree_hw U nH T hT.1 hT.2.2 hleaf hov
-  refine ⟨h, by rw [hw, hnum (by rw [hT.2.1]; norm_num)], ?_⟩
+  refine ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_le; push_cast; first | omega | (have := nT8 (𝕜 := 𝕜); norm_num; linarith))], ?_⟩
   rw [hsum, hδsum, hT.2.1, hτ] at herr
   have hq0 : (0 : 𝕜) ≤ (1 + u32) ^ nH - 1 := by linarith
   have hMq := mul_le_mul_of_nonneg_left hMle hq0
@@ -467,10 +478,13 @@ theorem tree_ex (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     have h0 : 0 ≤ Δ + Mx := by positivity
     have hX : q * (Δ + Mx) ≤ 2 * (Δ + Mx) := mul_le_mul_of_nonneg_right hq2 h0
     have hY : q * e ≤ 2 * 1 := mul_le_mul hq2 he1 he0 (by norm_num)
-    have h4 : 2 * ((4 * nT) * ((2 : 𝕜) ^ (84 : ℕ) + 1) + (4 * nT) * 2 ^ (84 : ℕ)) + (8 * nT) ≤ 2 ^ (127 : ℕ) := by norm_num
+    have h4 : 2 * ((4 * nT) * ((2 : 𝕜) ^ (84 : ℕ) + 1) + (4 * nT) * 2 ^ (84 : ℕ)) + (8 * nT) ≤ 2 ^ (127 : ℕ) := by
+      have := nT8 (𝕜 := 𝕜); norm_num; linarith
+    have hn := nT0 (𝕜 := 𝕜)
+    have hZ : (4 * nT : 𝕜) * (q * e) ≤ (4 * nT) * (2 * 1) := mul_le_mul_of_nonneg_left hY (by linarith)
     nlinarith
   obtain ⟨w, h, hw, -, -, hnum⟩ := tree_hw U nH T hT.1 hT.2.2 hleaf hov
-  exact ⟨h, by rw [hw, hnum (by rw [hT.2.1]; norm_num)]⟩
+  exact ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_le; push_cast; first | omega | (have := nT8 (𝕜 := 𝕜); norm_num; linarith))]⟩
 
 /-! ## One output half -/
 
@@ -493,6 +507,8 @@ theorem Etree_le {amax S : 𝕜} (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : �
   generalize (rhoM : 𝕜) = ρ at *
   generalize tauM amax = τ at *
   generalize (e32 : 𝕜) = e at *
+  have hn := nT0 (𝕜 := 𝕜); have hn8 := nT8 (𝕜 := 𝕜)
+  have hτn : (4 * nT : 𝕜) * τ ≤ (4 * nT) * 1 := mul_le_mul_of_nonneg_left ht1 (by linarith)
   constructor
   · have : 0 ≤ q - 1 := by linarith
     positivity
@@ -502,7 +518,10 @@ theorem Etree_le {amax S : 𝕜} (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : �
       calc q * (ρ * S + (4 * nT) * τ) ≤ 2 * (ρ * S + (4 * nT) * τ) := mul_le_mul_of_nonneg_right hq2 h0
         _ ≤ _ := by linarith
     have h2 : (q - 1) * S ≤ 1 * S := mul_le_mul_of_nonneg_right (by linarith) hS0
-    have h3 : (4 * nT) * q * e ≤ (8 * nT) := by nlinarith
+    have h3 : (4 * nT) * q * e ≤ (8 * nT) := by
+      have hZ : (4 * nT : 𝕜) * (q * e) ≤ (4 * nT) * (2 * 1) :=
+        mul_le_mul_of_nonneg_left (mul_le_mul hq2 he1 he0 (by norm_num)) (by linarith)
+      linarith
     linarith
 
 set_option maxHeartbeats 1000000 in
@@ -625,7 +644,7 @@ theorem Stile_eqG (c : Fin Lg.nctaid.size) (r cc : Nat) :
   congr 1
   apply List.map_congr_left
   intro k _
-  congr 3 <;> omega
+  congr 3 <;> ring
 
 theorem rowA_lt (c : Fin Lg.nctaid.size) {r : Nat} (hr : r < 64) :
     64 * (Lg.nctaid.x * (Lg.nctaid.pos c.val).z) + (64 * (Lg.nctaid.pos c.val).x + r) < 64 * (Lg.nctaid.x * Lg.nctaid.z) := by
@@ -654,7 +673,7 @@ theorem tileA_le (c : Fin Lg.nctaid.size) {amax : 𝕜}
   have h := hAg _ k (rowA_lt hF c hr) hk
   simp only [Aval, aBase_eq hF]
   convert h using 3
-  omega
+  ring
 
 theorem tileB_le (c : Fin Lg.nctaid.size) {amax : 𝕜}
     (hBg : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < (64 * nT) → |bfR M₀ (pB + 2 * ((64 * nT) * R + k))| ≤ amax) :
@@ -663,7 +682,7 @@ theorem tileB_le (c : Fin Lg.nctaid.size) {amax : 𝕜}
   have h := hBg _ k (rowB_lt hF c hcc) hk
   simp only [Bval, bBase_eq hF]
   convert h using 3
-  omega
+  ring
 
 omit hF in
 /-- **The GEMM within a float tolerance.** For every batched launch of full 64×64 tiles (`LaunchG`),
