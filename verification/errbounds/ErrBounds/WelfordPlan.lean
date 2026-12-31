@@ -17,11 +17,6 @@ open Finset
 
 variable {o : WOps} {p : WPar} {lo hi : ℝ}
 
-theorem lsum_id_sum (L : List ℝ) : lsum (fun y => y) L = L.sum := by
-  induction L with
-  | nil => simp
-  | cons y L ih => simp [ih]
-
 /-- The data bounds the step lemmas need, from the elements' range. -/
 structure Range (p : WPar) (lo hi : ℝ) : Prop where
   hD : p.D = hi - lo
@@ -122,17 +117,9 @@ theorem plan_welford (H : WHyp o p) (hR : Range p lo hi) :
 /-- The variance's finish `M / q`, `q = n - correction > 0`. -/
 theorem var_err (H : WHyp o p) {Mh M β q : ℝ} (hq : 0 < q) (hM : 0 ≤ M) (e : |Mh - M| ≤ β) :
     |o.div Mh q - M / q| ≤ (β + p.ud * (M + β)) / q + p.η := by
-  have h := H.div Mh q
-  have a1 : |Mh / q| ≤ (M + β) / q := by
-    rw [abs_div, abs_of_pos hq]; apply div_le_div_of_nonneg_right _ hq.le
-    have := abs_le_of_sub e; rwa [abs_of_nonneg hM] at this
   have a2 : |Mh / q - M / q| ≤ β / q := by
     rw [← sub_div, abs_div, abs_of_pos hq]; exact div_le_div_of_nonneg_right e hq.le
-  have a3 : p.ud * |Mh / q| ≤ p.ud * ((M + β) / q) := mul_le_mul_of_nonneg_left a1 H.hud
-  have e2 : (β + p.ud * (M + β)) / q = β / q + p.ud * ((M + β) / q) := by ring
-  rw [e2]
-  calc _ ≤ |o.div Mh q - Mh / q| + |Mh / q - M / q| := abs_sub_le _ _ _
-    _ ≤ _ := by linarith
+  exact (round_step H.hud (H.div Mh q) a2 (abs_of_nonneg (by positivity)).le).trans_eq (by ring)
 
 /-- The kernel's row plan: the state's count is `n`, its mean within `α` of `∑ x / n`, and its
 `M` within `β` of `∑ x² - (∑ x)² / n`, for the `(n, α, β)` that `wbnd` gives. -/
@@ -147,7 +134,7 @@ theorem row_welford (H : WHyp o p) (hR : Range p lo hi) (x : ℕ → ℝ) (n shi
   have hG := plan_welford H hR P (fun y hy => by obtain ⟨i, hi, rfl⟩ := (hmem y).1 hy; exact hx i hi)
   have hlen := plan_length x n shift kv ktx S T hS hT
   have s1 : mom1 P.elems = ∑ i ∈ range n, x i := by
-    unfold mom1; rw [← lsum_id_sum]; exact plan_sum (fun y => y) x n shift kv ktx S T hS hT
+    unfold mom1; rw [← lsum_id]; exact plan_sum (fun y => y) x n shift kv ktx S T hS hT
   have s2 : mom2 P.elems = ∑ i ∈ range n, x i ^ 2 := plan_sum (fun y => y ^ 2) x n shift kv ktx S T hS hT
   match hst : wstate o P, hbd : wbnd p P, hG with
   | none, none, hG =>

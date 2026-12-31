@@ -87,6 +87,9 @@ include hx
 theorem esum_nonneg (m : ℝ) (S : List ℝ) : 0 ≤ esum ex m S :=
   lsum_nonneg (fun y => (hx.pos _).le) S
 
+omit hx in
+theorem esum_append (m : ℝ) (S T : List ℝ) : esum ex m (S ++ T) = esum ex m S + esum ex m T := lsum_append _ _ _
+
 theorem esum_ge_one {m : ℝ} {S : List ℝ} (hm : m ∈ S) : 1 ≤ esum ex m S := by
   induction S with
   | nil => simp at hm
@@ -132,37 +135,11 @@ def MaModel (u ηm : ℝ) (ma : ℝ → ℝ → ℝ → ℝ) : Prop :=
 theorem ma_of_mul_add {add mul : ℝ → ℝ → ℝ} (hu : 0 ≤ u) (ha : RelAdd u add) (hm : RelMul u ηm mul) :
     MaModel u ((1 + u) * ηm) (fun a b c => add (mul a b) c) ∧
     MaModel u ((1 + u) * ηm) (fun a b c => add c (mul a b)) := by
-  have key : ∀ a b c, |add (mul a b) c - (a * b + c)| ≤ u * |a * b + c| + u * (1 + u) * |a * b| + (1 + u) * ηm := by
-    intro a b c
-    have h1 := ha (mul a b) c
-    have h2 := hm a b
-    have t1 : |mul a b + c| ≤ |a * b + c| + |mul a b - a * b| := by
-      calc |mul a b + c| = |(a * b + c) + (mul a b - a * b)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    have t2 : |add (mul a b) c - (a * b + c)| ≤ |add (mul a b) c - (mul a b + c)| + |mul a b - a * b| := by
-      calc _ = |(add (mul a b) c - (mul a b + c)) + (mul a b - a * b)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    have t3 : u * |mul a b + c| ≤ u * |a * b + c| + u * |mul a b - a * b| := by nlinarith
-    have t4 : u * |mul a b - a * b| ≤ u * (u * |a * b| + ηm) := mul_le_mul_of_nonneg_left h2 hu
-    nlinarith
-  refine ⟨fun a b c => key a b c, fun a b c => ?_⟩
-  have h := ha c (mul a b)
-  have h' := ha (mul a b) c
-  have e : c + mul a b = mul a b + c := by ring
-  -- the model of add only sees the exact sum, so the order of its arguments does not matter
-  have k := key a b c
-  have t2 : |add c (mul a b) - (a * b + c)| ≤ |add c (mul a b) - (mul a b + c)| + |mul a b - a * b| := by
-    calc _ = |(add c (mul a b) - (mul a b + c)) + (mul a b - a * b)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  rw [e] at h
-  have h2 := hm a b
-  have t1 : |mul a b + c| ≤ |a * b + c| + |mul a b - a * b| := by
-    calc |mul a b + c| = |(a * b + c) + (mul a b - a * b)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have t3 : u * |mul a b + c| ≤ u * |a * b + c| + u * |mul a b - a * b| := by nlinarith
-  have t4 : u * |mul a b - a * b| ≤ u * (u * |a * b| + ηm) := mul_le_mul_of_nonneg_left h2 hu
-  simp only
-  nlinarith
+  have key : ∀ f a b c, |f - (mul a b + c)| ≤ u * |mul a b + c| →
+      |f - (a * b + c)| ≤ u * |a * b + c| + u * (1 + u) * |a * b| + (1 + u) * ηm := fun f a b c h => by
+    linarith [round_step (η := 0) (B := |a * b + c|) hu (by simpa using h)
+      (show |mul a b + c - (a * b + c)| ≤ u * |a * b| + ηm by simpa using hm a b) le_rfl]
+  exact ⟨fun a b c => key _ a b c (ha _ _), fun a b c => key _ a b c (by simpa [add_comm] using ha c (mul a b))⟩
 
 /-- A plain rounded add of two approximations, the first with relative error `α` plus an
 absolute `β₁`, the second with `α` plus `β₂`, when the exact total is at least 1. -/
@@ -171,23 +148,8 @@ theorem plain_add {add : ℝ → ℝ → ℝ} (hu : 0 ≤ u) (ha : RelAdd u add)
     (eX : |X' - X| ≤ α * X + β₁) (eY : |Y' - Y| ≤ α * Y + β₂) :
     |add X' Y' - (X + Y)| ≤ ((1 + u) * (1 + α + β₁ + β₂) - 1) * (X + Y) := by
   have hb : β₁ + β₂ ≤ (β₁ + β₂) * (X + Y) := le_mul_of_one_le_right (by linarith) h1
-  have e1 : |X' + Y' - (X + Y)| ≤ (α + β₁ + β₂) * (X + Y) := by
-    calc _ = |(X' - X) + (Y' - Y)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-      _ ≤ α * X + β₁ + (α * Y + β₂) := by linarith
-      _ ≤ _ := by linarith
-  have e2 : |X' + Y'| ≤ (X + Y) + (α + β₁ + β₂) * (X + Y) := by
-    calc |X' + Y'| = |(X + Y) + (X' + Y' - (X + Y))| := by ring_nf
-      _ ≤ |X + Y| + |X' + Y' - (X + Y)| := abs_add_le _ _
-      _ ≤ _ := by rw [abs_of_nonneg (show (0:ℝ) ≤ X + Y by linarith)]; linarith
-  have e3 : |add X' Y' - (X + Y)| ≤ |add X' Y' - (X' + Y')| + |X' + Y' - (X + Y)| := by
-    calc _ = |(add X' Y' - (X' + Y')) + (X' + Y' - (X + Y))| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have e4 := ha X' Y'
-  have e5 : u * |X' + Y'| ≤ u * ((X + Y) + (α + β₁ + β₂) * (X + Y)) := mul_le_mul_of_nonneg_left e2 hu
-  have e6 : ((1 + u) * (1 + α + β₁ + β₂) - 1) * (X + Y) =
-      u * ((X + Y) + (α + β₁ + β₂) * (X + Y)) + (α + β₁ + β₂) * (X + Y) := by ring
-  rw [e6]; linarith
+  have e1 : |X' + Y' - (X + Y)| ≤ (α + β₁ + β₂) * (X + Y) := by tri [eX, eY]
+  linarith [round_step hu (ha.zero X' Y') e1 (abs_of_nonneg (by linarith)).le]
 
 /-- A rescale and add: `ma ŝ ê ĉ` against `s g + c`, where `ŝ` and `ĉ` carry relative error `θ`,
 `ê` approximates `g = exp(·) ≤ 1` as `E` does, `s ≤ N` and `c ≥ 1`. -/
@@ -201,84 +163,30 @@ theorem rescale_add {ma : ℝ → ℝ → ℝ → ℝ} (hu : 0 ≤ u) (hεE : 0 
   have hT1 : 1 ≤ T := by linarith
   have hN : 0 ≤ N := hs.trans hsN
   -- the product's error
-  have he1 : |e'| ≤ g + εE * g + ηE := by
-    calc |e'| = |g + (e' - g)| := by ring_nf
-      _ ≤ |g| + |e' - g| := abs_add_le _ _
-      _ ≤ _ := by rw [abs_of_pos hg]; linarith
+  have he1 : |e'| ≤ g + (εE * g + ηE) := by simpa [abs_of_pos hg] using abs_le_of_sub ee
   have hP : |s' * e' - s * g| ≤ s * g * (θ * (1 + εE) + εE) + N * ηE * (1 + θ) * T := by
-    have e : s' * e' - s * g = (s' - s) * e' + s * (e' - g) := by ring
-    have b1 : |(s' - s) * e'| ≤ θ * s * (g + εE * g + ηE) := by
-      rw [abs_mul]; exact mul_le_mul es he1 (abs_nonneg _) (by positivity)
-    have b2 : |s * (e' - g)| ≤ s * (εE * g + ηE) := by
-      rw [abs_mul, abs_of_nonneg hs]; exact mul_le_mul_of_nonneg_left ee hs
-    have b3 : s * ηE * (1 + θ) ≤ N * ηE * (1 + θ) * T := by
-      have : s * ηE * (1 + θ) ≤ N * ηE * (1 + θ) := by
-        apply mul_le_mul_of_nonneg_right _ (by linarith); exact mul_le_mul_of_nonneg_right hsN hηE
-      have : N * ηE * (1 + θ) ≤ N * ηE * (1 + θ) * T := by
-        have h0 : 0 ≤ N * ηE * (1 + θ) := by positivity
-        nlinarith
-      linarith
-    rw [e]
-    calc _ ≤ |(s' - s) * e'| + |s * (e' - g)| := abs_add_le _ _
-      _ ≤ θ * s * (g + εE * g + ηE) + s * (εE * g + ηE) := by linarith
-      _ = s * g * (θ * (1 + εE) + εE) + s * ηE * (1 + θ) := by ring
-      _ ≤ _ := by linarith
+    have b3 : s * (ηE * (1 + θ)) ≤ N * T * (ηE * (1 + θ)) :=
+      mul_le_mul_of_nonneg_right (hsN.trans (le_mul_of_one_le_right hN hT1)) (by positivity)
+    tri [abs_mul_le es he1, abs_mul_le (abs_of_nonneg hs).le ee]
   set a := (1 + θ) * (1 + εE + N * ηE) - 1 with ha
-  have ha0 : 0 ≤ a := by
-    have : 0 ≤ θ * (1 + εE) + εE + N * ηE * (1 + θ) := by positivity
-    nlinarith
-  have hsum : |s' * e' + c' - T| ≤ a * T := by
-    have b : |s' * e' + c' - T| ≤ |s' * e' - s * g| + |c' - c| := by
-      calc _ = |(s' * e' - s * g) + (c' - c)| := by rw [hT]; ring_nf
-        _ ≤ _ := abs_add_le _ _
-    have k1 : s * g * (θ * (1 + εE) + εE) + θ * c ≤ (θ * (1 + εE) + εE) * T := by
-      have : θ ≤ θ * (1 + εE) + εE := by nlinarith
-      nlinarith
-    have k2 : a * T = (θ * (1 + εE) + εE) * T + N * ηE * (1 + θ) * T := by rw [ha]; ring
-    linarith
+  have k : 0 ≤ θ * εE + εE := by positivity
+  have k1 : s * g * (θ * εE + εE) ≤ T * (θ * εE + εE) := mul_le_mul_of_nonneg_right (by linarith) k
+  have hsum : |s' * e' + c' - T| ≤ a * T := by rw [ha]; tri [hP, ec]
   have hPabs : |s' * e'| ≤ (1 + a) * T := by
-    have : |s' * e'| ≤ |s * g| + |s' * e' - s * g| := by
-      calc |s' * e'| = |s * g + (s' * e' - s * g)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    have k2 : a * T = (θ * (1 + εE) + εE) * T + N * ηE * (1 + θ) * T := by rw [ha]; ring
-    have k3 : s * g * (θ * (1 + εE) + εE) ≤ (θ * (1 + εE) + εE) * T := by
-      have : 0 ≤ θ * (1 + εE) + εE := by positivity
-      nlinarith
+    have := abs_le_of_sub hP
     rw [abs_of_nonneg hsg] at this
-    nlinarith
-  have hQabs : |s' * e' + c'| ≤ (1 + a) * T := by
-    have : |s' * e' + c'| ≤ |T| + |s' * e' + c' - T| := by
-      calc |s' * e' + c'| = |T + (s' * e' + c' - T)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    rw [abs_of_nonneg (show (0:ℝ) ≤ T by linarith)] at this
-    nlinarith
-  have hm := hma s' e' c'
-  have t : |ma s' e' c' - T| ≤ |ma s' e' c' - (s' * e' + c')| + |s' * e' + c' - T| := by
-    calc _ = |(ma s' e' c' - (s' * e' + c')) + (s' * e' + c' - T)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have t1 : u * |s' * e' + c'| ≤ u * ((1 + a) * T) := mul_le_mul_of_nonneg_left hQabs hu
+    rw [ha]; nlinarith
+  have hm := round_step (η := u * (1 + u) * |s' * e'| + ηm) hu (by linarith [hma s' e' c']) hsum
+    (abs_of_nonneg (by linarith : 0 ≤ T)).le
   have t2 : u * (1 + u) * |s' * e'| ≤ u * (1 + u) * ((1 + a) * T) :=
     mul_le_mul_of_nonneg_left hPabs (by positivity)
-  have t3 : ηm ≤ ηm * T := le_mul_of_one_le_right hηm hT1
-  have t4 : (1 + a) * (1 + u) ^ 2 + ηm ≤ rho u εE ηE ηm N * (1 + θ) := by
-    unfold rho
-    have e1 : (1 + a) = (1 + θ) * (1 + εE + N * ηE) := by rw [ha]; ring
-    have e2 : (1 + u) ^ 2 * (1 + εE + N * ηE + ηm) * (1 + θ) =
-        (1 + θ) * (1 + εE + N * ηE) * (1 + u) ^ 2 + (1 + u) ^ 2 * (1 + θ) * ηm := by ring
-    have h0 : 1 ≤ (1 + u) ^ 2 * (1 + θ) := by
-      have := one_le_pow_of_nonneg hu 2
-      nlinarith
-    have h1 : ηm ≤ (1 + u) ^ 2 * (1 + θ) * ηm := le_mul_of_one_le_left hηm h0
-    rw [e1, e2]; linarith
-  have t5 : ((1 + a) * (1 + u) ^ 2 + ηm) * T ≤ rho u εE ηE ηm N * (1 + θ) * T :=
-    mul_le_mul_of_nonneg_right t4 (by linarith)
-  clear_value a T
-  have hm' : |ma s' e' c' - (s' * e' + c')| ≤ u * ((1 + a) * T) + u * (1 + u) * ((1 + a) * T) + ηm * T := by
-    linarith
-  have e3 : ((1 + a) * (1 + u) ^ 2 + ηm) * T = u * ((1 + a) * T) + u * (1 + u) * ((1 + a) * T) + ηm * T + a * T + T := by ring
-  have e4 : (rho u εE ηE ηm N * (1 + θ) - 1) * T = rho u εE ηE ηm N * (1 + θ) * T - T := by ring
-  rw [e4]
-  linarith
+  have t3 : ηm * 1 ≤ ηm * ((1 + u) ^ 2 * (1 + θ) * T) :=
+    mul_le_mul_of_nonneg_left (one_le_mul_of_one_le_of_one_le
+      (one_le_mul_of_one_le_of_one_le (one_le_pow_of_nonneg hu 2) (by linarith)) hT1) hηm
+  have e : (rho u εE ηE ηm N * (1 + θ) - 1) * T =
+      a * T + u * (T + a * T) + u * (1 + u) * ((1 + a) * T) + ηm * ((1 + u) ^ 2 * (1 + θ) * T) := by
+    unfold rho; rw [ha]; ring
+  rw [e]; linarith
 
 end ErrBounds
 

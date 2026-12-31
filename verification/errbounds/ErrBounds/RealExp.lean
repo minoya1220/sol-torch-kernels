@@ -36,6 +36,13 @@ theorem abs_exp_sub_one_le (t : ℝ) : |exp t - 1| ≤ exp |t| - 1 := by
     have h3 : exp t * exp (-t) = 1 := by rw [← exp_add]; simp
     nlinarith [exp_pos t, exp_pos (-t)]
 
+/-- The computed `a - b` stays in the range that the check of `fe` covers. -/
+theorem sub_range {u R a b d : ℝ} (hu : 0 ≤ u) (hu1 : u ≤ 1) (h : |d - (a - b)| ≤ u * |a - b|) (hab : a ≤ b)
+    (hR : b - a ≤ R) : d ≤ 0 ∧ -((1 + u) * R) ≤ d ∧ |d - (a - b)| ≤ u * R := by
+  rw [abs_of_nonpos (by linarith : a - b ≤ 0)] at h
+  obtain ⟨h1, h2⟩ := abs_le.1 h
+  exact ⟨by nlinarith, by nlinarith, h.trans (mul_le_mul_of_nonneg_left (by linarith) hu)⟩
+
 /-- Rows whose range is at most `R`: `εE = (1 + εc) exp(u R) - 1`, `ηE = ηc`. -/
 theorem E_of_core_small {u εc ηc R : ℝ} {fe : ℝ → ℝ} {fsub : ℝ → ℝ → ℝ} (hu : 0 ≤ u) (hu1 : u ≤ 1)
     (hεc : 0 ≤ εc)
@@ -43,33 +50,16 @@ theorem E_of_core_small {u εc ηc R : ℝ} {fe : ℝ → ℝ} {fsub : ℝ → �
     (hcore : ∀ y, -((1 + u) * R) ≤ y → y ≤ 0 → |fe y - exp y| ≤ εc * exp y + ηc)
     {a b : ℝ} (hab : a ≤ b) (hR : b - a ≤ R) :
     |fe (fsub a b) - exp (a - b)| ≤ ((1 + εc) * exp (u * R) - 1) * exp (a - b) + ηc := by
-  set y := a - b with hyd
+  obtain ⟨hd0, hdR, hdy⟩ := sub_range hu hu1 (hsub a b) hab hR
+  set y := a - b
   set d := fsub a b
-  have hy0 : y ≤ 0 := by rw [hyd]; linarith
-  have hs := hsub a b
-  rw [abs_of_nonpos hy0] at hs
-  have hd1 := le_abs_self (d - y)
-  have hd2 := neg_abs_le (d - y)
-  have hd0 : d ≤ 0 := by nlinarith
-  have hdR : -((1 + u) * R) ≤ d := by nlinarith
-  have hc := hcore d hdR hd0
-  have hey := exp_pos y
-  have tri : |fe d - exp y| ≤ |fe d - exp d| + |exp d - exp y| := by
-    calc _ = |(fe d - exp d) + (exp d - exp y)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have hdy : |d - y| ≤ u * R := hs.trans (mul_le_mul_of_nonneg_left (by rw [hyd]; linarith) hu)
   have e1 : exp d = exp y * exp (d - y) := by rw [← exp_add]; ring_nf
   have e2 : |exp d - exp y| ≤ exp y * (exp (u * R) - 1) := by
-    have : exp d - exp y = exp y * (exp (d - y) - 1) := by rw [e1]; ring
-    rw [this, abs_mul, abs_of_pos hey]
-    apply mul_le_mul_of_nonneg_left _ hey.le
-    exact (abs_exp_sub_one_le _).trans (by linarith [exp_le_exp.2 hdy])
-  have e3 : exp d ≤ exp y * exp (u * R) := by
-    rw [e1]; exact mul_le_mul_of_nonneg_left (exp_le_exp.2 ((le_abs_self _).trans hdy)) hey.le
-  have e4 : εc * exp d ≤ εc * (exp y * exp (u * R)) := mul_le_mul_of_nonneg_left e3 hεc
-  have e6 : ((1 + εc) * exp (u * R) - 1) * exp y = εc * (exp y * exp (u * R)) + exp y * (exp (u * R) - 1) := by
-    ring
-  linarith
+    rw [e1, show exp y * exp (d - y) - exp y = exp y * (exp (d - y) - 1) by ring]
+    exact abs_mul_le (abs_of_pos (exp_pos y)).le
+      ((abs_exp_sub_one_le _).trans (by linarith [exp_le_exp.2 hdy]))
+  have e4 := mul_le_mul_of_nonneg_left (sub_le_iff_le_add.1 (abs_le.1 e2).2) hεc
+  tri [hcore d hdR hd0, e2]
 
 /-- Any row, with a cap `Rc`: above it both values are below `exp(-(1 - u) Rc)`. -/
 theorem E_of_core {u εc ηc R Rc : ℝ} {fe : ℝ → ℝ} {fsub : ℝ → ℝ → ℝ} (hu : 0 ≤ u) (hu1 : u ≤ 1)
@@ -79,48 +69,24 @@ theorem E_of_core {u εc ηc R Rc : ℝ} {fe : ℝ → ℝ} {fsub : ℝ → ℝ 
     {a b : ℝ} (hab : a ≤ b) (hR : b - a ≤ R) :
     |fe (fsub a b) - exp (a - b)| ≤
       ((1 + εc) * exp (u * Rc) - 1) * exp (a - b) + (ηc + (2 + εc) * exp (-(1 - u) * Rc)) := by
-  set y := a - b with hyd
-  set d := fsub a b
-  have hy0 : y ≤ 0 := by rw [hyd]; linarith
-  have hs := hsub a b
-  rw [abs_of_nonpos hy0] at hs
-  have hd1 := le_abs_self (d - y)
-  have hd2 := neg_abs_le (d - y)
-  have hd0 : d ≤ 0 := by nlinarith
-  have hdR : -((1 + u) * R) ≤ d := by nlinarith
-  have hc := hcore d hdR hd0
-  have hey := exp_pos y
-  have hed := exp_pos d
-  have hX : 0 ≤ exp (-(1 - u) * Rc) := (exp_pos _).le
-  have hq : 1 ≤ exp (u * Rc) := one_le_exp (by positivity)
-  have hfirst : 0 ≤ ((1 + εc) * exp (u * Rc) - 1) * exp y := by
-    apply mul_nonneg _ hey.le; nlinarith
-  have tri : |fe d - exp y| ≤ |fe d - exp d| + |exp d - exp y| := by
-    calc _ = |(fe d - exp d) + (exp d - exp y)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  rcases le_or_gt (-y) Rc with h | h
+  have hey := exp_pos (a - b)
+  have hX := exp_pos (-(1 - u) * Rc)
+  rcases le_or_gt (b - a) Rc with h | h
   · -- the subtraction's error moves the exponent by at most u Rc
-    have hdy : |d - y| ≤ u * Rc := hs.trans (mul_le_mul_of_nonneg_left h hu)
-    have e1 : exp d = exp y * exp (d - y) := by rw [← exp_add]; ring_nf
-    have e2 : |exp d - exp y| ≤ exp y * (exp (u * Rc) - 1) := by
-      have : exp d - exp y = exp y * (exp (d - y) - 1) := by rw [e1]; ring
-      rw [this, abs_mul, abs_of_pos hey]
-      apply mul_le_mul_of_nonneg_left _ hey.le
-      exact (abs_exp_sub_one_le _).trans (by linarith [exp_le_exp.2 hdy])
-    have e3 : exp d ≤ exp y * exp (u * Rc) := by
-      rw [e1]; exact mul_le_mul_of_nonneg_left (exp_le_exp.2 ((le_abs_self _).trans hdy)) hey.le
-    have e4 : εc * exp d ≤ εc * (exp y * exp (u * Rc)) := mul_le_mul_of_nonneg_left e3 hεc
-    have e5 : 0 ≤ (2 + εc) * exp (-(1 - u) * Rc) := mul_nonneg (by linarith) hX
-    have e6 : ((1 + εc) * exp (u * Rc) - 1) * exp y = εc * (exp y * exp (u * Rc)) + exp y * (exp (u * Rc) - 1) := by
-      ring
-    linarith
+    have k := E_of_core_small hu hu1 hεc hsub (fun y h1 => hcore y (by nlinarith)) hab le_rfl
+    have k1 : exp (u * (b - a)) ≤ exp (u * Rc) := exp_le_exp.2 (mul_le_mul_of_nonneg_left h hu)
+    have k2 := mul_le_mul_of_nonneg_right (mul_le_mul_of_nonneg_left k1 (by linarith : 0 ≤ 1 + εc)) hey.le
+    linarith [mul_nonneg (by linarith : 0 ≤ 2 + εc) hX.le]
   · -- both values are below exp(-(1 - u) Rc)
-    have k1 : d ≤ -(1 - u) * Rc := by nlinarith
-    have k2 : exp d ≤ exp (-(1 - u) * Rc) := exp_le_exp.2 k1
-    have k3 : exp y ≤ exp (-(1 - u) * Rc) := exp_le_exp.2 (by nlinarith)
-    have k4 : |exp d - exp y| ≤ exp d + exp y := by
-      rw [abs_le]; constructor <;> linarith
-    have k5 : εc * exp d ≤ εc * exp (-(1 - u) * Rc) := mul_le_mul_of_nonneg_left k2 hεc
-    nlinarith
+    obtain ⟨hd0, hdR, hdy⟩ := sub_range hu hu1 (hsub a b) hab hR
+    obtain ⟨hs1, hs2⟩ := abs_le.1 ((hsub a b).trans_eq (by rw [abs_of_nonpos (by linarith : a - b ≤ 0)]))
+    have k2 : exp (fsub a b) ≤ exp (-(1 - u) * Rc) := exp_le_exp.2 (by nlinarith)
+    have k3 : exp (a - b) ≤ exp (-(1 - u) * Rc) := exp_le_exp.2 (by nlinarith)
+    have k4 := mul_le_mul_of_nonneg_left k2 hεc
+    have k5 : 0 ≤ ((1 + εc) * exp (u * Rc) - 1) * exp (a - b) :=
+      mul_nonneg (by nlinarith [one_le_exp (by positivity : 0 ≤ u * Rc)]) hey.le
+    have k6 : |exp (fsub a b) - exp (a - b)| ≤ 2 * exp (-(1 - u) * Rc) :=
+      abs_le.2 ⟨by linarith [exp_pos (fsub a b)], by linarith⟩
+    tri [hcore _ hdR hd0, k6]
 
 end ErrBounds

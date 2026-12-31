@@ -231,54 +231,29 @@ theorem plan_sum (φ : ℝ → ℝ) (x : ℕ → ℝ) (n shift kv ktx S T : ℕ)
     simpa using this
   · rw [splitPlan_lsum]; exact core S hS hT
 
-theorem lsum_indicator_pos {y : ℝ} : ∀ {L : List ℝ}, 0 < lsum (fun z => if z = y then 1 else 0) L → y ∈ L
-  | [], h => by simp at h
-  | z :: L, h => by
-    simp only [lsum_cons] at h
+theorem lsum_indicator_pos_iff {y : ℝ} (L : List ℝ) : 0 < lsum (fun z => if z = y then 1 else 0) L ↔ y ∈ L := by
+  induction L with
+  | nil => simp
+  | cons z L ih =>
+    have hn := lsum_nonneg (g := fun z => if z = y then (1 : ℝ) else 0) (fun z => by split_ifs <;> norm_num) L
     by_cases hz : z = y
-    · simp [hz]
-    · simp only [hz, if_false, zero_add] at h; exact List.mem_cons_of_mem _ (lsum_indicator_pos h)
-
-theorem lsum_indicator_of_mem {y : ℝ} : ∀ {L : List ℝ}, y ∈ L → 0 < lsum (fun z => if z = y then 1 else 0) L
-  | [], h => by simp at h
-  | z :: L, h => by
-    simp only [lsum_cons]
-    have hn := lsum_nonneg (g := fun z => if z = y then (1:ℝ) else 0) (fun z => by split_ifs <;> norm_num) L
-    rcases List.mem_cons.1 h with h | h
-    · subst h; simp; linarith
-    · have := lsum_indicator_of_mem h; split_ifs <;> linarith
+    · simp [hz]; linarith
+    · simp [hz, ih, Ne.symm hz]
 
 /-- The plan's elements are exactly the row's values. -/
 theorem plan_mem (x : ℕ → ℝ) (n shift kv ktx S T : ℕ) (hS : 0 < S)
     (hT : n + shift ≤ T * S * 2 ^ ktx * 2 ^ kv) (y : ℝ) :
     y ∈ (rowPlan x n shift kv ktx S T).elems ↔ ∃ p < n, x p = y := by
-  have hs := plan_sum (fun z => if z = y then 1 else 0) x n shift kv ktx S T hS hT
-  constructor
-  · intro h
-    have h1 := lsum_indicator_of_mem h
-    rw [hs] at h1
-    by_contra hne
-    push_neg at hne
-    have : ∑ p ∈ range n, (if x p = y then (1:ℝ) else 0) = 0 :=
-      sum_eq_zero fun p hp => by simp at hp; simp [hne p hp]
-    linarith
-  · rintro ⟨p, hp, rfl⟩
-    apply lsum_indicator_pos
-    rw [hs]
-    have : (if x p = x p then (1:ℝ) else 0) ≤ ∑ q ∈ range n, (if x q = x p then (1:ℝ) else 0) :=
-      single_le_sum (f := fun q => if x q = x p then (1:ℝ) else 0) (fun q _ => by split_ifs <;> norm_num)
-        (by simpa using hp)
-    simp at this; linarith
+  rw [← lsum_indicator_pos_iff, plan_sum _ x n shift kv ktx S T hS hT,
+    sum_pos_iff_of_nonneg fun p _ => by split_ifs <;> norm_num]
+  simp only [mem_range]
+  exact exists_congr fun p => and_congr_right fun _ => by split_ifs with h <;> simp [h]
 
 theorem plan_length (x : ℕ → ℝ) (n shift kv ktx S T : ℕ) (hS : 0 < S)
     (hT : n + shift ≤ T * S * 2 ^ ktx * 2 ^ kv) :
     ((rowPlan x n shift kv ktx S T).elems.length : ℝ) = n := by
   have := plan_sum (fun _ => 1) x n shift kv ktx S T hS hT
-  have e : ∀ L : List ℝ, lsum (fun _ => (1:ℝ)) L = L.length := by
-    intro L; induction L with
-    | nil => simp
-    | cons z L ih => simp [ih]; ring
-  rw [e] at this; simpa using this
+  simpa [lsum] using this
 
 end ErrBounds
 

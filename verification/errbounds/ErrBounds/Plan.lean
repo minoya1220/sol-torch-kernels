@@ -54,10 +54,38 @@ def lsum (g : ℝ → ℝ) (xs : List ℝ) : ℝ := (xs.map g).sum
 @[simp] theorem lsum_append (g : ℝ → ℝ) (xs ys : List ℝ) : lsum g (xs ++ ys) = lsum g xs + lsum g ys := by
   simp [lsum]
 
-theorem lsum_nonneg {g : ℝ → ℝ} (hg : ∀ x, 0 ≤ g x) (xs : List ℝ) : 0 ≤ lsum g xs := by
+theorem lsum_id (L : List ℝ) : lsum (fun y => y) L = L.sum := by simp [lsum]
+
+theorem lsum_nonneg {g : ℝ → ℝ} (hg : ∀ x, 0 ≤ g x) (xs : List ℝ) : 0 ≤ lsum g xs :=
+  List.sum_nonneg (by simpa [lsum] using fun x _ => hg x)
+
+theorem abs_sum_le (xs : List ℝ) : |xs.sum| ≤ lsum abs xs := by
   induction xs with
   | nil => simp
-  | cons x xs ih => simp only [lsum_cons]; linarith [hg x]
+  | cons x xs ih => simp only [List.sum_cons, lsum_cons]; exact (abs_add_le _ _).trans (by linarith)
+
+/-! ## Errors, one step at a time -/
+
+/-- `tri [h₁, …]` proves `|x| ≤ b` from bounds `hᵢ : |xᵢ| ≤ bᵢ` when `x` is a linear combination of the `xᵢ`: the
+triangle inequality, with `linarith` finding the split. -/
+syntax "tri" " [" term,* "]" : tactic
+macro_rules
+  | `(tactic| tri [$hs,*]) => do
+    let lo ← hs.getElems.mapM fun h => `((abs_le.1 $h).1)
+    let hi ← hs.getElems.mapM fun h => `((abs_le.1 $h).2)
+    `(tactic| (refine abs_le.2 ⟨?_, ?_⟩ <;> linarith [$[$(lo ++ hi)],*]))
+
+theorem abs_le_of_sub {a b e : ℝ} (h : |a - b| ≤ e) : |a| ≤ |b| + e := by
+  have := abs_sub_abs_le_abs_sub a b; linarith
+
+theorem abs_mul_le {a b A B : ℝ} (ha : |a| ≤ A) (hb : |b| ≤ B) : |a * b| ≤ A * B := by
+  rw [abs_mul]; exact mul_le_mul ha hb (abs_nonneg _) ((abs_nonneg _).trans ha)
+
+/-- One rounded operation on top of earlier error: `f` rounds `a`, which is within `e` of the exact `b`. -/
+theorem round_step {u η f a b e B : ℝ} (hu : 0 ≤ u) (h : |f - a| ≤ u * |a| + η) (he : |a - b| ≤ e) (hb : |b| ≤ B) :
+    |f - b| ≤ e + u * (B + e) + η := by
+  have := mul_le_mul_of_nonneg_left ((abs_le_of_sub he).trans (add_le_add_left hb e)) hu
+  tri [h, he]
 
 theorem one_le_pow_of_nonneg {u : ℝ} (hu : 0 ≤ u) (k : ℕ) : 1 ≤ (1 + u) ^ k :=
   one_le_pow₀ (by linarith)

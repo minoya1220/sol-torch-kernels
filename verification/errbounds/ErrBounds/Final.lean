@@ -21,11 +21,6 @@ namespace ErrBounds
 
 open Finset
 
-theorem lsum_id (L : List ℝ) : lsum (fun y => y) L = L.sum := by
-  induction L with
-  | nil => simp
-  | cons y L ih => simp [ih]
-
 variable {u : ℝ} {add : ℝ → ℝ → ℝ}
 
 theorem rowsum_err (hu : 0 ≤ u) (ha : RelAdd u add) (x : ℕ → ℝ) (n shift kv ktx S T : ℕ) (hS : 0 < S)

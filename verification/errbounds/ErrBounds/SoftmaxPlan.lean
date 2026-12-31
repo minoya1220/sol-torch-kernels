@@ -52,71 +52,58 @@ theorem step_le (hu : 0 ≤ u) (hεE : 0 ≤ εE) (hηE : 0 ≤ ηE) (hηm : 0 �
   have := rho_ge_one hu hεE hηE hηm (by linarith : (0:ℝ) ≤ N)
   nlinarith
 
+/-- Two sums with the same reference, added. -/
+theorem plain_good (H : SMHyp ex o u εE ηE ηm inR) {θ X Y X' Y' : ℝ} (hθ : 0 ≤ θ) (hN1 : 1 ≤ N) (hX : 1 ≤ X)
+    (hY : 0 ≤ Y) (eX : |X' - X| ≤ θ * X) (eY : |Y' - Y| ≤ (θ + εE) * Y + ηE) :
+    |o.add X' Y' - (X + Y)| ≤ (rho u εE ηE ηm N * (1 + θ) - 1) * (X + Y) := by
+  have hu := H.hu; have hε := H.hεE; have hη := H.hηE; have hm := H.hηm
+  refine (plain_add hu H.hadd (α := θ + εE) (β₁ := 0) (by linarith) hY (by linarith) (by linarith) le_rfl hη
+    (by nlinarith) eY).trans (mul_le_mul_of_nonneg_right (sub_le_sub_right ?_ 1) (by linarith))
+  have k1 : 1 + (θ + εE) + 0 + ηE ≤ (1 + εE + N * ηE + ηm) * (1 + θ) := by
+    nlinarith [le_mul_of_one_le_left hη hN1, mul_nonneg hθ (by positivity : 0 ≤ εE + N * ηE + ηm)]
+  have k2 : 1 + u ≤ (1 + u) ^ 2 := by nlinarith
+  rw [rho, mul_assoc]
+  exact mul_le_mul k2 k1 (by positivity) (by positivity)
+
+/-- The state with the smaller maximum `m` rescaled to `m'` and added to the other. -/
+theorem rescale_good (H : SMHyp ex o u εE ηE ηm inR) {θ m s m' s' : ℝ} {S S' : List ℝ} (hθ : 0 ≤ θ)
+    (hG : Good ex θ S (some (m, s))) (hG' : Good ex θ S' (some (m', s'))) (hle : m ≤ m') (hm : inR m) (hm' : inR m')
+    (hlen : (S.length : ℝ) ≤ N) :
+    |o.ma s (o.E m m') s' - (esum ex m' S + esum ex m' S')| ≤
+      (rho u εE ηE ηm N * (1 + θ) - 1) * (esum ex m' S + esum ex m' S') := by
+  have hx := H.hex
+  rw [esum_shift hx m m' S]
+  exact rescale_add H.hu H.hεE H.hηE H.hηm H.hma hθ (esum_nonneg hx m S) ((esum_le_length hx hG.2.1).trans hlen)
+    (hx.pos _) (ex_le_one hx hle) (esum_ge_one hx hG'.1) hG.2.2 hG'.2.2 (H.hE m m' hm hm' hle)
+
 /-- One update. -/
 theorem upd_good (H : SMHyp ex o u εE ηE ηm inR) {θ : ℝ} (hθ : 0 ≤ θ) {S : List ℝ}
     {st : Option (ℝ × ℝ)} {x : ℝ} (hG : Good ex θ S st) (hxR : inR x) (hSR : ∀ y ∈ S, inR y)
     (hlen : ((S ++ [x]).length : ℝ) ≤ N) :
     Good ex (rho u εE ηE ηm N * (1 + θ) - 1) (S ++ [x]) (upd o st x) := by
   have hx := H.hex
-  have hN1 : (1 : ℝ) ≤ N := by
-    have : (1 : ℝ) ≤ ((S ++ [x]).length : ℝ) := by simp
-    linarith
-  have hθ' := step_le H.hu H.hεE H.hηE H.hηm hN1 hθ
+  have hN1 : (1 : ℝ) ≤ N := le_trans (by simp) hlen
+  have h1 : Good ex θ [x] (some (x, 1)) := ⟨by simp, by simp, by simp [esum, hx.zero, hθ]⟩
   match st, hG with
   | none, hG =>
-    simp only [Good] at hG
     subst hG
-    simp only [upd, Good, List.nil_append, List.mem_singleton, forall_eq, le_refl, true_and]
-    simp [esum, hx.zero]
-    linarith
-  | some (m, s), ⟨hm, hmax, hs⟩ =>
-    have hmR := hSR m hm
-    have hSN : esum ex m S ≤ N := by
-      have := esum_le_length hx hmax
-      have : (S.length : ℝ) ≤ ((S ++ [x]).length : ℝ) := by simp
-      linarith
+    exact good_mono hx (step_le H.hu H.hεE H.hηE H.hηm hN1 hθ) h1
+  | some (m, s), hG =>
+    obtain ⟨hm, hmax, hs⟩ := id hG
     by_cases hlt : m < x
-    · simp only [upd, hlt, if_true, Good]
-      refine ⟨by simp, fun y hy => ?_, ?_⟩
-      · rcases List.mem_append.1 hy with h | h
-        · linarith [hmax y h]
-        · simp at h; linarith
-      · have e : esum ex x (S ++ [x]) = esum ex m S * ex (m - x) + 1 := by
-          simp only [esum, lsum_append, lsum_cons, lsum_nil, sub_self, hx.zero, add_zero]
-          have := esum_shift hx m x S
-          simp only [esum] at this
-          rw [this]
-        rw [e]
-        exact rescale_add H.hu H.hεE H.hηE H.hηm H.hma hθ (esum_nonneg hx m S) hSN (hx.pos _)
-          (ex_le_one hx hlt.le) le_rfl hs (by simp; positivity) (H.hE m x hmR hxR hlt.le)
+    · simp only [upd, hlt, ite_true, Good, esum_append]
+      exact ⟨by simp, List.forall_mem_append.2 ⟨fun y h => (hmax y h).trans hlt.le, h1.2.1⟩,
+        rescale_good H hθ hG h1 hlt.le (hSR m hm) hxR (le_trans (by simp) hlen)⟩
     · have hle : x ≤ m := not_lt.1 hlt
-      simp only [upd, hlt, if_false, Good]
-      refine ⟨by simp [hm], fun y hy => ?_, ?_⟩
-      · rcases List.mem_append.1 hy with h | h
-        · exact hmax y h
-        · simp at h; linarith
-      · have e : esum ex m (S ++ [x]) = esum ex m S + ex (x - m) := by
-          simp [esum]
-        rw [e]
-        have hX1 := esum_ge_one hx hm
-        have eY : |(if x = m then 1 else o.E x m) - ex (x - m)| ≤ εE * ex (x - m) + ηE := by
-          by_cases hxm : x = m
-          · subst hxm; simp [hx.zero]; nlinarith [H.hεE, H.hηE]
-          · simp only [hxm, if_false]; exact H.hE x m hxR hmR hle
-        have k := plain_add H.hu H.hadd (α := θ + εE) (β₁ := 0) (β₂ := ηE) (esum_nonneg hx m S)
-          (hx.pos _).le (by linarith [(hx.pos (x - m)).le]) (by linarith [H.hεE]) le_rfl H.hηE
-          (by nlinarith [esum_nonneg hx m S, H.hεE]) (by nlinarith [hx.pos (x - m), hθ])
-        refine k.trans (mul_le_mul_of_nonneg_right ?_ (by linarith [(hx.pos (x - m)).le]))
-        unfold rho
-        have h1 := one_le_pow_of_nonneg H.hu 2
-        have hu := H.hu; have hε := H.hεE; have hη := H.hηE; have hηm := H.hηm
-        have k1 : 1 + (θ + εE) + 0 + ηE ≤ (1 + θ) * (1 + εE + N * ηE + ηm) := by
-          have : ηE ≤ N * ηE := le_mul_of_one_le_left hη hN1
-          have : 0 ≤ θ * (εE + N * ηE + ηm) := mul_nonneg hθ (by positivity)
-          nlinarith
-        have k2 : (1 + u) ≤ (1 + u) ^ 2 := by nlinarith
-        have k3 : 0 ≤ 1 + (θ + εE) + 0 + ηE := by linarith
-        nlinarith
+      simp only [upd, hlt, ite_false, Good, esum_append]
+      refine ⟨by simp [hm], List.forall_mem_append.2 ⟨hmax, by simpa using hle⟩, ?_⟩
+      have hg := (hx.pos (x - m)).le
+      rw [show esum ex m [x] = ex (x - m) by simp [esum]]
+      refine plain_good H hθ hN1 (esum_ge_one hx hm) hg hs ?_
+      by_cases hxm : x = m
+      · subst hxm; simp [hx.zero]; linarith [H.hεE, H.hηE]
+      · simp only [hxm, ite_false]
+        linarith [H.hE x m hxR (hSR m hm) hle, mul_nonneg hθ hg]
 
 /-- One merge. -/
 theorem comb_good (H : SMHyp ex o u εE ηE ηm inR) {θ : ℝ} (hθ : 0 ≤ θ) {Sa Sb : List ℝ}
@@ -132,66 +119,24 @@ theorem comb_good (H : SMHyp ex o u εE ηE ηm inR) {θ : ℝ} (hθ : 0 ≤ θ)
   | some p, none, ha, hb =>
     simp only [Good] at hb; subst hb
     simpa [comb] using good_mono hx hθ' ha
-  | some (ma, sa), some (mb, sb), ⟨hma, hmaxa, hsa⟩, ⟨hmb, hmaxb, hsb⟩ =>
-    have lenA : esum ex ma Sa ≤ N := by
-      have := esum_le_length hx hmaxa
-      have : (Sa.length : ℝ) ≤ ((Sa ++ Sb).length : ℝ) := by simp
-      linarith
-    have lenB : esum ex mb Sb ≤ N := by
-      have := esum_le_length hx hmaxb
-      have : (Sb.length : ℝ) ≤ ((Sa ++ Sb).length : ℝ) := by simp
-      linarith
+  | some (ma, sa), some (mb, sb), ha, hb =>
+    obtain ⟨hma, hmaxa, hsa⟩ := id ha
+    obtain ⟨hmb, hmaxb, hsb⟩ := id hb
     have hRa : inR ma := hR ma (List.mem_append_left _ hma)
     have hRb : inR mb := hR mb (List.mem_append_right _ hmb)
-    by_cases heq : ma = mb
+    rcases lt_trichotomy ma mb with hlt | heq | hlt
+    · simp only [comb, hlt.ne, hlt.not_gt, ite_false, Good, esum_append]
+      exact ⟨List.mem_append_right _ hmb, List.forall_mem_append.2 ⟨fun y h => (hmaxa y h).trans hlt.le, hmaxb⟩,
+        rescale_good H hθ ha hb hlt.le hRa hRb (le_trans (by simp) hlen)⟩
     · subst heq
-      simp only [comb, if_true, Good]
-      refine ⟨List.mem_append_left _ hma, fun y hy => ?_, ?_⟩
-      · rcases List.mem_append.1 hy with h | h
-        · exact hmaxa y h
-        · exact hmaxb y h
-      · have e : esum ex ma (Sa ++ Sb) = esum ex ma Sa + esum ex ma Sb := by simp [esum]
-        rw [e]
-        have hX1 := esum_ge_one hx hma
-        have k := plain_add H.hu H.hadd (α := θ) (β₁ := 0) (β₂ := 0) (esum_nonneg hx ma Sa)
-          (esum_nonneg hx ma Sb) (by linarith [esum_nonneg hx ma Sb]) hθ le_rfl le_rfl
-          (by linarith) (by linarith)
-        refine k.trans (mul_le_mul_of_nonneg_right ?_ (by linarith [esum_nonneg hx ma Sb]))
-        unfold rho
-        have h1 := one_le_pow_of_nonneg H.hu 2
-        have hu := H.hu; have hε := H.hεE; have hη := H.hηE; have hηm := H.hηm
-        have k1 : 1 + θ + 0 + 0 ≤ (1 + θ) * (1 + εE + N * ηE + ηm) := by
-          have : 0 ≤ N * ηE := by nlinarith
-          have : 0 ≤ (1 + θ) * (εE + N * ηE + ηm) := mul_nonneg (by linarith) (by positivity)
-          nlinarith
-        have k2 : (1 + u) ≤ (1 + u) ^ 2 := by nlinarith
-        nlinarith
-    · by_cases hlt : mb < ma
-      · simp only [comb, heq, hlt, if_true, if_false, Good]
-        refine ⟨List.mem_append_left _ hma, fun y hy => ?_, ?_⟩
-        · rcases List.mem_append.1 hy with h | h
-          · exact hmaxa y h
-          · linarith [hmaxb y h]
-        · have e : esum ex ma (Sa ++ Sb) = esum ex mb Sb * ex (mb - ma) + esum ex ma Sa := by
-            have := esum_shift hx mb ma Sb
-            simp only [esum, lsum_append] at this ⊢
-            rw [this]; ring
-          rw [e]
-          exact rescale_add H.hu H.hεE H.hηE H.hηm H.hma hθ (esum_nonneg hx mb Sb) lenB (hx.pos _)
-            (ex_le_one hx hlt.le) (esum_ge_one hx hma) hsb hsa (H.hE mb ma hRb hRa hlt.le)
-      · have hlt' : ma < mb := lt_of_le_of_ne (not_lt.1 hlt) heq
-        simp only [comb, heq, hlt, if_false, Good]
-        refine ⟨List.mem_append_right _ hmb, fun y hy => ?_, ?_⟩
-        · rcases List.mem_append.1 hy with h | h
-          · linarith [hmaxa y h]
-          · exact hmaxb y h
-        · have e : esum ex mb (Sa ++ Sb) = esum ex ma Sa * ex (ma - mb) + esum ex mb Sb := by
-            have := esum_shift hx ma mb Sa
-            simp only [esum, lsum_append] at this ⊢
-            rw [this]
-          rw [e]
-          exact rescale_add H.hu H.hεE H.hηE H.hηm H.hma hθ (esum_nonneg hx ma Sa) lenA (hx.pos _)
-            (ex_le_one hx hlt'.le) (esum_ge_one hx hmb) hsa hsb (H.hE ma mb hRa hRb hlt'.le)
+      simp only [comb, ite_true, Good, esum_append]
+      have hB := esum_nonneg hx ma Sb
+      exact ⟨List.mem_append_left _ hma, List.forall_mem_append.2 ⟨hmaxa, hmaxb⟩,
+        plain_good H hθ hN1 (esum_ge_one hx hma) hB hsa (by linarith [mul_nonneg H.hεE hB, H.hηE])⟩
+    · simp only [comb, hlt.ne', hlt, ite_true, ite_false, Good, esum_append]
+      rw [add_comm (esum ex ma Sa)]
+      exact ⟨List.mem_append_left _ hma, List.forall_mem_append.2 ⟨hmaxa, fun y h => (hmaxb y h).trans hlt.le⟩,
+        rescale_good H hθ hb ha hlt.le hRb hRa (le_trans (by simp) hlen)⟩
 
 /-- A chain of updates, from any good state. -/
 theorem chain_good (H : SMHyp ex o u εE ηE ηm inR) :
@@ -203,17 +148,10 @@ theorem chain_good (H : SMHyp ex o u εE ηE ηm inR) :
     have hN0 : (0 : ℝ) ≤ N := le_trans (Nat.cast_nonneg _) hlen
     have hρ := rho_ge_one H.hu H.hεE H.hηE H.hηm hN0
     have hθ : 0 ≤ rho u εE ηE ηm N ^ j - 1 := by linarith [one_le_pow₀ (n := j) hρ]
-    have hl1 : ((S ++ [x]).length : ℝ) ≤ N := by
-      have : ((S ++ [x]).length : ℝ) ≤ ((S ++ x :: xs).length : ℝ) := by simp
-      linarith
-    have k := upd_good H hθ hG (hR x (by simp)) (fun y hy => hR y (by simp [hy])) hl1
-    have e1 : rho u εE ηE ηm N * (1 + (rho u εE ηE ηm N ^ j - 1)) - 1 = rho u εE ηE ηm N ^ (j + 1) - 1 := by
-      ring
-    rw [e1] at k
-    have := chain_good H xs (S ++ [x]) (upd o st x) (j + 1) k (by simpa using hR) (by simpa using hlen)
-    simp only [List.foldl_cons, List.append_assoc, List.singleton_append, List.length_cons] at this ⊢
-    have e2 : j + 1 + xs.length = j + (xs.length + 1) := by omega
-    rwa [e2] at this
+    have k := upd_good H hθ hG (hR x (by simp)) (fun y hy => hR y (by simp [hy])) (le_trans (by simp) hlen)
+    rw [show rho u εE ηE ηm N * (1 + (rho u εE ηE ηm N ^ j - 1)) - 1 = rho u εE ηE ηm N ^ (j + 1) - 1 by ring] at k
+    simpa [add_assoc, add_comm 1] using
+      chain_good H xs (S ++ [x]) (upd o st x) (j + 1) k (by simpa using hR) (by simpa using hlen)
 
 /-- The state of any plan. -/
 theorem plan_good (H : SMHyp ex o u εE ηE ηm inR) :
@@ -230,27 +168,19 @@ theorem plan_good (H : SMHyp ex o u εE ηE ηm inR) :
       (le_trans (by simp) hlen)
     have hr := plan_good H r (fun y hy => hR y (by simp [hy]))
       (le_trans (by simp) hlen)
-    set h := max l.height r.height
-    have ml : rho u εE ηE ηm N ^ l.height - 1 ≤ rho u εE ηE ηm N ^ h - 1 := by
-      linarith [pow_le_pow_right₀ hρ (le_max_left l.height r.height)]
-    have mr : rho u εE ηE ηm N ^ r.height - 1 ≤ rho u εE ηE ηm N ^ h - 1 := by
-      linarith [pow_le_pow_right₀ hρ (le_max_right l.height r.height)]
-    have hθ : 0 ≤ rho u εE ηE ηm N ^ h - 1 := by linarith [one_le_pow₀ (n := h) hρ]
+    have ml := sub_le_sub_right (pow_le_pow_right₀ hρ (le_max_left l.height r.height)) 1
+    have mr := sub_le_sub_right (pow_le_pow_right₀ hρ (le_max_right l.height r.height)) 1
     -- a plan with no elements leaves N unconstrained; then both sides are empty and the merge exact
     by_cases hN1 : (1 : ℝ) ≤ N
-    · have k := comb_good H hθ (good_mono hx ml hl) (good_mono hx mr hr) hR hlen hN1
-      have e1 : rho u εE ηE ηm N * (1 + (rho u εE ηE ηm N ^ h - 1)) - 1 = rho u εE ηE ηm N ^ (h + 1) - 1 := by
-        ring
-      rw [e1] at k
+    · have k := comb_good H (sub_nonneg.2 (one_le_pow₀ hρ)) (good_mono hx ml hl) (good_mono hx mr hr) hR hlen hN1
+      rw [show ∀ q : ℝ, rho u εE ηE ηm N * (1 + (q - 1)) - 1 = q * rho u εE ηE ηm N - 1 by intro q; ring,
+        ← pow_succ] at k
       simpa [fstate] using k
     · have hlen0 : (Plan.node l r).elems.length = 0 := by
         have : ((Plan.node l r).elems.length : ℝ) < 1 := lt_of_le_of_lt hlen (not_le.1 hN1)
-        exact_mod_cast Nat.lt_one_iff.1 (by exact_mod_cast this)
-      have hl0 : l.elems = [] := by simp at hlen0; exact hlen0.1
-      have hr0 : r.elems = [] := by simp at hlen0; exact hlen0.2
-      have el : fstate o l = none := good_nil (hl0 ▸ hl)
-      have er : fstate o r = none := good_nil (hr0 ▸ hr)
-      simp [fstate, el, er, comb, Good, hl0, hr0]
+        exact Nat.lt_one_iff.1 (by exact_mod_cast this)
+      obtain ⟨hl0, hr0⟩ : l.elems = [] ∧ r.elems = [] := by simpa using hlen0
+      simp [fstate, good_nil (hl0 ▸ hl), good_nil (hr0 ▸ hr), comb, Good, hl0, hr0]
 
 /-- The epilogue's output `mul (E x m) (rcp ŝ)` against the exact softmax `exp(x - m) / ∑`,
 for a state good within `θ < 1`. `rcp` is the correctly rounded reciprocal. -/
@@ -290,18 +220,11 @@ theorem out_err (H : SMHyp ex o u εE ηE ηm inR) {mul : ℝ → ℝ → ℝ} {
       have : K - 1 = (u + θ) / (1 - θ) := by rw [hK]; field_simp; ring
       rw [this, div_div, div_le_div_iff₀ hs0 (by positivity)]
       nlinarith
-    calc |r - 1 / L| = |(r - 1 / s) + (1 / s - 1 / L)| := by ring_nf
-      _ ≤ |r - 1 / s| + |1 / s - 1 / L| := abs_add_le _ _
-      _ ≤ u / s + θ / s := by linarith
-      _ = (u + θ) / s := by ring
-      _ ≤ _ := e3
+    exact (abs_sub_le _ (1 / s) _).trans ((add_le_add e1 e2).trans (by rwa [← add_div]))
   have hrabs : |r| ≤ K / L := by
-    have : |r| ≤ |1 / L| + |r - 1 / L| := by
-      calc |r| = |1 / L + (r - 1 / L)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    rw [abs_of_pos (show (0:ℝ) < 1 / L by positivity)] at this
-    calc |r| ≤ 1 / L + (K - 1) / L := by linarith
-      _ = K / L := by ring
+    have := abs_le_of_sub hr
+    rw [abs_of_pos (by positivity : 0 < 1 / L), ← add_div] at this
+    simpa using this
   have hE := H.hE x m (hR x hxS) (hR m hm) (hmax x hxS)
   set e := o.E x m
   set y := g / L with hy
@@ -309,53 +232,22 @@ theorem out_err (H : SMHyp ex o u εE ηE ηm inR) {mul : ℝ → ℝ → ℝ} {
   -- the exact product's error
   have hp : |e * r - y| ≤ ((1 + εE) * K - 1) * y + K * ηE := by
     have eq : e * r - y = (e - g) * r + g * (r - 1 / L) := by rw [hy]; ring
-    have b1 : |(e - g) * r| ≤ (εE * g + ηE) * (K / L) := by
-      rw [abs_mul]; exact mul_le_mul hE hrabs (abs_nonneg _) (by nlinarith [H.hεE, H.hηE])
-    have b2 : |g * (r - 1 / L)| ≤ g * ((K - 1) / L) := by
-      rw [abs_mul, abs_of_pos hg]; exact mul_le_mul_of_nonneg_left hr hg.le
-    have b3 : ηE * (K / L) ≤ K * ηE := by
-      have h0 : 0 ≤ ηE * K := mul_nonneg H.hηE (by linarith)
-      rw [mul_div_assoc', div_le_iff₀ hL0]; nlinarith
-    have b4 : (εE * g) * (K / L) + g * ((K - 1) / L) = ((1 + εE) * K - 1) * y := by rw [hy]; ring
+    have b3 : ηE * K ≤ ηE * K * L := le_mul_of_one_le_right (mul_nonneg H.hηE (by linarith)) hL1
+    have b4 : (εE * g + ηE) * (K / L) + g * ((K - 1) / L) = ((1 + εE) * K - 1) * y + ηE * K / L := by rw [hy]; ring
     rw [eq]
-    calc _ ≤ |(e - g) * r| + |g * (r - 1 / L)| := abs_add_le _ _
-      _ ≤ (εE * g + ηE) * (K / L) + g * ((K - 1) / L) := by linarith
-      _ = (εE * g) * (K / L) + g * ((K - 1) / L) + ηE * (K / L) := by ring
-      _ ≤ _ := by linarith
-  have hm := hmul e r
-  have hpa : |e * r| ≤ (1 + εE) * K * y + K * ηE := by
-    have : |e * r| ≤ |y| + |e * r - y| := by
-      calc |e * r| = |y + (e * r - y)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    rw [abs_of_nonneg hy0] at this
-    linarith
-  have t : |mul e r - y| ≤ |mul e r - e * r| + |e * r - y| := by
-    calc _ = |(mul e r - e * r) + (e * r - y)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have t1 : u * |e * r| ≤ u * ((1 + εE) * K * y + K * ηE) := mul_le_mul_of_nonneg_left hpa hu
-  have eK : (1 + u) ^ 2 * (1 + εE) / (1 - θ) = (1 + u) * (1 + εE) * K := by rw [hK]; ring
-  have eK2 : (1 + u) ^ 2 * ηE / (1 - θ) = (1 + u) * K * ηE := by rw [hK]; ring
-  rw [eK, eK2]
-  have e5 : ((1 + u) * (1 + εE) * K - 1) * y + (1 + u) * K * ηE + ηm =
-      u * ((1 + εE) * K * y + K * ηE) + ηm + (((1 + εE) * K - 1) * y + K * ηE) := by ring
-  rw [e5]
-  linarith
+    refine (abs_add_le _ _).trans ((add_le_add (abs_mul_le hE hrabs) (abs_mul_le (abs_of_pos hg).le hr)).trans ?_)
+    rw [b4, mul_comm K]
+    linarith [(div_le_iff₀ hL0).2 b3]
+  have e5 : (1 + u) ^ 2 * (1 + εE) / (1 - θ) = (1 + u) * (1 + εE) * K := by rw [hK]; ring
+  have e6 : (1 + u) ^ 2 * ηE / (1 - θ) = (1 + u) * K * ηE := by rw [hK]; ring
+  rw [e5, e6]
+  linarith [round_step hu (hmul e r) hp (abs_of_nonneg hy0).le]
 
 /-- A final rounding (the conversion to a 16-bit output) on top of an earlier error. -/
 theorem round_out {cv : ℝ → ℝ} {uo ηo κ α y z : ℝ} (huo : 0 ≤ uo) (hy : 0 ≤ y) (hκ : 0 ≤ κ)
     (hc : |cv z - z| ≤ uo * |z| + ηo) (hz : |z - y| ≤ κ * y + α) :
     |cv z - y| ≤ ((1 + uo) * (1 + κ) - 1) * y + (1 + uo) * α + ηo := by
-  have hza : |z| ≤ y + κ * y + α := by
-    have : |z| ≤ |y| + |z - y| := by
-      calc |z| = |y + (z - y)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    rw [abs_of_nonneg hy] at this; linarith
-  have t : |cv z - y| ≤ |cv z - z| + |z - y| := by
-    calc _ = |(cv z - z) + (z - y)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have t1 : uo * |z| ≤ uo * (y + κ * y + α) := mul_le_mul_of_nonneg_left hza huo
-  have e : ((1 + uo) * (1 + κ) - 1) * y + (1 + uo) * α + ηo = uo * (y + κ * y + α) + ηo + (κ * y + α) := by ring
-  rw [e]; linarith
+  linarith [round_step huo hc hz (abs_of_nonneg hy).le]
 
 end ErrBounds
 
