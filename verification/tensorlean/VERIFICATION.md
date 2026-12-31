@@ -1362,21 +1362,21 @@ same build calibration (`Sol/AddCalib.lean`).
 
 1. Clone TensorLean at 6d255d5 and apply `tensorlean-divsafe.patch`, then `tensorlean-fork.patch`, to `lean/`.
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
-3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
-   (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
-   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree`, `Sol.CmpOps`, `Sol.Cmp16Ops`, `Sol.CmpBOps`, `Sol.CmpAOps`, `Sol.Cmp16BOps`, `Sol.Cmp16AOps`, `Sol.CmpSSOps`, `Sol.CmpMxOps`, `Sol.CmpNxOps`, `Sol.Cmp16SSOps`, `Sol.Cmp16MxOps` and `Sol.Cmp16NxOps` for the comparisons, `Sol.TernClampBF16`, `Sol.TernAddcmulBF16`, `Sol.TernClampF16` and `Sol.TernAddcmulF16` for the 16-bit three-input ops at vector width 8, `Sol.S3ClampBF16`, `Sol.S3AddcmulBF16`, `Sol.S3ClampF16` and `Sol.S3AddcmulF16` for the same ops with all three inputs strided, `Sol.XClampF32CCS` and the other 23 `Sol.X<Op>F32<MIX>` modules for the fp32 three-input ops with mixed strides, `Sol.S3LLerpF32` for fp32 lerp with all three inputs strided, `Sol.XClampBF16CCS` and the other 23 `Sol.X<Op><DT><MIX>` modules for the 16-bit three-input ops with mixed strides, the bf16 and fp16 addcdiv and lerp modules of item 37, `Sol.F32WTheorem` and `Sol.T16WTheorem` for `where`, the 16-bit select instances (`Sol.EwMaximum`, `Sol.BcMaximum`, `Sol.BaMaximum`, `Sol.SsMaximum`, `Sol.MxMaximum`, `Sol.NxMaximum`, the same for `Minimum`, `Sol.UnRelu`, `Sol.UsRelu`, `Sol.UnLeakyRelu`, `Sol.UsLeakyRelu`, and each with `F16`), for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
-   `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
-   `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib`, `Sol.AICalib`, `Sol.CmpCalib`, `Sol.Cmp16Calib`, `Sol.CmpBCalib`, `Sol.CmpACalib`, `Sol.Cmp16BCalib`, `Sol.Cmp16ACalib`, `Sol.CmpSSCalib`, `Sol.CmpMxCalib`, `Sol.CmpNxCalib`, `Sol.Cmp16SSCalib`, `Sol.Cmp16MxCalib`, `Sol.Cmp16NxCalib`, `Sol.Sel16Calib`, `Sol.T16Calib`, `Sol.T16SCalib`, `Sol.F32XCalib`, `Sol.S3LCalib`, `Sol.T16XCalib`, `Sol.MixAddCalib`, `Sol.F32WCalib` and `Sol.T16WCalib` fail by design. `Sol.DefCheck` and `Sol.DefCalib` build (item 40).
-   `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.F32XSpecs`, `Sol.S3LSpecs`, `Sol.T16XSpecs`, `Sol.T16XSpecsB`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,
-   `Sol.F32ASpecs`, `Sol.B16BSpecs` and `Sol.B16ASpecs` check the broadcast values (they use
-   `Sol.F32Comm`). `Sol.RedProbe` proves nothing: it prints where the executor stops on the row-sum
-   kernel (`FAIL at site 54`, then `FAIL at site 337` twice), and `Sol.RedProbe128` prints the
-   128-lane kernel's run for four lanes (the shuffles, shared store and load, barrier and output store
-   each reaches).
-   `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt", and
-   `Sol.LoopRule` the loop rule, `Sol.NzShl` the grid-y divisor rewrite, and `Sol.PackGap` the proof that the
-   loaded-word pack rule fails under TensorLean's current `Val.Agree` (item 3). `Sol.LoopProbe` proves nothing: it prints how far the executor gets
-   into the window loop (see "Reduction attempt", items 1 and 2).
+3. Copy `sol/` beside `lean/` and run `lake build Sol.<Module>` for each file in `sol/Sol/`. Every module builds,
+   except the calibration modules (`*Calib`), which fail by design: each states a check on a kernel or reference
+   with a known fault, and Lean reports the check as false. `Sol.DefCalib` is the one calibration module that
+   builds (item 40).
+   - Memory: `lake build` runs four modules at once. On a 15 GB machine build these one at a time: each reduction's
+     `Check0`, `Check1`, `Check2`, `CheckS`, `Final` and `Tree`, and the 16-bit three-input modules (`Tern*F16`,
+     `S3*F16`, `X*F16*` and the same for `BF16`), which need 7 to 13 GB each.
+   - `*Specs` modules check the stored value terms against the reference computations; `Sol.F32Comm` serves the
+     broadcast ones.
+   - `Sol.RedProbe`, `Sol.RedProbe128` and `Sol.LoopProbe` prove nothing. They print where the executor stops on
+     the row-sum kernel (`FAIL at site 54`, then `FAIL at site 337` twice), what four lanes of the 128-lane kernel
+     reach, and how far the executor gets into the window loop ("Reduction attempt", items 1 and 2).
+   - `Sol.ShflBfly` and `Sol.ShflTree` hold the two shuffle lemmas from "Reduction attempt", `Sol.LoopRule` the loop
+     rule, `Sol.NzShl` the grid-y divisor rewrite, and `Sol.PackGap` the proof that the loaded-word pack rule fails
+     under TensorLean's current `Val.Agree` (item 3).
 4. To add or regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with `CUTE_DSL_ARCH=sm_120a
    CUTE_DSL_KEEP=ptx` writes the PTX. `EW_DTYPE` is `f16` or `f32` (default bf16), `EW_STEPS` gives each input's row
    step (`1,0` broadcasts the second input, `1,s` makes it strided) and `EW_VEC` the vector width; for two outer
