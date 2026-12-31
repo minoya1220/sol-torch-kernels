@@ -1251,6 +1251,9 @@ module changed. Every proof passes, `Sol.DefCheck` and `Sol.DefCalib` build, all
 fail, each built alone and only on its own `decide`, and the only other failures are the same 5
 screens and probes.
 
+Re-check (after the simplification): the proofs were rewritten on shared templates, with the kernels, launch
+assumptions and reference specifications unchanged. RECHECK
+
 ## How it works
 
 TensorLean's release ships the PTX semantics, a PTX structurer (`stmt_of%`), a certified symbolic

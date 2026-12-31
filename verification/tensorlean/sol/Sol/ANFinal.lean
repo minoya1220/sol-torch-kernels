@@ -46,7 +46,7 @@ theorem any128_f32_fixed_launch (L : Launch 𝕜) (hF : FixedLaunch L) (M₀ : M
         Val.Agree .w8 u v) ∧
     (∀ a : Nat, a + 8 ≤ outBase ∨ outBase + 8 + 8 ≤ a → g_f.global.rd a = M₀.rd a) := by
   obtain ⟨hv, hfr⟩ := K.fixed_launch ok L hF.toK M₀ hdisj hle8 hfit regs hrun hfin
-  refine ⟨fun r hr => by simpa [K, Width.bytes] using hv r hr 0 (by decide), fun a h => hfr a ?_⟩
+  refine ⟨fun r hr => by rw [show outBase + r = outBase + 1 * r by omega]; exact hv r hr 0 (by decide), fun a h => hfr a ?_⟩
   simp only [K, List.mem_singleton, forall_eq, Width.bytes]
   omega
 
