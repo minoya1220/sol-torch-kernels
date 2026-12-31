@@ -239,6 +239,10 @@ theorem Stile_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (r 
   congr 1
 
 theorem nT8 : (nT : 𝕜) ≤ 8 := by exact_mod_cast nT_le
+theorem qH_le : (1 + (u32 : 𝕜)) ^ nH ≤ 2 := by
+  refine (pow_le_pow_right₀ (by linarith [u32_nonneg (𝕜 := 𝕜)]) nH_le).trans ?_
+  rw [u32_eq, show (2 : 𝕜) ^ (-(24 : ℤ)) = 1 / 16777216 by norm_num [zpow_neg]]; norm_num
+
 theorem nT0 : (0 : 𝕜) ≤ nT := Nat.cast_nonneg _
 
 theorem Stile_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (amax : 𝕜) (ham0 : 0 ≤ amax)
@@ -326,7 +330,7 @@ theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     List.sum_nonneg (fun x hx => by obtain ⟨v, -, rfl⟩ := List.mem_map.mp hx; exact abs_nonneg _)
   obtain ⟨hS0, hS1⟩ := Stile_le L M₀ c amax ham0 ham hAel hBel hr hcc
   have hq1 : (1 : 𝕜) ≤ (1 + u32) ^ nH := one_le_pow₀ (by linarith [u32_nonneg (𝕜 := 𝕜)])
-  have hq2 := q_le (𝕜 := 𝕜)
+  have hq2 := qH_le (𝕜 := 𝕜)
   have hr1 := rhoM_le (𝕜 := 𝕜)
   have hr0 : (0 : 𝕜) ≤ rhoM := by simp only [rhoM]; positivity
   have ht1 : τ ≤ 1 := hτ ▸ tauM_le ham0 ham
@@ -356,7 +360,7 @@ theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     push_cast
     nlinarith
   obtain ⟨w, h, hw, hof, herr, hnum⟩ := tree_hw U nH T hT.1 hT.2.2 hleaf hov
-  refine ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_le; push_cast; first | omega | (have := nT8 (𝕜 := 𝕜); norm_num; linarith))], ?_⟩
+  refine ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_ge; omega)], ?_⟩
   rw [hsum, hδsum, hT.2.1, hτ] at herr
   have hq0 : (0 : 𝕜) ≤ (1 + u32) ^ nH - 1 := by linarith
   have hMq := mul_le_mul_of_nonneg_left hMle hq0
@@ -462,7 +466,7 @@ theorem tree_ex (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     simp only [δ]; positivity)
   have hM0 : 0 ≤ ((leaves T).map fun v => |prodF L M₀ c o v|).sum :=
     List.sum_nonneg (fun x hx => by obtain ⟨v, -, rfl⟩ := List.mem_map.mp hx; exact abs_nonneg _)
-  have hq2 := q_le (𝕜 := 𝕜)
+  have hq2 := qH_le (𝕜 := 𝕜)
   have he1 := e32_le (𝕜 := 𝕜)
   have he0 := e32_nonneg (𝕜 := 𝕜)
   have hm := maxF32_ge (𝕜 := 𝕜)
@@ -484,7 +488,7 @@ theorem tree_ex (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     have hZ : (4 * nT : 𝕜) * (q * e) ≤ (4 * nT) * (2 * 1) := mul_le_mul_of_nonneg_left hY (by linarith)
     nlinarith
   obtain ⟨w, h, hw, -, -, hnum⟩ := tree_hw U nH T hT.1 hT.2.2 hleaf hov
-  exact ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_le; push_cast; first | omega | (have := nT8 (𝕜 := 𝕜); norm_num; linarith))]⟩
+  exact ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_ge; omega)]⟩
 
 /-! ## One output half -/
 
@@ -494,7 +498,7 @@ def tolT (amax S C : 𝕜) : 𝕜 := u16 * (|C| + Etree amax S) + e16 + Etree am
 theorem Etree_le {amax S : 𝕜} (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ)) (hS0 : 0 ≤ S) :
     0 ≤ Etree amax S ∧ Etree amax S ≤ 3 * S + 128 := by
   have hq1 : (1 : 𝕜) ≤ (1 + u32) ^ nH := one_le_pow₀ (by linarith [u32_nonneg (𝕜 := 𝕜)])
-  have hq2 := q_le (𝕜 := 𝕜)
+  have hq2 := qH_le (𝕜 := 𝕜)
   have hr1 := rhoM_le (𝕜 := 𝕜)
   have hr0 : (0 : 𝕜) ≤ rhoM := by simp only [rhoM]; positivity
   have ht1 := tauM_le ham0 ham
