@@ -510,6 +510,7 @@ products. So the proofs are written once:
   full-tile versions of the steps under it (`gemmCtaFull` and the thread, warp and CTA files) are gone.
 - `Tc/GemmRecG`, `GemmRecE`: how each table is recorded. `Tc/GemmKernelG`, `GemmKernelE`: the checks as tactics,
   and the checks about every place of the trace are evaluated together, 200 places at a time.
+  The check of the output writes (`grid_ok`) replays the four storing steps once and writes the result out (`eval_some`).
 - `TcK192/`, `TcK256/`, `TcK512/`: the tables (`GemmLit`, `GemmLitE`), the trace stretches (`GemmTr*`, `GemmTrE*`), the
   checks (`GemmChk`, `GemmChkE`) and the four theorems with this K's numbers (`GemmMain`). The names are
   `Sol.TcK192.GemmOutG.gemm_correct` and so on; those of K = 256 are `Sol.Tc.GemmOutG.gemm_correct` and so on.

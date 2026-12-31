@@ -1,4 +1,5 @@
 import Sol.Tc.GemmChecksG
+import Sol.Tc.Lit
 
 /-! # The kernel checks of one K, as tactics
 
@@ -7,7 +8,7 @@ in files of their own because each takes minutes. `kchunk m` checks a fact about
 kernel's memory stays small. The facts about every place of the trace are checked together, 200 places at a time
 (`fused`): most of their time is looking the places up in the table, and the kernel then does that once. -/
 
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 open Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open Sol.Tc.GemmEpiG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmEpiTabG Sol.Tc.GemmIexG
 open Sol.Tc.GemmInstrG Sol.Tc.GemmGridG Sol.Tc.GemmFragG Sol.Tc.GemmOutG
@@ -77,6 +78,32 @@ macro "keach" : tactic => `(tactic| (kcases <;> decide +kernel))
 /-- Checks `(List.range n).all p = true` in runs of `m`. -/
 macro "kchunk " m:num : tactic => `(tactic| (refine Sol.Tc.all_chunk $m ?_; keach))
 
+deriving instance Lean.ToExpr for Width
+deriving instance Lean.ToExpr for SymGlobalWrite
+
+open Lean Meta Elab in
+/-- Proves `e = some ?v`: evaluates `e` with the compiled code, takes the value written out as `?v`, and has the kernel
+check the equation as a lemma of its own. What needs `v` then reads it and does not compute it again. -/
+elab "eval_some" : tactic => Tactic.withMainContext do
+  let g ← Tactic.getMainGoal
+  let some (ty, e, r) := (← instantiateMVars (← g.getType)).eq? | throwError "eval_some: not an equation"
+  let v ← unsafe evalExpr Expr (mkConst ``Expr) (← mkAppM ``toExpr #[e])
+  let .app _ v := v | throwError "eval_some: the value is none"
+  let v ← mkAuxDefinitionFor (← mkAuxDeclName `lit) v
+  unless ← isDefEq r (← mkAppM ``some #[v]) do throwError "eval_some: not of the form `e = some ?v`"
+  let n ← mkAuxDeclName `lit_eq
+  addDecl (.thmDecl { name := n, levelParams := [], type := ← mkEq e (← mkAppM ``some #[v]), value := ← mkEqRefl e })
+  let _ := ty
+  g.assign (mkConst n)
+
+/-- `GemmGridG.wrOK`, from the writes of the four steps written out. -/
+theorem wrOK_of [GK] {l1 l2 l3 l4 : List SymGlobalWrite} (h1 : wrList 896 = some l1) (h2 : wrList 919 = some l2)
+    (h3 : wrList 942 = some l3) (h4 : wrList 962 = some l4) (h : ∀ a < 4, wrCheck a (l1 ++ l2 ++ l3 ++ l4) = true)
+    (a : Nat) (ha : a < 4) : GemmGridG.wrOK a = true := by
+  unfold GemmGridG.wrOK
+  simp only [h1, h2, h3, h4]
+  exact h a ha
+
 /-- The checks about every place, evaluated together. -/
 macro "gemm_places" : term => `(
     fused 200 (578 * GK.nT + 965)
@@ -103,7 +130,8 @@ macro "gemm_checks " s:term:max l:term:max : term => `(
     ldm_len := by decide +kernel
     mmaSites_len := by decide +kernel
     epi_wrOK_ok := by keach
-    grid_ok := by kcases <;> exact ⟨by decide +kernel, by decide +kernel⟩
+    grid_ok := fun a ha =>
+      ⟨wrOK_of (by eval_some) (by eval_some) (by eval_some) (by eval_some) (by keach) a ha, by revert a; keach⟩
     outPart_ok := by keach
     placesOK_ok := h.1
     ph7OK_ok := h.2.1
