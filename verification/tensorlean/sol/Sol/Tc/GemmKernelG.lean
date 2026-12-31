@@ -3,8 +3,9 @@ import Sol.Tc.GemmChecksG
 /-! # The kernel checks of one K, as tactics
 
 `gemm_checks s l` proves `Checks` for the K in scope from the checks `s`, `l` of the trace's stretches, which are
-in files of their own because each takes minutes. `kchunk m` checks a fact about every place in runs of `m` places, so that the kernel's memory
-stays small. -/
+in files of their own because each takes minutes. `kchunk m` checks a fact about every index in runs of `m`, so that the
+kernel's memory stays small. The facts about every place of the trace are checked together, 200 places at a time
+(`fused`): most of their time is looking the places up in the table, and the kernel then does that once. -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 open Sol.Tc.GemmRunG Sol.Tc.GemmPosG
@@ -20,6 +21,35 @@ theorem all_chunk (m : Nat) [NeZero m] {n : Nat} {p : Nat → Bool}
   have := List.all_eq_true.mp (h (k / m) (Nat.lt_succ_of_le (Nat.div_le_div_right hk.le))) k
     (List.mem_range'_1.mpr ⟨Nat.mul_div_le k m, by have := Nat.div_add_mod k m; have := Nat.mod_lt k hm; omega⟩)
   simpa [Nat.not_le.mpr hk] using this
+
+/-- The checks `(List.range q.1).all q.2` of `L`, on places `m c` to `m c + m - 1`. -/
+def fusedAt (L : List (Nat × (Nat → Bool))) (m c : Nat) : Bool :=
+  L.all fun q => (List.range' (m * c) m).all fun k => decide (q.1 ≤ k) || q.2 k
+
+theorem fused (m : Nat) [NeZero m] (N : Nat) {L : List (Nat × (Nat → Bool))} (hN : (L.all fun q => decide (q.1 ≤ N)) = true)
+    (h : ∀ c, c < N / m + 1 → fusedAt L m c = true) (j : Nat) (hj : j < L.length) :
+    (List.range L[j].1).all L[j].2 = true := by
+  have hN := of_decide_eq_true (List.all_eq_true.mp hN _ (List.getElem_mem hj))
+  exact all_chunk m fun c hc => List.all_eq_true.mp
+    (h c (hc.trans_le (Nat.succ_le_succ (Nat.div_le_div_right hN)))) _ (List.getElem_mem hj)
+
+open Lean Meta Elab Term in
+/-- `kpred% f`, for a check `f` that is `(List.range n).all p`, alone or beside an `&&`: the pair `(n, p)`. -/
+elab "kpred% " t:term : term => do
+  let rec find (e : Expr) (fuel : Nat) : MetaM (Option Expr) := do
+    let e := e.headBeta
+    match fuel, e.getAppFnArgs with
+    | _, (``List.all, #[_, l, p]) =>
+      match l.getAppFnArgs with
+      | (``List.range, #[n]) => return some (← mkAppM ``Prod.mk #[n, p])
+      | _ => return none
+    | f + 1, (``and, #[a, b]) => return (← find a f) <|> (← find b f)
+    | f + 1, _ => match ← unfoldDefinition? e with
+      | some e' => find e' f
+      | none => return none
+    | 0, _ => return none
+  let some r ← find (← instantiateMVars (← elabTermAndSynthesize t none)) 4 | throwError "kpred%: no check over places in {t}"
+  return r
 
 /-- Splits `∀ c, c < N → P c` into its `N` cases; `N` may be any closed number. -/
 elab "kcases" : tactic => do
@@ -38,7 +68,12 @@ macro "keach" : tactic => `(tactic| (kcases <;> decide +kernel))
 macro "kchunk " m:num : tactic => `(tactic| (refine Sol.Tc.all_chunk $m ?_; keach))
 
 /-- The proof of `Checks`, from the checked stretches of the trace. -/
-macro "gemm_checks " s:term:max l:term:max : term => `({
+macro "gemm_checks " s:term:max l:term:max : term => `(
+    have h := fused 200 (nEnd + 1)
+      (L := [kpred% placesOK, kpred% ph7OK, kpred% stepsOK, kpred% ldPosOK, kpred% lwMono, kpred% phLow,
+        kpred% mmaPosOK, kpred% shflPosOK, kpred% ldPlOK, kpred% ph8OK, kpred% stvPlOK])
+      (by decide +kernel) (by keach)
+    {
     stretch_ok := $s
     stretch_last := $l
     nT_ge := by decide +kernel
@@ -56,32 +91,32 @@ macro "gemm_checks " s:term:max l:term:max : term => `({
     epi_wrOK_ok := by keach
     grid_ok := by kcases <;> exact ⟨by decide +kernel, by decide +kernel⟩
     outPart_ok := by keach
-    placesOK_ok := by kchunk 1000
-    ph7OK_ok := by kchunk 1000
+    placesOK_ok := h 0 (by decide)
+    ph7OK_ok := h 1 (by decide)
     lateOK_ok := by decide +kernel
-    stepsOK_ok := by kchunk 1000
+    stepsOK_ok := h 2 (by decide)
     ldmLOK_ok := by decide +kernel
-    ldPosOK_ok := by kchunk 1000
+    ldPosOK_ok := h 3 (by decide)
     ldOK_ok := by kchunk 12
-    lwMono_ok := by kchunk 1000
-    phLow_ok := by kchunk 1000
+    lwMono_ok := h 4 (by decide)
+    phLow_ok := h 5 (by decide)
     ldIdxOK_ok := by decide +kernel
     mmaLOK_ok := by decide +kernel
     ldSitePhOK_ok := by decide +kernel
-    mmaPosOK_ok := by kchunk 1000
+    mmaPosOK_ok := h 6 (by decide)
     mmaSitePhOK_ok := by decide +kernel
     mmaShapeOK_ok := by decide +kernel
     ldTabOK_ok := by decide +kernel
-    shflPosOK_ok := by kchunk 1000
+    shflPosOK_ok := h 7 (by decide)
     stwLOK_ok := by decide +kernel
     ldvLOK_ok := by decide +kernel
     stAlOK_ok := by decide +kernel
     stSlotsOK_ok := by decide +kernel
     wrLen_ok := by decide +kernel
     stPlOK_ok := by decide +kernel
-    ldPlOK_ok := by kchunk 1000
-    ph8OK_ok := by kchunk 1000
-    stvPlOK_ok := by exact Bool.and_eq_true_iff.mpr ⟨by decide +kernel, by kchunk 1000⟩
+    ldPlOK_ok := h 8 (by decide)
+    ph8OK_ok := h 9 (by decide)
+    stvPlOK_ok := Bool.and_eq_true_iff.mpr ⟨by decide +kernel, h 10 (by decide)⟩
     tabOK_ok := by decide +kernel
     cpaKeyOK_ok := by decide +kernel
     srcTOK_ok := by exact Bool.and_eq_true_iff.mpr ⟨by decide +kernel, by kchunk 32⟩
