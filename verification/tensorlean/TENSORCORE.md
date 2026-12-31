@@ -335,6 +335,9 @@ pins down which products are summed and where each sum lands; the rounding error
 
 ### Every launch of full tiles, with batches (2026-12-25)
 
+*Since 2026-12-31 the modules of this section and the next two (`Gemm*G`, `Gemm*E`) are written once for K = 192,
+256 and 512: see "One text for every K" below. The numbers here are those of K = 256.*
+
 `Sol.Tc.GemmOutG.gemm_correct` states the same function for every launch in `LaunchG`: an
 `m × n × l` grid of CTAs with `1 ≤ m, n, l ≤ 128`, `K = 256`, `l` batches stored one after another
 (A row-major `64m × 256` per batch at `pA`, B row-major `64n × 256` per batch at `pB`, C row-major
@@ -350,7 +353,7 @@ no cell straddles C's bounds. Standard axioms only (`propext`, `Classical.choice
 Batches were added afterwards: two more symbols, the batch index `cz` and the batches after it
 `dz` (bound 127), with `ctaid.z` mapped to `cz`. The re-recorded trace's 17 stretches kept the same
 peak (12.9 GB). The grid module's write and copy-source checks grew past memory in one piece, so
-they run by quarters of the block in `GemmGridP0G` to `GemmGridP3G` (about 60 s and 9.6 GB each).
+they run by quarters of the block (about 60 s and 9.6 GB each).
 
 How the one-tile proof was lifted:
 
@@ -358,7 +361,7 @@ How the one-tile proof was lifted:
   the tiles after it in each direction, and `pA/16`, `pB/16`, `pC/16`), with interval bounds, and
   `pev`, which evaluates a symbolic term to a polynomial when the bounds show no 64-bit wrap
   (`pev_sound`).
-- `GemmRunG`, `GemmLitG`, `GemmTrG00` to `GemmTrG16`, `GemmTraceG`: the body re-recorded and
+- `GemmRunG`, `TcK256/GemmLit`, `TcK256/GemmTr00` to `GemmTr16`, `GemmTraceG`: the body re-recorded and
   kernel-checked with those symbols in place of constants; lane-uniform registers become
   polynomials and every branch decision comes from a polynomial constant (`decAllG_sound`). The 17
   stretches take 66 to 127 s each and up to 12.9 GB: build them one at a time.
@@ -366,14 +369,14 @@ How the one-tile proof was lifted:
   The address, valuation and side-condition modules (`GemmAddrG` to `GemmInstrG`) take the copy
   sources as polynomials; `gemmCtaFull` closes the CTA obligation for every CTA of a `LaunchG`
   launch.
-- `GemmGridDefG`, `GemmGridP0G` to `GemmGridP3G`, `GemmGridG`: every output write is a 4-aligned
+- `GemmGridG`: every output write is a 4-aligned
   polynomial inside C and every copy reads A or B,
   so `gemm_grid` holds for the whole grid. Distinct CTAs' writes are not checked to be disjoint;
   the final step uses instead that every write to a cell carries that cell's value.
 - `GemmFragG`: every copy source is a tile base (`pA + 32768 (m cz + cx)` or `pB + 32768 (n cz + cy)`) plus a
   constant offset, so each `mma` product is row `RA + r` of the CTA's A tile against row
   `RB + c + 8 bo` of its B tile, as before.
-- `GemmOutTabG`, `GemmOutP0G` to `GemmOutP7G`, `GemmCoverG`: each output address is the polynomial
+- `GemmOutTabG`, `GemmCoverG`: each output address is the polynomial
   `pC + 2 (64n (64 m cz + 64 cx + r) + 64 cy + c)` for its tile row `r` and column `c`, and the 2048 writes
   per CTA cover the tile's 2048 cells (each part about 40 s and 7.7 GB).
 - `GemmOutG`: `out_val`, `cover` and `gemm_correct`. The proof picks the CTA at
@@ -445,20 +448,16 @@ How the proof differs from the full-tile one:
 * **One trace per thread.** The kernel tests each of its four 16-byte store groups against `M` and
   `N`. The trace is shared up to the first test (step 3199, `GemmBridgeE`: up to there it equals the
   full-tile trace, so the full-tile table checks are reused) and then splits into 16 tails, one for
-  each set of taken branches (`GemmTailE`, `GemmTrE00` … `GemmTrE15`). A thread follows the tail its
+  each set of taken branches (`GemmTraceVE`). A thread follows the tail its
   own tests choose (`GemmGuardE.mvOf`).
 * **The stores.** Choice 0's tail takes all four branches; its 16 writes come in four blocks
   (`GemmGridE.wb`), and every tail writes only the blocks it takes (`GemmGridWE`). Each write's
   address is C's cell of its row and column, and its branch test compares that row with `M` and
   that column's 8-aligned start with `N` (`GemmOutTabE.wOK`, checked for all 128 threads in
-  `GemmOutP0E` … `GemmOutP7E`). Each choice records the blocks it takes at fixed tail steps
+  the kernel checks). Each choice records the blocks it takes at fixed tail steps
   (`GemmCoverE.posT`, `posOKE`), and the 2048 write cells cover the 64 × 64 tile (`coverOKE`). So a
   cell inside the matrix is written, by the one thread whose test passes, and a cell outside it is
   never written.
-
-The edge launch adds 65 modules; the heaviest kernel checks are the 16 tail traces, the four
-`GemmGridP*E` (about 55 s each), the eight `GemmOutP*E` (about 95 s and up to 13 GB each) and
-`GemmCoverE` (about 160 s).
 
 ## What is left for the full GEMM proof, and its size
 
@@ -481,31 +480,36 @@ Lean 4.34.1), then `tensorlean-async-reads.patch`, `tensorlean-cta-shared.patch`
 `tensorlean-ldv-shared.patch` in that order (for `SymTc` and the modules after it; PR 37's
 `tensorlean-fork.patch` at 1ea1404 already holds all three, so with it they are not applied again), then from `sol/`:
 `lake build Sol.Tc.KStep Sol.Tc.CtaTc Sol.Tc.GemmRun`. Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` one at a time
-(each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalib` fails by design. For the general launch: build `Sol.Tc.GemmTrG00` …
-`Sol.Tc.GemmTrG16` one at a time, then `Sol.Tc.GemmGridP0G` … `Sol.Tc.GemmGridP3G` and
-`Sol.Tc.GemmOutP0G` … `Sol.Tc.GemmOutP7G` one at a time, then `Sol.Tc.GemmOutG`. For partial edge tiles: build `Sol.Tc.GemmTrE00` … `Sol.Tc.GemmTrE15` one at a time,
-then `Sol.Tc.GemmGridP0E` … `Sol.Tc.GemmGridP3E`, `Sol.Tc.GemmGridWE`, `Sol.Tc.GemmOutP0E` …
-`Sol.Tc.GemmOutP7E` and `Sol.Tc.GemmCoverE` one at a time (the `GemmOutP*E` need up to 13 GB each),
-then `Sol.Tc.GemmOutE` and `Sol.Tc.GemmErrE`. To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
+(each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalib` fails by design. For the general launches build, for each K, `Sol.TcK<K>.GemmLit` and
+`GemmLitE` (4 to 10 minutes each, 5 to 6 GB), the trace stretches `GemmTr00` … and `GemmTrE00` … one at a time
+(1 to 3 minutes and up to 13.4 GB each), then `GemmChk` and `GemmChkE`, then `GemmMain`. The shared proofs
+(`Sol.Tc.GemmErrE` and what it imports) take about 5 minutes in all and need none of these.
+To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean`.
 
-## Other K: K = 192
+## One text for every K
 
-`Sol/TcK192/` proves the same four results at K = 192: `GemmOutG.gemm_correct` and
-`GemmErrG.gemm_tol` for full tiles, `GemmOutE.gemm_correctE` and `GemmErrE.gemm_tolE` for edge
-tiles. All four use only `propext`, `Classical.choice` and `Quot.sound`. The PTX body is the same; the
-trace is 2698 places for a full launch (3276 at K = 256), the loop runs 3 trips, and each output is
-an add tree of 12 k-chunk products in place of 16, so the error bound's leaf counts are 12.
+The four results (`gemm_correct` and `gemm_tol` for full tiles, `gemm_correctE` and `gemm_tolE` for edge tiles) hold at
+K = 192, 256 and 512, on `propext`, `Classical.choice` and `Quot.sound` only. The PTX body is the same for every K; K
+reaches the proof through the launch parameter and the trace, and every count and place in the trace is linear in
+`nT = K / 64`: `578 nT + 964` steps for a full launch, `578 nT + 887` for the edge tiles' shared trace, `nT + 4`
+barriers, `nT + 2` commits, `8 nT` copies, `16 nT + 4` `ldmatrix`. Each output is an add tree of `4 nT` k-chunk
+products. So the proofs are written once:
 
-The tree is a generated copy of the K = 256 modules; `tools/kgen/README.md` gives the steps. K = 64
-and K = 128 are not covered: the loop's last fragment prefetch reads a shared stage that no copy
-wrote. The value is dead, but the ldmatrix table in this proof needs a copy for every row it reads.
+- `Tc/GemmRunG`: the class `GK`, what the proofs are given for one K: `nT`, K, and tables recorded from one run.
+- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 60
+  checked facts. The other `Tc/Gemm*G` prove everything from `[GK] [Checks]` and contain no trace check, so a change
+  in a proof re-runs none.
+- `Tc/GemmRunE`, `GemmDefsE`, `GemmChecksE`, `Gemm*E`: the same for edge tiles, with `GKE` and `ChecksE`.
+- `Tc/GemmRecG`, `GemmRecE`: how each table is recorded. `Tc/GemmKernelG`, `GemmKernelE`: the checks as tactics,
+  with checks over every place cut into runs of 1000 places to keep the kernel's memory small.
+- `TcK192/`, `TcK256/`, `TcK512/`: the tables (`GemmLit`, `GemmLitE`), the trace stretches (`GemmTr*`, `GemmTrE*`), the
+  checks (`GemmChk`, `GemmChkE`) and the four theorems with this K's numbers (`GemmMain`). The names are
+  `Sol.TcK192.GemmOutG.gemm_correct` and so on; those of K = 256 are `Sol.Tc.GemmOutG.gemm_correct` and so on.
 
-## K = 512
+`tools/newk.py K` writes such a folder. K = 320, 384 and 448 were not built. K = 64 and K = 128 are not covered: the
+loop's last fragment prefetch reads a shared stage that no copy wrote. The value is dead, but the ldmatrix table in
+this proof needs a copy for every row it reads.
 
-`Sol/TcK512/` proves the same four results at K = 512, also on the three standard axioms. The
-trace is 5588 places, the loop runs 8 trips and copies 64 times. Each output is an add tree of 32
-k-chunk products, so `Etree` there uses `(1 + u32) ^ 32` and 32 roundings, and the tile sum bound is
-`2 ^ 89`. Several whole-trace checks are cut into pieces to fit in 15 GB of memory;
-`tools/kgen/README.md` lists them. K = 320, 384 and 448 were not built: they sit between the two
-trees built here and use the same steps.
+At K = 512 the error bound uses `(1 + u32) ^ 32` and 32 roundings, for add trees of 32 leaves; the shared proof bounds
+the tile's magnitude sum by `2 ^ 89` at every K.

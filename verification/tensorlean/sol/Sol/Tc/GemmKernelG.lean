@@ -21,6 +21,27 @@ theorem all_chunk (m : Nat) [NeZero m] {n : Nat} {p : Nat → Bool}
     (List.mem_range'_1.mpr ⟨Nat.mul_div_le k m, by have := Nat.div_add_mod k m; have := Nat.mod_lt k hm; omega⟩)
   simpa [Nat.not_le.mpr hk] using this
 
+/-- Two checked stretches, one after the other, make one. -/
+theorem stretchTabOK_append {α : Type} [DecidableEq α] {B : Stmt}
+    {iexec : PureRegs → GInstr → Option PureExecResult} {dec : SymTerm → Option Bool} {info : CSt → α}
+    {m : Nat} {c : CSt} {t' : List α} :
+    ∀ {n : Nat} {a b : CSt} {t : List α}, stretchTabOK B iexec dec info n a b t = true →
+      stretchTabOK B iexec dec info m b c t' = true → stretchTabOK B iexec dec info (n + m) a c (t ++ t') = true
+  | 0, a, b, t, h1, h2 => by
+    simp only [stretchTabOK, Bool.and_eq_true, List.isEmpty_iff] at h1
+    obtain ⟨h1, rfl⟩ := h1
+    rw [cstEq_eq h1, Nat.zero_add, List.nil_append]; exact h2
+  | n + 1, a, b, t, h1, h2 => by
+    rw [Nat.succ_add]
+    unfold stretchTabOK at h1 ⊢
+    split at h1
+    · next x tab' a' r hct =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h1
+      obtain ⟨hx, hrest⟩ := h1
+      simp only [List.cons_append, hct, hx, decide_true, Bool.true_and]
+      exact stretchTabOK_append hrest h2
+    · cases h1
+
 /-- Splits `∀ c, c < N → P c` into its `N` cases; `N` may be any closed number. -/
 elab "kcases" : tactic => do
   let g ← Lean.Elab.Tactic.getMainGoal
