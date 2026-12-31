@@ -1,5 +1,10 @@
 import Sol.Tc.GemmLaunchG
 
+/-! # What a step records
+
+A plain instruction and a shared-memory one record no global read, no store base and no guard (`pure_res`, `shCase_res`,
+`shvCase_res`). -/
+
 namespace Sol.Tc.GemmIexG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunG
 open Checks

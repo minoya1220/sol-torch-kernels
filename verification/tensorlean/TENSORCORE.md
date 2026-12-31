@@ -336,7 +336,8 @@ pins down which products are summed and where each sum lands; the rounding error
 ### Every launch of full tiles, with batches (2026-12-25)
 
 *Since 2026-12-31 the modules of this section and the next two (`Gemm*G`, `Gemm*E`) are written once for K = 192,
-256 and 512: see "One text for every K" below. The numbers here are those of K = 256.*
+256 and 512, and `gemm_correct` is a corollary of the edge-tile theorem: see "One text for every K" below. The numbers
+here are those of K = 256, and the steps of the exactness proof listed below are now those of the `Gemm*E` files.*
 
 `Sol.Tc.GemmOutG.gemm_correct` states the same function for every launch in `LaunchG`: an
 `m × n × l` grid of CTAs with `1 ≤ m, n, l ≤ 128`, `K = 256`, `l` batches stored one after another
@@ -365,8 +366,8 @@ How the one-tile proof was lifted:
   kernel-checked with those symbols in place of constants; lane-uniform registers become
   polynomials and every branch decision comes from a polynomial constant (`decAllG_sound`). The 17
   stretches take 66 to 127 s each and up to 12.9 GB: build them one at a time.
-- The structural modules (`GemmPosG` to `GemmCtaSoundG`) build unchanged from the one-tile ones.
-  The address, valuation and side-condition modules (`GemmAddrG` to `GemmInstrG`) take the copy
+- The structural modules (now `GemmPosE` to `GemmCtaSoundE`) build unchanged from the one-tile ones.
+  The address, valuation and side-condition modules (now `GemmAddrE` to `GemmInstrE`) take the copy
   sources as polynomials; `gemmCtaFull` closes the CTA obligation for every CTA of a `LaunchG`
   launch.
 - `GemmGridG`: every output write is a 4-aligned
@@ -497,10 +498,15 @@ barriers, `nT + 2` commits, `8 nT` copies, `16 nT + 4` `ldmatrix`. Each output i
 products. So the proofs are written once:
 
 - `Tc/GemmRunG`: the class `GK`, what the proofs are given for one K: `nT`, K, and tables recorded from one run.
-- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 60
+- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 57
   checked facts. The other `Tc/Gemm*G` prove everything from `[GK] [Checks]` and contain no trace check, so a change
   in a proof re-runs none.
 - `Tc/GemmRunE`, `GemmDefsE`, `GemmChecksE`, `Gemm*E`: the same for edge tiles, with `GKE` and `ChecksE`.
+- `Tc/GemmFull`: exactness for full tiles. A launch of full tiles is a launch with `M = 64 m` and `N = 64 n`, so
+  `gemm_correct_all` is `gemm_correctE_all` at those sizes. `gemm_tol` keeps its own proof, because its statement is
+  about the writes `W_all` of the full-tile trace. That trace is still recorded and checked step by step. What is no
+  longer proved on its own is that a run follows it: the proof about runs is the edge-tile one, on the edge-tile
+  trace, so for full tiles the error bound for the writes a run makes is `gemm_tolE` at `M = 64 m`, `N = 64 n`.
 - `Tc/GemmRecG`, `GemmRecE`: how each table is recorded. `Tc/GemmKernelG`, `GemmKernelE`: the checks as tactics,
   with checks over every place cut into runs of 1000 places to keep the kernel's memory small.
 - `TcK192/`, `TcK256/`, `TcK512/`: the tables (`GemmLit`, `GemmLitE`), the trace stretches (`GemmTr*`, `GemmTrE*`), the

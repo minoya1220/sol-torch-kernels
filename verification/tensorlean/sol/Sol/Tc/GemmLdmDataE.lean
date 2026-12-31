@@ -3,7 +3,7 @@ import Sol.Tc.GemmDataG
 
 /-! # The `ldmatrix` data fact (edge launch)
 
-As `Sol.Tc.GemmEnvG.ldm_data`, on each thread's own trace: at a warp's `ldmatrix`, each lane's row
+On each thread's own trace: at a warp's `ldmatrix`, each lane's row
 items in the valuation are the rows the warp reads, which hold what the table's copies left (the
 global values, or zeros for a row past the matrix). -/
 

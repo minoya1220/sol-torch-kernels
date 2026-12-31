@@ -3,7 +3,7 @@ import Sol.Tc.GemmDefsG
 /-! # The facts the kernel checks, for each K
 
 `Checks` lists every fact about the recorded trace that the full-tile proofs use. The proofs take it as an
-argument, so they are checked once; each K proves the fields by evaluation (`K192/`, `K256/`, `K512/`). -/
+argument, so they are checked once; each K proves the fields by evaluation (`TcK192/`, `TcK256/`, `TcK512/`). -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 open Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG

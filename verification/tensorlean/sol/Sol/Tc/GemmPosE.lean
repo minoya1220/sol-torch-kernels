@@ -6,7 +6,7 @@ import Sol.Tc.GemmPosG
 Thread-independent facts about the places of the GEMM's trace, read off the kernel-checked table
 (`gemm_tab`): which kind of instruction each place runs (`kdAt`), how many barriers, commits and
 waits come before it, and so on. A thread's simulation state is its place, so the CTA invariant
-(`Sol.Tc.GemmInvG`) states where the threads stand by these. -/
+(`Sol.Tc.GemmInvE`) states where the threads stand by these. -/
 
 set_option linter.unusedSectionVars false
 

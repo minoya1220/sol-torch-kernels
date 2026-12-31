@@ -3,7 +3,7 @@ import Sol.Tc.GemmDataG
 
 /-! # The epilogue's shared exchange (edge launch)
 
-As `Sol.Tc.GemmEnvG`'s: the shared stores and loads all come before the first store test, where
+The valuation's epilogue items against the stores and loads. The shared stores and loads all come before the first store test, where
 the edge trace is the full-tile trace. -/
 
 /-! # (full-tile description)

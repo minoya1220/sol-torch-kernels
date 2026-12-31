@@ -3,8 +3,8 @@ import Sol.Tc.GemmRmG
 
 /-! # The GEMM's general launch and the soundness of its symbols
 
-Any grid of full 64x64 tiles: `m × n × 1` CTAs of 128 threads (`m, n ≤ 128`), `M = 64 m`, `N = 64 n`,
-`K = 256`, one batch, raster 1, and the three tensors at 16-byte-aligned bases below `2^40`
+Any grid of full 64x64 tiles: `m × n × z` CTAs of 128 threads (`m, n, z ≤ 128`), `M = 64 m`, `N = 64 n`,
+`K = 64 nT`, `z` batches, raster 1, and the three tensors at 16-byte-aligned bases below `2^40`
 (`LaunchG`). For CTA `c`, the symbol values `aOf L c` are within `Bd` (`inB_ok`) and the integer
 assignment they give thread `i` agrees with the valuation (`conc_ok`), so the register map `rmG`
 and the branch decisions `decAllG` are sound (`hce_ok`, `hdec_ok`). -/

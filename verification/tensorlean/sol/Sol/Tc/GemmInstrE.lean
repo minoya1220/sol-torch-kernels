@@ -3,7 +3,7 @@ import Sol.Tc.GemmInstrG
 
 /-! # Each instruction's soundness (`hinstr`), edge launch
 
-As `Sol.Tc.GemmInstrG`, on each thread's own trace. A thread's global reads are its copies' source
+On each thread's own trace. A thread's global reads are its copies' source
 cells for the rows inside the matrix: a copy past it reads nothing. -/
 
 namespace Sol.Tc.GemmInstrE

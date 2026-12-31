@@ -1,12 +1,10 @@
 import Sol.Tc.GemmLdTabG
 import Sol.Tc.GemmCpaG
 
-/-! # What an `ldmatrix` row holds
+/-! # Which copy an `ldmatrix` row waits for
 
-At an `ldmatrix` place in phase `p`, the 16-byte row a thread names is the chunk of the copy the
-table gives, and that chunk holds the eight 16-bit values at the copy's global address: the copy
-was issued before the phase's opening barrier, its thread waited for it before that barrier, and no
-later copy to the chunk is issued before the phase's closing barrier. -/
+At an `ldmatrix` place the 16-byte row a thread names is the chunk of the copy the table `ldTab` gives, issued and waited
+for before the phase's opening barrier (`ld_cond`); and the order of waits, commits and barriers this rests on. -/
 
 namespace Sol.Tc.GemmAddrG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.SymTc

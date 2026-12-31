@@ -3,11 +3,11 @@ import Sol.Tc.GemmFragG
 import Sol.Tc.GemmOutTabG
 import Sol.Tc.GemmCoverG
 
-/-! # The GEMM's function
+/-! # The full-tile GEMM's outputs
 
-Each output write stores, for its row `r` and columns `cc`, `cc + 1`, the bf16 of the exact sums of
-row `r` of A against rows `cc` and `cc + 1` of B (`out_val`); every cell of the C tile is written
-(`cover`); with the grid theorem, the final memory holds those values (`gemm_correct_all`). -/
+The checked add trees of the 16 output halves over the CTA's `mma` products (`outPart`), the value each output write
+stores as the hardware proof needs it, and the exact sums `CvalT` and `CvalG`. `gemm_correct_all` is in
+`Sol.Tc.GemmFull`. -/
 
 namespace Sol.Tc.GemmOutG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmInvG

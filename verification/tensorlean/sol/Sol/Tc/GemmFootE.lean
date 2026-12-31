@@ -3,7 +3,7 @@ import Sol.Tc.GemmInstrG
 
 /-! # The copies' source cells and the global stores' ranges (edge launch)
 
-As `Sol.Tc.GemmInstrG`: each copy's source cells are its source plus twice their index, within
+Each copy's source cells are its source plus twice their index, within
 `[0, 2^60)`, and each global vector store's range is within `[0, 2^60)` (checked by the kernel on
 every choice's tail, where the stores are). -/
 

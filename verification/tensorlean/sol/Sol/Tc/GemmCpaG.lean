@@ -1,10 +1,9 @@
 import Sol.Tc.GemmAddrG
 
-/-! # What the GEMM's copies issue
+/-! # What one copy does
 
-From the trace and the checker's recorded terms: a copy at place `k` of thread `i` issues one
-16-byte copy from `srcN i k` to `dstN i k` (`cpa_issue`), given the valuation's agreement with the
-recorded terms (`hcpaV`, the same hypothesis the trace checker takes). -/
+Running a `cp.async` issues one copy with the addresses its operands hold (`exec_cpa_inv`), the trace relation says the
+same of the recorded terms (`symStmtT_cpa_inv`), and each copy in the body moves 16 bytes (`size_at`). -/
 
 namespace Sol.Tc.GemmAddrG
 open Sol.Tc.Poly PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG

@@ -3,7 +3,7 @@ import Sol.Tc.GemmTraceE
 /-! # The GEMM's per-thread traces on a launch with partial edge tiles
 
 Choice `m` of the store branches' answers gives a whole trace (`gemmSV m`): the shared one
-(`gemm_run`) to step 3,199, then choice `m`'s tail (`tailOK`) to the kernel's `ret`. A thread follows
+(`gemm_run`) to step `kE`, then choice `m`'s tail (`tailOK`) to the kernel's `ret`. A thread follows
 the trace of its own answers. Here: each one's structural facts, and its table of places. -/
 
 namespace Sol.Tc.GemmRunE

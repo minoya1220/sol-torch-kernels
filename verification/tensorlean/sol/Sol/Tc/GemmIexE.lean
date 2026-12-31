@@ -3,8 +3,8 @@ import Sol.Tc.GemmIexG
 
 /-! # What one instruction's step records (edge launch)
 
-As `Sol.Tc.GemmIexG.iex_shape`, for the executor with predicated copies: a copy records the reads
-of its eight 16-bit source cells, each guarded by its row test, and its source range. -/
+For the executor with predicated copies: a copy records the reads of its eight 16-bit source cells, each guarded by
+its row test, and its source range; no other instruction records a read. -/
 
 namespace Sol.Tc.GemmIexE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunE

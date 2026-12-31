@@ -2,12 +2,10 @@ import Sol.Tc.GemmRunG
 import Sol.Tc.PolySound
 import Sol.NzDiv
 
-/-! # The symbolic launch's register map and branch decisions are sound
+/-! # The symbolic launch's integer assignment
 
-For thread `t` with symbol values `a` (within `Bd`), `ceG t a` is the integer assignment the
-context `CT t` describes. Where it agrees with the valuation (`ConcSound`), the register map `rmG`
-keeps every register reading (`rmG_sound`) and each branch decision `decAllG` takes is the guard's
-value (`decAllG_sound`). -/
+For thread `t` with symbol values `a` (within `Bd`), `ceG t a` is the integer assignment the context `CT t` describes.
+Where it agrees with the valuation (`ConcSound`), a term's integer value is its value (`evalV_of`). -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
 

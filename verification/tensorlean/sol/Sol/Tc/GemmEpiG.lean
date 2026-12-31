@@ -1,11 +1,10 @@
 import Sol.Tc.GemmInvG
 import Sol.Tc.StCell
 
-/-! # The epilogue's stores keep their cells
+/-! # The epilogue's shared stores, one at a time
 
-A thread step keeps `EpiOK`: an epilogue store (`st.shared.b64`) leaves its 64-bit cell at the
-address and with the value the valuation gives it, and moves no other store's cell, given that the
-valuation's store addresses are 8-aligned and 8 bytes apart (`epi_thread`). -/
+What the trace relation says of a shared store (`symStmtT_stshw_inv`), what running one does to the CTA's memory
+(`exec_stshw_store`), and that every one in the body is 64 bits wide (`st_w64`). -/
 
 namespace Sol.Tc.GemmEpiG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert

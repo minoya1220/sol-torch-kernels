@@ -4,8 +4,8 @@ import Sol.Tc.CodedTraceT
 
 /-! # The GEMM's trace on a launch with partial edge tiles, kernel-checked
 
-The 16 kernel-checked stretches (`stretch_00` … `stretch_15`, in `Sol.Tc.GemmTrE*`) put together:
-the coded trace from `cs0` reaches, after 3,199 steps, the epilogue's first store, where lanes take
+The kernel-checked stretches (`stretch_ok`, `stretch_last`) put together:
+the coded trace from `cs0` reaches, after `kE` steps, the epilogue's first store, where lanes take
 different branches and the trace takes no step (`gemm_run`). `gemmS` is the trace as `TraceSimT`
 takes it, with its structural facts. -/
 
@@ -26,7 +26,7 @@ theorem reach_ck : ∀ j, j ≤ kE / 200 → cstepN Sol.Tc.Gemm.body iex decAllE
     rw [show 200 * (j + 1) = 200 * j + 200 by ring, cstepN_add, reach_ck j (by omega), Option.bind_some]
     exact h
 
-/-- The trace's end: the state after 3,199 steps, at the epilogue's first store. -/
+/-- The trace's end: the state after `kE` steps, at the epilogue's first store. -/
 abbrev cEnd : CSt := cEndLE
 
 theorem gemm_run : cstepN Sol.Tc.Gemm.body iex decAllE kE cs0 = some cEnd ∧

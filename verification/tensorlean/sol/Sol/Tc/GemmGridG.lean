@@ -1,10 +1,8 @@
 import Sol.Tc.GemmGridDefG
 
-/-! # The GEMM launch's grid theorem
+/-! # The full-tile launch's output writes
 
-Global writes happen only at the four output stores; each is 32-bit, unguarded and in the C tensor,
-and every copy reads A or B. With the CTA obligation `gemmCtaFull` this gives
-`sgrid_finished_finalMem_sound_of_noClc` for the launch (`gemm_grid`). -/
+Each output write is 32-bit, unguarded and, by the checks on its recorded address, a 4-aligned cell of the CTA's C tile. -/
 
 namespace Sol.Tc.GemmGridG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunG

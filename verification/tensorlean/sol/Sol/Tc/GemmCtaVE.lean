@@ -4,8 +4,9 @@ import Sol.Tc.GemmEpiDataE
 
 /-! # The GEMM's CTA obligation with its valuation (edge launch)
 
-As `Sol.Tc.GemmEnvG.gemmCtaV`, on each thread's own trace `gemmSV (mv i)`, with every data fact
-discharged. Beyond the full-tile version it takes the threads' choices `mv` (each below 16). -/
+`gemmCtaV` for the valuation `envV`, on each thread's own trace `gemmSV (mv i)` (`mv i < 16`), with every data fact
+discharged: the `ldmatrix`, `mma.sync` and shuffle values, the epilogue's shared loads, and the copies' issue,
+alignment and disjointness. -/
 
 namespace Sol.Tc.GemmEnvE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE
