@@ -8,6 +8,9 @@ namespace Sol.Tc.GemmCtaG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.MemWin
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -39,17 +42,12 @@ theorem tinv_setStatus {tid : Nat} {envV' : Var → Option (Val 𝕜)} {W : List
   obtain ⟨s, h1, h2, h3, h4, _, h6⟩ := h
   exact ⟨s, h1, h2, h3, h4, fun h => by simp [SCTAConfig.setStatus] at h, h6⟩
 
-theorem ph_bar {p : Nat} (hp : p < 8) : ph (barsL.getD p 0 + 1) = p + 1 := by
-  interval_cases p <;> decide
+theorem ph_bar {p : Nat} (hp : p < nT + 4) : ph (barsL.getD p 0 + 1) = p + 1 := (bars_at p hp).1
 
-theorem bar_next {p : Nat} (hp : p + 1 < 8) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 := by
-  have : p < 7 := by omega
-  interval_cases p <;> decide
+theorem bar_next {p : Nat} (hp : p + 1 < nT + 4) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 :=
+  (bars_at p (by omega)).2.1 hp
 
-theorem ph_end : ph endPos = 8 := by decide
-
-theorem bar_le {p : Nat} (hp : p < 8) : barsL.getD p 0 ≤ 3072 := by
-  interval_cases p <;> decide
+theorem bar_le {p : Nat} (hp : p < nT + 4) : barsL.getD p 0 ≤ 578 * nT + 760 := (bars_at p hp).2.2.1
 
 /-- The barrier's release keeps the invariant: all threads arrived, and they move to the next
 phase. -/
@@ -72,7 +70,7 @@ theorem bar_cta (hcl : L.clustered = false) {s : SCTAConfig 𝕜 128} {key : Nat
   -- some warp arrived, so the phase is before the end
   obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (by simpa using hne)
   obtain ⟨hw4, hwall⟩ := (hG.bars0.2 w).mp hw
-  have hp8 : p < 8 := by
+  have hp8 : p < (nT + 4) := by
     have h0 := hwall ⟨w * 32, by omega⟩ (by simp)
     rcases hG.stand ⟨w * 32, by omega⟩ with ⟨-, -, h | ⟨-, h⟩⟩ | ⟨h8, -, -⟩
     · rw [h] at h0; cases h0
@@ -92,7 +90,7 @@ theorem bar_cta (hcl : L.clustered = false) {s : SCTAConfig 𝕜 128} {key : Nat
           · rw [h] at h'; cases h'
           · rw [he, ph_end] at hph; omega
           · rw [h] at h'; cases h'
-        · have hle : ks j < 3276 := by
+        · have hle : ks j < nEnd := by
             rcases hG.stand j with ⟨-, hle, h' | ⟨he, h'⟩⟩ | ⟨-, he, -⟩
             · have := hle hp8; have := bar_le hp8; omega
             · have := hle hp8; have := bar_le hp8; omega

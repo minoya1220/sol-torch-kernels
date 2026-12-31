@@ -15,10 +15,11 @@ open Sol.Tc.Gemm (body flat)
 open Sol.Tc.GemmPosG Sol.Tc.GemmFootG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG
 open Sol.Tc.Poly (pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.StmtCert
+open Checks
 
-theorem wrOK_ok (a : Nat) (ha : a < 4) : wrOK a = true ∧ srcRangeOK a = true := by
-  interval_cases a
-  exacts [wrOK_0, wrOK_1, wrOK_2, wrOK_3]
+variable [GK] [Checks]
+
+theorem wrOK_ok (a : Nat) (ha : a < 4) : wrOK a = true ∧ srcRangeOK a = true := grid_ok a ha
 
 /-- A step's writes come from a place with an instruction at its head. -/
 theorem writes_mem {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
@@ -55,7 +56,7 @@ theorem writes_mem {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
 /-- Every write of the trace is one of the 16 output writes the check covered. -/
 theorem write_out {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
     (h : sw ∈ writesAt iex decAllG gemmS k) :
-    ∃ l1 l2 l3 l4, wrList 8 = some l1 ∧ wrList 31 = some l2 ∧ wrList 54 = some l3 ∧ wrList 74 = some l4 ∧
+    ∃ l1 l2 l3 l4, wrList 896 = some l1 ∧ wrList 919 = some l2 ∧ wrList 942 = some l3 ∧ wrList 962 = some l4 ∧
       sw ∈ l1 ++ l2 ++ l3 ++ l4 := by
   obtain ⟨s, gi, rest, r, hs, hc, hie, hsw⟩ := writes_mem h
   obtain ⟨hk, htab, hmem, -⟩ := head_info hs hc
@@ -64,8 +65,8 @@ theorem write_out {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
   · rw [hw] at hsw; cases hsw
   have hok := (wrOK_ok 0 (by omega)).1
   unfold wrOK at hok
-  rcases h1 : wrList 8 with _ | l1 <;> rcases h2 : wrList 31 with _ | l2 <;>
-    rcases h3 : wrList 54 with _ | l3 <;> rcases h4 : wrList 74 with _ | l4 <;>
+  rcases h1 : wrList 896 with _ | l1 <;> rcases h2 : wrList 919 with _ | l2 <;>
+    rcases h3 : wrList 942 with _ | l3 <;> rcases h4 : wrList 962 with _ | l4 <;>
     simp only [h1, h2, h3, h4, Bool.false_eq_true] at hok
   refine ⟨l1, l2, l3, l4, rfl, rfl, rfl, rfl, ?_⟩
   have hok2 := stvPlOK_ok
@@ -74,24 +75,24 @@ theorem write_out {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
   rw [hgi] at hsite
   have hpl := hok2.2 k (List.mem_range.mpr hk)
   rw [htab] at hpl
-  have hk4 : k = 3200 + 8 ∨ k = 3200 + 31 ∨ k = 3200 + 54 ∨ k = 3200 + 74 := by
+  have hk4 : k = 578 * nT + 896 ∨ k = 578 * nT + 919 ∨ k = 578 * nT + 942 ∨ k = 578 * nT + 962 := by
     simp at hsite hpl; omega
-  have key : ∀ m l, wrList m = some l → k = 3200 + m → sw ∈ l := by
-    intro m l hl hkm
+  have key : ∀ j ≤ 964, ∀ l, wrList j = some l → k = 578 * nT + j → sw ∈ l := by
+    intro j hj l hl hkm
     subst hkm
-    rw [gemmS_late] at hs
+    rw [gemmS_late hj] at hs
     unfold wrList at hl
-    rcases hcs : cstepN body iex decAllG m (ck 16) with _ | c
+    rcases hcs : cstepN body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with _ | c
     · rw [hcs] at hs; cases hs
     rw [hcs, Option.bind_some] at hs
     simp only [hcs, hs, hc, hie, Option.map_some, Option.some.injEq] at hl
     rw [← hl]; exact hsw
   simp only [List.mem_append]
   rcases hk4 with h | h | h | h
-  · exact .inl (.inl (.inl (key 8 l1 h1 h)))
-  · exact .inl (.inl (.inr (key 31 l2 h2 h)))
-  · exact .inl (.inr (key 54 l3 h3 h))
-  · exact .inr (key 74 l4 h4 h)
+  · exact .inl (.inl (.inl (key 896 (by decide) l1 h1 h)))
+  · exact .inl (.inl (.inr (key 919 (by decide) l2 h2 h)))
+  · exact .inl (.inr (key 942 (by decide) l3 h3 h))
+  · exact .inr (key 962 (by decide) l4 h4 h)
 
 set_option maxRecDepth 100000 in
 /-- What the check says of one output write. -/
@@ -199,8 +200,8 @@ theorem runs_at {c : Fin Lg.nctaid.size} {i : Fin 128} {sw : SymGlobalWrite} (h 
 
 /-- The copies read the A or the B tensor. -/
 theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h : R_env (aOf Lg c) i a w) :
-    w = .w16 ∧ (((pA : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pA + 32768 * Lg.nctaid.x * Lg.nctaid.z) ∨
-      ((pB : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pB + 32768 * Lg.nctaid.y * Lg.nctaid.z)) := by
+    w = .w16 ∧ (((pA : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pA + (8192 * nT) * Lg.nctaid.x * Lg.nctaid.z) ∨
+      ((pB : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pB + (8192 * nT) * Lg.nctaid.y * Lg.nctaid.z)) := by
   obtain ⟨rfl, q, hq, cc, hcc, rfl⟩ := h
   have hA := inB_ok hF c
   have hok := List.all_eq_true.mp (List.all_eq_true.mp (wrOK_ok (i.val / 32) (by omega)).2 i.val
@@ -213,13 +214,13 @@ theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h
   push_cast
   rcases hok with ⟨h1, h2⟩ | ⟨h1, h2⟩
   · have b1 := (Sol.Tc.Poly.ival_sound hA (sub (srcP i.val q) (scale 16 (atom 4)))).1
-    have b2 := (Sol.Tc.Poly.ival_sound hA (sub (add (scale 16 (atom 4)) (scale 32768 (mul mP zP))) (add (srcP i.val q) (const 16)))).1
+    have b2 := (Sol.Tc.Poly.ival_sound hA (sub (add (scale 16 (atom 4)) (scale (8192 * nT) (mul mP zP))) (add (srcP i.val q) (const 16)))).1
     simp only [Sol.Tc.Poly.eval_sub, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale,
       Sol.Tc.Poly.eval_const, Sol.Tc.Poly.eval_mul, eval_mP hF c, eval_zP hF c, eval_a4 hF c] at b1 b2
     simp only [mul_assoc] at b2 ⊢
     left; constructor <;> omega
   · have b1 := (Sol.Tc.Poly.ival_sound hA (sub (srcP i.val q) (scale 16 (atom 5)))).1
-    have b2 := (Sol.Tc.Poly.ival_sound hA (sub (add (scale 16 (atom 5)) (scale 32768 (mul nP zP))) (add (srcP i.val q) (const 16)))).1
+    have b2 := (Sol.Tc.Poly.ival_sound hA (sub (add (scale 16 (atom 5)) (scale (8192 * nT) (mul nP zP))) (add (srcP i.val q) (const 16)))).1
     simp only [Sol.Tc.Poly.eval_sub, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale,
       Sol.Tc.Poly.eval_const, Sol.Tc.Poly.eval_mul, eval_nP hF c, eval_zP hF c, eval_a5 hF c] at b1 b2
     simp only [mul_assoc] at b2 ⊢
@@ -229,8 +230,8 @@ theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h
 abbrev Cend : ℤ := pC + 8192 * Lg.nctaid.x * Lg.nctaid.y * Lg.nctaid.z
 
 theorem grid_rsi
-    (hregA : (pA : ℤ) + 32768 * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
-    (hregB : (pB : ℤ) + 32768 * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
+    (hregA : (pA : ℤ) + (8192 * nT) * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
+    (hregB : (pB : ℤ) + (8192 * nT) * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
     (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ y ∨
       ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := Lg) (pC := pC))) :
     GridReadsSeeInitial (m := Lg.nctaid.size) M₀ (fun c i => envV Lg M₀ c i) (fun _ i => W_all i)
@@ -277,8 +278,8 @@ theorem gemm_grid (hF : LaunchG Lg pA pB pC)
     (hMb : ∀ (c : Fin Lg.nctaid.size) o q cc, o < 128 → q ∈ cpaPos → cc < 8 →
       ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
-    (hregA : (pA : ℤ) + 32768 * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
-    (hregB : (pB : ℤ) + 32768 * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
+    (hregA : (pA : ℤ) + (8192 * nT) * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
+    (hregB : (pB : ℤ) + (8192 * nT) * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
     (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ y ∨
       ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := Lg) (pC := pC)))
     (regs : Fin Lg.nctaid.size → Fin 128 → RegFile 𝕜)

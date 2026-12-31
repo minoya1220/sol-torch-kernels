@@ -16,21 +16,16 @@ open PtxSem.Symbolic.Reconstruct.WarpBfly (laneState_waiting)
 open PtxSem.Symbolic.Reconstruct.FootprintCert (group_mem_waiting group_shfl_fullMask)
 open PtxSem.Symbolic.Reconstruct.FootprintCertExt (group_mem_sync_pairs)
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-theorem shfl_pos {k : Nat} (hk : k < 3276) (h : (tabAt k).1.1 = shflSite + 1) : k < 312 := by
-  have go : ∀ a b, shflPosR a b = true → a ≤ k → k < b → k < 312 := by
-    intro a b hr h1 h2
-    have := List.all_eq_true.mp hr k (Sol.Tc.GemmAddrG.mem_drop_range h1 h2)
-    simp only [h, bne_self_eq_false, Bool.false_or, decide_eq_true_eq] at this
-    exact this
-  by_cases h1 : k < 1100
-  · exact go 0 1100 shflPos_0 (by omega) h1
-  by_cases h2 : k < 2200
-  · exact go 1100 2200 shflPos_1 (by omega) h2
-  · exact go 2200 3276 shflPos_2 (by omega) hk
+theorem shfl_pos {k : Nat} (hk : k < nEnd) (h : (tabAt k).1.1 = shflSite + 1) : k < 312 := by
+  have := List.all_eq_true.mp shflPosOK_ok k (List.mem_range.mpr hk)
+  simpa only [h, bne_self_eq_false, Bool.false_or, decide_eq_true_eq] using this
 
 theorem shfl_site {g : GInstr} (hm : g ∈ flat body) (hs : isShfl g.instr = true) : g.site = shflSite := by
   have := List.all_eq_true.mp shflSiteOK_ok g hm
@@ -97,7 +92,7 @@ theorem shfl_data
     · rcases hG.stand t with ⟨-, hle, hst⟩ | ⟨-, -, hbar⟩
       · rcases hst with h | ⟨hend, -⟩
         · rw [h] at hex; cases hex
-        · simp only [endPos] at hend; omega
+        · omega
       · rw [hbar] at hex; cases hex
     · rcases hG.pos t with ⟨-, h0⟩ | ⟨s1, hS1, hcont1, -, -, -, -⟩
       · rw [hnil] at h0; cases h0

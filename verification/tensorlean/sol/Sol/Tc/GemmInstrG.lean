@@ -11,24 +11,13 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc 
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open Sol.Tc.Gemm (body flat)
 open Sol.Tc.Poly (pev ival eval InB)
+open Checks
 
-/-- The epilogue's items. -/
-def Pep : Var → Bool
-  | .warpValue _ p _ => p == 2 || p == 3
-  | _ => false
-
-/-- The recorded shuffle, and the stores' value terms free of the epilogue's items. -/
-def tabOK : Bool :=
-  (shflsL.all fun (s, T) => s == shflSite && match T with | .const 0 => true | _ => false) &&
-  stwL.all fun (_, _, V) => Sol.WarpEnv.envFreeT V && !V.mentions Pep
-
-set_option maxRecDepth 100000 in
-theorem tabOK_ok : tabOK = true := by decide +kernel
+variable [GK] [Checks]
 
 /-- Thread `i`'s global reads: its copies' 16-bit source cells. -/
 def R_env (av : Nat → Int) (i : Fin 128) (x : Nat) (w : Width) : Prop :=
   w = .w16 ∧ ∃ q ∈ cpaPos, ∃ c < 8, x = srcN av i.val q + 2 * c
-
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -94,7 +83,6 @@ theorem foot_sub (hF : Sol.Tc.GemmLaunchG.LaunchG Lg pA pB pC) (i : Fin 128) {k 
     omega
   · rw [hr] at hsr; cases hsr
 
-
 /-- The store ranges stay below `2^64`. -/
 theorem stv_ok (hF : Sol.Tc.GemmLaunchG.LaunchG Lg pA pB pC) (i : Fin 128) {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} {r : PureExecResult}
     (hs : gemmS k = some s) (hc : s.cont = .instr gi :: rest) (hie : iex s.regs gi = some r) :
@@ -145,7 +133,6 @@ theorem fit_ok (hF : Sol.Tc.GemmLaunchG.LaunchG Lg pA pB pC) (hM16 : ∀ x v, M�
   intro a w hr v hv
   obtain ⟨rfl, -⟩ := foot_sub (Lg := Lg) (M₀ := M₀) (c := c) hF i hs hc hie a w hr
   exact hM16 a v hv
-
 
 /-! ## The recorded tables, valued -/
 
@@ -198,10 +185,10 @@ theorem hstwT_ok (i : Fin 128) : ∀ site A V, TL.stw.lookup site = some (A, V) 
 theorem henv_ok (i : Fin 128) : EnvExtends Lg Sol.Tc.GemmLaunchG.E.ntid c i (envV Lg M₀ c i) :=
   fun v hv => envV_nonwarp Lg M₀ c i v hv
 
-
 /-! ## `hinstr` -/
 
 open Sol.Tc.GemmLaunchG in
+
 /-- Each instruction of the trace is sound for thread `i`'s valuation, with its reads in thread
 `i`'s copy cells. -/
 theorem hinstr_ok (hF : LaunchG Lg pA pB pC) (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
@@ -217,7 +204,6 @@ theorem hinstr_ok (hF : LaunchG Lg pA pB pC) (hM16 : ∀ x v, M₀.load x .w16 =
     (fun key Dt St z h => envV_cpaT Lg M₀ c (inB_ok hF c) i (conc_ok hF M₀ c i) key Dt St z h) (hldvT_ok i) (hstwT_ok i)
     (hce_ok hF M₀ c i) (hdec_ok hF M₀ c i) hie' (fit_ok hF hM16 i hs hc hie) (stv_ok hF i hs hc hie) (ite_ok i hs hc hie)
   exact SymStmtT.mono_R (foot_sub hF i hs hc hie) h
-
 
 /-! ## The start, the writes, and the CTA obligation -/
 
@@ -239,27 +225,26 @@ theorem hinit_ok (hF : Sol.Tc.GemmLaunchG.LaunchG Lg pA pB pC) (i : Fin 128) (rf
     (fun c' k => by rw [envV_nonwarp Lg M₀ c i _ (by intros; simp)]; rfl)
     (by rw [cta_cluster]; exact hF.cluster) rf
 
-theorem gemmS_none {k : Nat} (hk : 3277 ≤ k) : gemmS k = none := by
-  obtain ⟨n, rfl⟩ : ∃ n, k = 3276 + (n + 1) := ⟨k - 3277, by omega⟩
+theorem gemmS_none {k : Nat} (hk : (nEnd + 1) ≤ k) : gemmS k = none := by
+  obtain ⟨n, rfl⟩ : ∃ n, k = nEnd + (n + 1) := ⟨k - (nEnd + 1), by omega⟩
   have hnone : ctstep body iex decAllG cEnd = none := by simp [ctstep, gemm_run.2]
   unfold gemmS codedS
   rw [cstepN_add, gemm_run.1, Option.bind_some, cstepN_none hnone]
   rfl
 
 /-- All the trace's global writes. -/
-def W_all (_ : Fin 128) : List SymGlobalWrite := (List.range 3277).flatMap (writesAt iex decAllG gemmS)
+def W_all (_ : Fin 128) : List SymGlobalWrite := (List.range (nEnd + 1)).flatMap (writesAt iex decAllG gemmS)
 
 theorem hW_ok (i : Fin 128) (k : Nat) (sw : SymGlobalWrite) (h : sw ∈ writesAt iex decAllG gemmS k) :
     sw ∈ W_all i := by
-  by_cases hk : k < 3277
+  by_cases hk : k < (nEnd + 1)
   · exact List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk, h⟩
-  · simp [writesAt, gemmS_none (by omega : 3277 ≤ k)] at h
+  · simp [writesAt, gemmS_none (by omega : (nEnd + 1) ≤ k)] at h
 
 theorem hWc_ok (i : Fin 128) : ∀ sw ∈ W_all i, ∃ k, sw ∈ writesAt iex decAllG gemmS k := by
   intro sw h
   obtain ⟨k, -, hk⟩ := List.mem_flatMap.mp h
   exact ⟨k, hk⟩
-
 
 theorem hcl_ok (hF : Sol.Tc.GemmLaunchG.LaunchG Lg pA pB pC) : (Lg.cta c.val).clustered = false := by
   simp [Launch.clustered, cta_cluster, hF.cluster, Dim3.size]

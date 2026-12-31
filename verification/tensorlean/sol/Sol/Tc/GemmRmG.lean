@@ -17,6 +17,8 @@ open Sol.Tc.Poly
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
+variable [GK]
+
 /-- Thread `t`'s integer assignment from the symbol values `a`. -/
 def ceG (t : Nat) (a : Nat → Int) : Var → Option ℤ := fun v => (vmapT t v).map (eval a)
 
@@ -113,3 +115,4 @@ theorem decAllG_sound (ht : t < 128) (ha : InB Bd a) (hce : Sol.ConcSound (ceG t
 end
 
 end Sol.Tc.GemmRunG
+

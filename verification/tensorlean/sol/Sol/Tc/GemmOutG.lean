@@ -1,12 +1,5 @@
-import Sol.Tc.GemmOutP0G
-import Sol.Tc.GemmOutP1G
-import Sol.Tc.GemmOutP2G
-import Sol.Tc.GemmOutP3G
-import Sol.Tc.GemmOutP4G
-import Sol.Tc.GemmOutP5G
-import Sol.Tc.GemmOutP6G
-import Sol.Tc.GemmOutP7G
-import Sol.Tc.GemmCoverG
+import Sol.Tc.GemmGridG
+import Sol.Tc.GemmFragG
 
 /-! # The GEMM's function
 
@@ -18,6 +11,9 @@ namespace Sol.Tc.GemmOutG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmInvG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.GemmFragG Sol.Tc.GemmGridG
 open Sol.Tc.Poly (pev eval InB sub add scale mul atom const)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -87,14 +83,6 @@ theorem tree_envP (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
   obtain ⟨s, p, rfl, hp⟩ := leaves_prod hT v hv
   simp [envP, hp, prodF]
 
-/-- Each stored pair is two such trees. -/
-def stwTreesOK : Bool := stwL.all fun (_, _, V) => match V with
-  | .app2 (.pack .b64) T0 T1 => addTree T0 && addTree T1 && !(leaves T0).isEmpty && !(leaves T1).isEmpty
-  | _ => false
-
-set_option maxRecDepth 100000 in
-theorem stwTreesOK_ok : stwTreesOK = true := by decide +kernel
-
 theorem leafVals (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
     ∀ v ∈ leaves T, envP Lg M₀ c o v = some (.num .fp32 ((prodF Lg M₀ c o v : 𝕜) : ExtReal 𝕜)) := by
   intro v hv
@@ -143,12 +131,12 @@ theorem foldl_add_sum {f : Nat → 𝕜} : ∀ (l : List Nat) (a : 𝕜), l.fold
   | [], a => by simp
   | x :: l, a => by simp only [List.foldl_cons, List.map_cons, List.sum_cons]; rw [foldl_add_sum l]; ring
 
-theorem rowT_get {s n w : Nat} (hs : mmaSites.idxOf s < 32) (hn : n < 4) (hw : w < 4) :
+theorem rowT_get {s n w : Nat} (hs : mmaSites.idxOf s < 32) (hn : n < nT) (hw : w < 4) :
     (rowTG.getD (kIdx s n) []).getD w (0, 0, 0) = (RAf s n w, RBf s n w, boF s n) := by
-  have h : rowTG = (List.range 128).map fun ki => (List.range 4).map fun w => (RAf (mmaSites.getD (ki % 32) 0) (ki / 32) w,
+  have h : rowTG = (List.range (32 * nT)).map fun ki => (List.range 4).map fun w => (RAf (mmaSites.getD (ki % 32) 0) (ki / 32) w,
       RBf (mmaSites.getD (ki % 32) 0) (ki / 32) w, boF (mmaSites.getD (ki % 32) 0) (ki / 32)) := by
     simpa [rowTOK] using rowTOK_ok
-  have hk : kIdx s n < 128 := by simp only [kIdx]; omega
+  have hk : kIdx s n < (32 * nT) := by simp only [kIdx]; omega
   have hlen : mmaSites.length = 32 := by decide
   have hm : mmaSites[kIdx s n % 32]?.getD 0 = s := by
     have : kIdx s n % 32 = mmaSites.idxOf s := by simp only [kIdx]; omega
@@ -184,17 +172,13 @@ theorem sum_flatMap' {α : Type} (f : α → List 𝕜) : ∀ l : List α, (l.fl
   | [] => by simp
   | a :: l => by simp only [List.flatMap_cons, List.sum_append, List.map_cons, List.sum_cons, sum_flatMap' f l]
 
-/-- The CTA's product: row `r` of its A tile against row `cc` of its B tile over all 256 columns,
+/-- The CTA's product: row `r` of its A tile against row `cc` of its B tile over all (64 * nT) columns,
 exactly. -/
 def CvalT (r cc : Nat) : 𝕜 :=
-  ((List.range 256).map fun k => Aval M₀ (aBase (aOf Lg c)) r k * Bval M₀ (bBase (aOf Lg c)) cc k).sum
+  ((List.range (64 * nT)).map fun k => Aval M₀ (aBase (aOf Lg c)) r k * Bval M₀ (bBase (aOf Lg c)) cc k).sum
 
-set_option maxRecDepth 100000 in
-theorem range256 : List.range 256 = (List.range 16).flatMap fun ch => (List.range 16).map (16 * ch + ·) := by
-  decide +kernel
-
-theorem perm16 {l : List Nat} (hlen : l.length = 16) (hc : ∀ ch < 16, l.count ch = 1) : l.Perm (List.range 16) := by
-  have hsub : (List.range 16).Subperm l := by
+theorem perm16 {l : List Nat} (hlen : l.length = (4 * nT)) (hc : ∀ ch < (4 * nT), l.count ch = 1) : l.Perm (List.range (4 * nT)) := by
+  have hsub : (List.range (4 * nT)).Subperm l := by
     rw [List.subperm_ext_iff]
     intro x hx
     have hx16 := List.mem_range.mp hx
@@ -221,7 +205,7 @@ theorem cell_sum (ha : InB Bd (aOf Lg c)) {t s m r cc : Nat} (h : cellOK t s m r
     rw [leaf_prod Lg M₀ c ha ⟨o, ho⟩ hrc]
     simp [ch, G, hrc]
   rw [List.map_congr_left hpt, show (fun a => G (ch a)) = G ∘ ch from rfl, ← List.map_map]
-  have hperm : ((leaves T).map ch).Perm (List.range 16) :=
+  have hperm : ((leaves T).map ch).Perm (List.range (4 * nT)) :=
     perm16 (by simpa using hlen) (fun c' hc' => by simpa [ch] using hcnt c' (List.mem_range.mpr hc'))
   rw [(hperm.map G).sum_eq, CvalT, range256, List.map_flatMap, sum_flatMap']
   simp [G, List.map_map, Function.comp_def]
@@ -295,10 +279,7 @@ theorem in_wrLit {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} (h
   rw [← this.1, ← this.2]
   exact List.getElem_mem hq'
 
-theorem outPart_all (a : Nat) (ha : a < 8) : outPart a = true := by
-  interval_cases a
-  exacts [outPart_0, outPart_1, outPart_2, outPart_3, outPart_4, outPart_5, outPart_6, outPart_7]
-
+theorem outPart_all (a : Nat) (ha : a < 8) : outPart a = true := outPart_ok a ha
 
 /-! ## Addresses and values at the launch -/
 
@@ -307,12 +288,12 @@ variable {Lg M₀}
 variable {pA pB pC : Nat}
 open Sol.Tc.GemmLaunchG Sol.Tc.GemmInstrG PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.GridBridge
 
-theorem wrAt_writes {m : Nat} {l : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} (h : wrAt' m = some l) :
-    writesAt iex decAllG gemmS (3200 + m) = l := by
+theorem wrAt_writes {j : Nat} (hj : j ≤ 964) {l : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} (h : wrAt' j = some l) :
+    writesAt iex decAllG gemmS (578 * nT + j) = l := by
   unfold wrAt' at h
   unfold writesAt
-  rw [Sol.Tc.GemmFootG.gemmS_late]
-  rcases hcs : cstepN Sol.Tc.Gemm.body iex decAllG m (ck 16) with _ | c'
+  rw [Sol.Tc.GemmFootG.gemmS_late hj]
+  rcases hcs : cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with _ | c'
   · simp only [hcs] at h; cases h
   simp only [hcs] at h
   simp only [Option.bind_some]
@@ -328,11 +309,11 @@ theorem wrAt_writes {m : Nat} {l : List PtxSem.Symbolic.GridSoundVal.SymGlobalWr
 set_option maxRecDepth 100000 in
 /-- Each of `wrLitG` is a write some step of the trace records. -/
 theorem of_wrLit {p : SymTerm × SymTerm} (hp : p ∈ wrLitG) :
-    ∃ k sw, sw ∈ writesAt iex decAllG gemmS k ∧ k < 3277 ∧ sw.addr = p.1 ∧ sw.val = p.2 := by
+    ∃ k sw, sw ∈ writesAt iex decAllG gemmS k ∧ k < (578 * nT + 965) ∧ sw.addr = p.1 ∧ sw.val = p.2 := by
   have hok := wrAtOK_ok
   unfold wrAtOK at hok
-  rcases h1 : wrAt' 8 with _ | l1 <;> rcases h2 : wrAt' 31 with _ | l2 <;>
-    rcases h3 : wrAt' 54 with _ | l3 <;> rcases h4 : wrAt' 74 with _ | l4 <;>
+  rcases h1 : wrAt' 896 with _ | l1 <;> rcases h2 : wrAt' 919 with _ | l2 <;>
+    rcases h3 : wrAt' 942 with _ | l3 <;> rcases h4 : wrAt' 962 with _ | l4 <;>
     simp only [h1, h2, h3, h4, Bool.false_eq_true] at hok
   rw [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok
   obtain ⟨hlen, hall⟩ := hok
@@ -344,15 +325,15 @@ theorem of_wrLit {p : SymTerm × SymTerm} (hp : p ∈ wrLitG) :
   generalize (l1 ++ l2 ++ l3 ++ l4)[q]'(by omega) = sw at hm this
   simp only [List.mem_append] at hm
   rcases hm with ((hm | hm) | hm) | hm
-  · rw [← wrAt_writes h1] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
-  · rw [← wrAt_writes h2] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
-  · rw [← wrAt_writes h3] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
-  · rw [← wrAt_writes h4] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h1] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h2] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h3] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h4] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
 
-/-- C's element at global row `R`, column `Cc`: row `R` of A against row `Cc` of B over the 256
-columns, exactly. A is row-major `M × 256` at `pA`, B row-major `N × 256` at `pB`. -/
+/-- C's element at global row `R`, column `Cc`: row `R` of A against row `Cc` of B over the (64 * nT)
+columns, exactly. A is row-major `M × (64 * nT)` at `pA`, B row-major `N × (64 * nT)` at `pB`. -/
 def CvalG (M₀ : Mem 𝕜) (pA pB R Cc : Nat) : 𝕜 :=
-  ((List.range 256).map fun k => bfR M₀ (pA + 2 * (256 * R + k)) * bfR M₀ (pB + 2 * (256 * Cc + k))).sum
+  ((List.range (64 * nT)).map fun k => bfR M₀ (pA + 2 * ((64 * nT) * R + k)) * bfR M₀ (pB + 2 * ((64 * nT) * Cc + k))).sum
 
 variable (hF : LaunchG Lg pA pB pC)
 include hF
@@ -360,12 +341,14 @@ include hF
 omit hF in
 theorem cx_eq (c : Fin Lg.nctaid.size) : aOf Lg c 0 = (Lg.nctaid.pos c.val).x := rfl
 omit hF in
+
 theorem cy_eq (c : Fin Lg.nctaid.size) : aOf Lg c 1 = (Lg.nctaid.pos c.val).y := rfl
 omit hF in
+
 theorem cz_eq (c : Fin Lg.nctaid.size) : aOf Lg c 7 = (Lg.nctaid.pos c.val).z := rfl
 
 theorem aBase_eq (c : Fin Lg.nctaid.size) :
-    aBase (aOf Lg c) = pA + 32768 * (Lg.nctaid.x * (Lg.nctaid.pos c.val).z + (Lg.nctaid.pos c.val).x) := by
+    aBase (aOf Lg c) = pA + (8192 * nT) * (Lg.nctaid.x * (Lg.nctaid.pos c.val).z + (Lg.nctaid.pos c.val).x) := by
   have h4 := eval_a4 hF c
   simp only [Sol.Tc.Poly.eval_atom] at h4
   have hx := cx_eq (Lg := Lg) c
@@ -376,7 +359,7 @@ theorem aBase_eq (c : Fin Lg.nctaid.size) :
   omega
 
 theorem bBase_eq (c : Fin Lg.nctaid.size) :
-    bBase (aOf Lg c) = pB + 32768 * (Lg.nctaid.y * (Lg.nctaid.pos c.val).z + (Lg.nctaid.pos c.val).y) := by
+    bBase (aOf Lg c) = pB + (8192 * nT) * (Lg.nctaid.y * (Lg.nctaid.pos c.val).z + (Lg.nctaid.pos c.val).y) := by
   have h5 := eval_a5 hF c
   simp only [Sol.Tc.Poly.eval_atom] at h5
   have hy := cy_eq (Lg := Lg) c
@@ -511,8 +494,8 @@ theorem cover (c : Fin Lg.nctaid.size) (r cc : Nat) (hr : r < 64) (hcc : cc < 64
 omit hF in
 /-- The read cells of CTA `c`'s copies hold finite bf16 values when all of A and B do. -/
 theorem hMb_of (hF : LaunchG Lg pA pB pC)
-    (hA : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < 256 → ∃ v : 𝕜, M₀.load (pA + 2 * (256 * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
-    (hB : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < 256 → ∃ v : 𝕜, M₀.load (pB + 2 * (256 * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hA : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pA + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hB : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pB + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
     (c : Fin Lg.nctaid.size) (o q cc : Nat) (ho : o < 128) (hq : q ∈ cpaPos) (hcc : cc < 8) :
     ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)) := by
   have hal := src_al (inB_ok hF c) ho hq
@@ -523,10 +506,10 @@ theorem hMb_of (hF : LaunchG Lg pA pB pC)
   have hev : (srcN (aOf Lg c) o q + 2 * cc) % 2 = 0 := by omega
   generalize srcN (aOf Lg c) o q + 2 * cc = x at hrg hev
   rcases hrg with ⟨h1, h2⟩ | ⟨h1, h2⟩
-  · have hx : x = pA + 2 * (256 * ((x - pA) / 2 / 256) + (x - pA) / 2 % 256) := by omega
+  · have hx : x = pA + 2 * ((64 * nT) * ((x - pA) / 2 / (64 * nT)) + (x - pA) / 2 % (64 * nT)) := by omega
     rw [hx]
     exact hA _ _ (by omega) (Nat.mod_lt _ (by omega))
-  · have hx : x = pB + 2 * (256 * ((x - pB) / 2 / 256) + (x - pB) / 2 % 256) := by omega
+  · have hx : x = pB + 2 * ((64 * nT) * ((x - pB) / 2 / (64 * nT)) + (x - pB) / 2 % (64 * nT)) := by omega
     rw [hx]
     exact hB _ _ (by omega) (Nat.mod_lt _ (by omega))
 
@@ -541,21 +524,21 @@ theorem split_eq {N A B R C : Nat} (hB : B < N) (hC : C < N) (h : N * A + B = N 
 
 omit hF in
 /-- **The GEMM kernel computes `C_b = A_b·B_bᵀ` for every batched launch of full 64×64 tiles.** Take
-any grid of `m × n × l` CTAs (`1 ≤ m, n, l ≤ 128`), `K = 256`, `l` batches stored one after another:
-A row-major `64m × 256` per batch at `pA`, B row-major `64n × 256` per batch at `pB`, C row-major
+any grid of `m × n × l` CTAs (`1 ≤ m, n, l ≤ 128`), `K = (64 * nT)`, `l` batches stored one after another:
+A row-major `64m × (64 * nT)` per batch at `pA`, B row-major `64n × (64 * nT)` per batch at `pB`, C row-major
 `64m × 64n` per batch at `pC`, the bases 16-byte aligned (`LaunchG`). Once every thread of every CTA
 has finished, batch `b`'s C cell at row `R`, columns `Cc` and `Cc + 1` (even `Cc`) holds the pair of
 bf16 values: row `R` of batch `b` of A against rows `Cc` and `Cc + 1` of batch `b` of B, summed over
-the 256 columns in the exact arithmetic of TensorLean's semantics (`CvalG` on the stacked rows). Hypotheses on
+the (64 * nT) columns in the exact arithmetic of TensorLean's semantics (`CvalG` on the stacked rows). Hypotheses on
 global memory at launch: 16-bit loads fit 16 bits, A and B hold finite bf16 values, cells are
 disjoint and at most 8 bytes, A and B lie outside C, and no cell straddles C's bounds. -/
 theorem gemm_correct (hF : LaunchG Lg pA pB pC)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
-    (hA : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < 256 → ∃ v : 𝕜, M₀.load (pA + 2 * (256 * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
-    (hB : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < 256 → ∃ v : 𝕜, M₀.load (pB + 2 * (256 * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hA : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pA + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hB : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pB + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
-    (hregA : (pA : ℤ) + 32768 * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
-    (hregB : (pB : ℤ) + 32768 * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
+    (hregA : (pA : ℤ) + (8192 * nT) * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
+    (hregB : (pB : ℤ) + (8192 * nT) * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
     (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ y ∨
       ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := Lg) (pC := pC)))
     (regs : Fin Lg.nctaid.size → Fin 128 → RegFile 𝕜)

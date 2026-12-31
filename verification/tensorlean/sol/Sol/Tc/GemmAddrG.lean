@@ -12,70 +12,14 @@ stage chunk (checked by the kernel). -/
 namespace Sol.Tc.GemmAddrG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open PtxSem.Symbolic.Reconstruct.TermEquiv Sol.Tc.Poly
+open Checks
 
-/-- The checker's record of the copy at place `q`: its shared and global address terms and size. -/
-def cpaAt (q : Nat) : Option (SymTerm × SymTerm × Int) := cpaL.lookup ((tabAt q).1.1 - 1, (tabAt q).1.2)
-
-/-- The shared address thread `t`'s copy at place `q` writes. -/
-def dstN (t q : Nat) : Nat := match cpaAt q with | some (D, _, _) => ((evalTidOnly t D).getD 0).toNat | none => 0
-
-/-- The global address it reads, as a polynomial in the launch's symbols. -/
-def srcP (t q : Nat) : Poly := match cpaAt q with | some (_, S, _) => (pev (CT t) S).getD [] | none => []
+variable [GK] [Checks]
 
 /-- The global address it reads, at symbol values `a`. -/
 def srcN (a : Nat → Int) (t q : Nat) : Nat := (eval a (srcP t q)).toNat
 
-/-- Aligned, and the same chunk for the same stage chunk. -/
-def alOK : Bool := (List.range 128).all fun t => (List.range 32).all fun i =>
-  dstN t (cpaPos.getD i 0) % 16 == 0 && dstN t (cpaPos.getD i 0) == dstN t (cpaPos.getD (i % 24) 0)
-
-/-- A global address term: a polynomial at least `0`, of 16-byte multiples. -/
-def srcOKp (t : Nat) (S : SymTerm) : Bool := match pev (CT t) S with
-  | some p => decide (0 ≤ (ival Bd p).1) && allDvd 16 p
-  | none => false
-
-/-- The recorded copies: a tid-only shared address, a polynomial global address, size 16. -/
-def cpaLOK : Bool := cpaL.all fun (_, D, S, z) => z == 16 && isTidOnlyIntTerm D &&
-  (List.range 128).all fun t => (match evalTidOnly t D with | some x => decide (0 ≤ x) | none => false) &&
-    srcOKp t S
-
-set_option maxRecDepth 100000 in
-theorem cpaLOK_ok : cpaLOK = true := by decide +kernel
-
-/-- Every copy in the body is of 16 bytes, with a source size. -/
-def sizeOK : Bool := (Sol.Tc.Gemm.flat Sol.Tc.Gemm.body).all fun g => match g.instr with
-  | .cpAsync _ _ n ss => n == 16 && ss.isSome | _ => true
-
 theorem sizeOK_ok : sizeOK = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem alOK_ok : alOK = true := by decide +kernel
-
-/-- The 16-byte chunks of the 128 threads' 24 stage chunks. -/
-def slotL : List Nat := (List.range 3072).map fun j => dstN (j / 24) (cpaPos.getD (j % 24) 0) / 16
-
-/-- Strictly increasing. -/
-def chainLt : List Nat → Bool
-  | a :: b :: l => decide (a < b) && chainLt (b :: l)
-  | _ => true
-
-/-- Merge, by fuel (the kernel reduces it). -/
-def merge : Nat → List Nat → List Nat → List Nat
-  | 0, l₁, l₂ => l₁ ++ l₂
-  | _ + 1, [], l₂ => l₂
-  | _ + 1, a :: l₁, [] => a :: l₁
-  | f + 1, a :: l₁, b :: l₂ => if a ≤ b then a :: merge f l₁ (b :: l₂) else b :: merge f (a :: l₁) l₂
-
-/-- Merge sort, by depth. -/
-def msort : Nat → List Nat → List Nat
-  | 0, l => l
-  | d + 1, l => if l.length ≤ 1 then l else
-      merge l.length (msort d (l.take (l.length / 2))) (msort d (l.drop (l.length / 2)))
-
-def slotsOK : Bool := chainLt (msort 13 slotL)
-
-set_option maxRecDepth 100000 in
-theorem slotsOK_ok : slotsOK = true := by decide +kernel
 
 /-! ## From the checks -/
 
@@ -125,13 +69,13 @@ theorem slot_inj {j j' : Nat} (hj : j < 3072) (hj' : j' < 3072)
     (by simp only [slotL, List.getElem_map, List.getElem_range]; exact h)
   exact this
 
-theorem cpa_mem_idx {q : Nat} (hq : q ∈ cpaPos) : cpaPos.idxOf q < 32 ∧ cpaPos.getD (cpaPos.idxOf q) 0 = q := by
-  have hlen : cpaPos.length = 32 := rfl
+theorem cpa_mem_idx {q : Nat} (hq : q ∈ cpaPos) : cpaPos.idxOf q < (8 * nT) ∧ cpaPos.getD (cpaPos.idxOf q) 0 = q := by
+  have hlen : cpaPos.length = 8 * nT := cpa_len
   have hlt := List.idxOf_lt_length_of_mem hq
   refine ⟨by omega, ?_⟩
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt, Option.getD_some, List.getElem_idxOf hlt]
 
-theorem al_at {t i : Nat} (ht : t < 128) (hi : i < 32) :
+theorem al_at {t i : Nat} (ht : t < 128) (hi : i < (8 * nT)) :
     dstN t (cpaPos.getD i 0) % 16 = 0 ∧ True ∧
       dstN t (cpaPos.getD i 0) = dstN t (cpaPos.getD (i % 24) 0) := by
   have h := List.all_eq_true.mp (List.all_eq_true.mp alOK_ok t (List.mem_range.mpr ht)) i (List.mem_range.mpr hi)

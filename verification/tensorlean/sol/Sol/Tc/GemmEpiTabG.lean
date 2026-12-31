@@ -9,105 +9,11 @@ the stores 8-aligned and 8 bytes apart; and for each load element the store whos
 namespace Sol.Tc.GemmEpiTabG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmAddrG
 open PtxSem.Symbolic.Reconstruct.TermEquiv
+open Checks
 
-/-- Thread `t`'s store address at site `s`. -/
-def stA (t s : Nat) : Nat := match stwL.lookup s with | some (A, _) => ((evalTidOnly t A).getD 0).toNat | none => 0
-
-/-- Thread `t`'s load address at site `s`. -/
-def ldA (t s : Nat) : Nat := match ldvL.lookup s with | some A => ((evalTidOnly t A).getD 0).toNat | none => 0
-
--- The writer of each load element, `16 * thread + store`, at `(32 * t + 4 * load + j)`.
-set_option maxRecDepth 100000 in
-#lit wrT : List Nat :=
-  let m : Std.HashMap Nat Nat := (List.range 2048).foldl (fun m e => m.insert (stA (e / 16) (711 + e % 16)) e) {}
-  (List.range 4096).map fun x =>
-    let A := ldA (x / 32) (749 + x / 4 % 8) + 4 * (x % 4)
-    (m.get? (A - A % 8)).getD 0
-
-
-/-- The recorded stores: sites 711 to 726, tid-only addresses with values for every thread. -/
-def stwLOK : Bool := stwL.map (·.1) == List.range' 711 16 &&
-  stwL.all fun (_, A, _) => isTidOnlyIntTerm A &&
-    (List.range 128).all fun t => match evalTidOnly t A with | some x => decide (0 ≤ x) | none => false
-
-/-- The recorded loads: sites 749 to 756, tid-only addresses with values for every thread. -/
-def ldvLOK : Bool := ldvL.map (·.1) == List.range' 749 8 &&
-  ldvL.all fun (_, A) => isTidOnlyIntTerm A &&
-    (List.range 128).all fun t => match evalTidOnly t A with | some x => decide (0 ≤ x) | none => false
-
-set_option maxRecDepth 100000 in
-theorem stwLOK_ok : stwLOK = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem ldvLOK_ok : ldvLOK = true := by decide +kernel
-
-/-- The stores' 8-byte slots, by `16 * thread + store`. -/
-def stSlotL : List Nat := (List.range 2048).map fun e => stA (e / 16) (711 + e % 16) / 8
-
-def stAlOK : Bool := (List.range 2048).all fun e => stA (e / 16) (711 + e % 16) % 8 == 0
-
-def stSlotsOK : Bool := chainLt (msort 12 stSlotL)
-
-set_option maxRecDepth 100000 in
-theorem stAlOK_ok : stAlOK = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem stSlotsOK_ok : stSlotsOK = true := by decide +kernel
-
-/-- Load element `x` reads the cell of store `e`: the 8-byte block holding it. -/
-def wrAt (x e : Nat) : Bool :=
-  let A := ldA (x / 32) (749 + x / 4 % 8) + 4 * (x % 4)
-  decide (e < 2048) && stA (e / 16) (711 + e % 16) == A - A % 8 && A % 4 == 0
-
-/-- Each load element from `x` on in `l` checks. -/
-def wrChk : Nat → List Nat → Bool
-  | _, [] => true
-  | x, e :: l => wrAt x e && wrChk (x + 1) l
-
-/-- The writers of load elements `512 * n` to `512 * n + 511`. -/
-def wrOK (n : Nat) : Bool := wrChk (512 * n) ((wrT.drop (512 * n)).take 512)
-
-def wrLen : Bool := wrT.length == 4096
-theorem wrLen_ok : wrLen = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_0 : wrOK 0 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_1 : wrOK 1 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_2 : wrOK 2 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_3 : wrOK 3 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_4 : wrOK 4 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_5 : wrOK 5 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_6 : wrOK 6 = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem wrOK_7 : wrOK 7 = true := by decide +kernel
-
-/-- The stores' places: 3040, 3042, ..., 3070, at sites 711 to 726. -/
-def stPlOK : Bool := (List.range 16).all fun si => kdAt (3040 + 2 * si) == .stsh && stSite (3040 + 2 * si) == 711 + si
-
-theorem stPlOK_ok : stPlOK = true := by decide +kernel
-
-/-- The loads' places: after the last barrier, at sites 749 to 756. -/
-def ldPlOK : Bool := (List.range 3276).all fun k => kdAt k != .ldvsh || (decide (3073 ≤ k) &&
-  decide (749 ≤ stSite k) && decide (stSite k < 757))
-
-theorem ldPlOK_ok : ldPlOK = true := by decide +kernel
+variable [GK] [Checks]
 
 /-! ## From the checks -/
-
-
 
 theorem stw_entry {s : Nat} {A V : SymTerm} (h : stwL.lookup s = some (A, V)) :
     711 ≤ s ∧ s < 727 ∧ isTidOnlyIntTerm A = true ∧ ∀ t < 128, ∃ x, evalTidOnly t A = some x ∧ 0 ≤ x := by
@@ -183,8 +89,7 @@ theorem wrChk_at : ∀ (x : Nat) (l : List Nat), wrChk x l = true → ∀ k (hk 
       rw [show x + (k + 1) = x + 1 + k by omega]; simpa using this
 
 theorem wr_ok (n : Nat) (hn : n < 8) : wrOK n = true := by
-  interval_cases n
-  exacts [wrOK_0, wrOK_1, wrOK_2, wrOK_3, wrOK_4, wrOK_5, wrOK_6, wrOK_7]
+  exact epi_wrOK_ok _ ‹_›
 
 /-- The store whose cell load element `j` of load `li` of thread `t` reads: `wrT`'s entry. -/
 theorem wr_at {t li j : Nat} (ht : t < 128) (hl : li < 8) (hj : j < 4) :
@@ -206,26 +111,26 @@ theorem wr_at {t li j : Nat} (ht : t < 128) (hl : li < 8) (hj : j < 4) :
   rw [show x / 32 = t by omega, show 749 + x / 4 % 8 = 749 + li by omega, show x % 4 = j by omega] at hc
   exact ⟨hc.1.1, hc.1.2, hc.2⟩
 
-/-- An epilogue store place: at sites 711 to 726, place `3040 + 2 * (site - 711)`. -/
-theorem st_place {q : Nat} (hq : q < 3276) (h : kdAt q = .stsh) :
-    711 ≤ stSite q ∧ stSite q < 727 ∧ q = 3040 + 2 * (stSite q - 711) := by
+/-- An epilogue store place: at sites 711 to 726, place `(578 * nT + 728) + 2 * (site - 711)`. -/
+theorem st_place {q : Nat} (hq : q < nEnd) (h : kdAt q = .stsh) :
+    711 ≤ stSite q ∧ stSite q < 727 ∧ q = (578 * nT + 728) + 2 * (stSite q - 711) := by
   have hp := List.all_eq_true.mp placesOK_ok q (List.mem_range.mpr hq)
   simp only [Bool.and_eq_true, beq_iff_eq] at hp
   have h5 := hp.1.2
   simp only [h, decide_true] at h5
   obtain ⟨h1, h2, h3⟩ := of_decide_eq_true h5.symm
   simp only [epiStart] at h1
-  have := List.all_eq_true.mp stPlOK_ok ((q - 3040) / 2) (List.mem_range.mpr (by omega))
+  have := List.all_eq_true.mp stPlOK_ok ((q - (578 * nT + 728)) / 2) (List.mem_range.mpr (by omega))
   simp only [Bool.and_eq_true, beq_iff_eq] at this
-  rw [show 3040 + 2 * ((q - 3040) / 2) = q by omega] at this
+  rw [show (578 * nT + 728) + 2 * ((q - (578 * nT + 728)) / 2) = q by omega] at this
   omega
 
-theorem st_place_of {si : Nat} (h : si < 16) : kdAt (3040 + 2 * si) = .stsh ∧ stSite (3040 + 2 * si) = 711 + si := by
+theorem st_place_of {si : Nat} (h : si < 16) : kdAt ((578 * nT + 728) + 2 * si) = .stsh ∧ stSite ((578 * nT + 728) + 2 * si) = 711 + si := by
   have := List.all_eq_true.mp stPlOK_ok si (List.mem_range.mpr h)
   simpa using this
 
-theorem ld_place {k : Nat} (hk : k < 3276) (h : kdAt k = .ldvsh) :
-    3073 ≤ k ∧ 749 ≤ stSite k ∧ stSite k < 757 := by
+theorem ld_place {k : Nat} (hk : k < nEnd) (h : kdAt k = .ldvsh) :
+    (578 * nT + 761) ≤ k ∧ 749 ≤ stSite k ∧ stSite k < 757 := by
   have := List.all_eq_true.mp ldPlOK_ok k (List.mem_range.mpr hk)
   simp only [h, bne_self_eq_false, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at this
   exact ⟨this.1.1, this.1.2, this.2⟩

@@ -12,6 +12,9 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc 
   Sol.Tc.GemmInvG Sol.Tc.GemmAddrG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -87,22 +90,10 @@ theorem guard_none {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (hS : ge
   simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at this
   exact this.1
 
-/-- A site's `ldmatrix` places lie in distinct phases. -/
-def ldSitePhOK : Bool := (ldmPosL.map fun k => ((keyAt k).1, ph k)).Nodup
-
-theorem ldSitePhOK_ok : ldSitePhOK = true := by decide +kernel
-
-theorem ld_pos {k : Nat} (hk : k < 3276) (hd : kdAt k = .ldm) : k ∈ ldmPosL := by
-  have go : ∀ a b, ldPosR a b = true → a ≤ k → k < b → k ∈ ldmPosL := by
-    intro a b h h1 h2
-    have := List.all_eq_true.mp h k (Sol.Tc.GemmAddrG.mem_drop_range h1 h2)
-    rw [hd] at this
-    simpa using this
-  by_cases h1 : k < 1100
-  · exact go 0 1100 ldPos_0 (by omega) h1
-  by_cases h2 : k < 2200
-  · exact go 1100 2200 ldPos_1 (by omega) h2
-  · exact go 2200 3276 ldPos_2 (by omega) hk
+theorem ld_pos {k : Nat} (hk : k < nEnd) (hd : kdAt k = .ldm) : k ∈ ldmPosL := by
+  have := List.all_eq_true.mp ldPosOK_ok k (List.mem_range.mpr hk)
+  rw [hd] at this
+  simpa using this
 
 theorem ld_uniq {k k' : Nat} (hk : k ∈ ldmPosL) (hk' : k' ∈ ldmPosL) (hs : (keyAt k).1 = (keyAt k').1)
     (hp : ph k = ph k') : k = k' := by
@@ -227,9 +218,9 @@ theorem ldm_data (hcl : L.clustered = false)
     exact occ_same hr' hr0 hocc hocc0
   subst hm
   -- the place index
-  obtain ⟨pi, hpi, hpik⟩ : ∃ pi, pi < 68 ∧ ldmPosL.getD pi 0 = kst := by
+  obtain ⟨pi, hpi, hpik⟩ : ∃ pi, pi < (16 * nT + 4) ∧ ldmPosL.getD pi 0 = kst := by
     obtain ⟨pi, hpi, he⟩ := List.getElem_of_mem hk₀
-    refine ⟨pi, by have : ldmPosL.length = 68 := rfl; omega, ?_⟩
+    refine ⟨pi, by have := ldm_len; omega, ?_⟩
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hpi, Option.getD_some, he]
   have hidx : ldIdx g0.site m = pi := by
     have := List.all_eq_true.mp ldIdxOK_ok pi (List.mem_range.mpr hpi)

@@ -12,6 +12,9 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc 
   Sol.Tc.GemmInvG Sol.Tc.GemmAddrG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -44,15 +47,10 @@ theorem selVar_eval {env : Var → Option (Val 𝕜)} {M : Mem 𝕜} {t : SymTer
     simp only [SymTerm.evalVal, hx, hy, Option.bind_some, if_true]
     rfl
 
-/-- Every table entry names a thread and a copy index. -/
-def ldTabOK : Bool := ldTab.all fun row => row.all fun e => decide (e < 4096)
-
-theorem ldTabOK_ok : ldTabOK = true := by decide +kernel
-
-theorem ldEnt_lt (pi t : Nat) : (ldEnt pi t).1 < 128 ∧ (ldEnt pi t).2 < 32 := by
+theorem ldEnt_lt (pi t : Nat) : (ldEnt pi t).1 < 128 ∧ (ldEnt pi t).2 < 8 * nT := by
   simp only [ldEnt]
-  refine ⟨?_, Nat.mod_lt _ (by omega)⟩
-  have h : (ldTab.getD pi []).getD t 0 < 4096 := by
+  have h0 : 0 < 8 * nT := by have := nT_ge; omega
+  have h : (ldTab.getD pi []).getD t 0 < 8192 ∧ (ldTab.getD pi []).getD t 0 % 64 < 8 * nT := by
     rcases Nat.lt_or_ge pi ldTab.length with hp | hp
     · have e1 : ldTab.getD pi [] = ldTab[pi] := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hp, Option.getD_some]
@@ -61,14 +59,14 @@ theorem ldEnt_lt (pi t : Nat) : (ldEnt pi t).1 < 128 ∧ (ldEnt pi t).2 < 32 := 
       rcases Nat.lt_or_ge t ldTab[pi].length with ht | ht
       · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem ht, Option.getD_some]
         simpa using List.all_eq_true.mp hrow _ (List.getElem_mem ht)
-      · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none ht]; simp
+      · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none ht]; simpa using h0
     · have e1 : ldTab.getD pi [] = [] := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hp, Option.getD_none]
-      rw [e1]; simp
-  omega
+      rw [e1]; simpa using h0
+  exact ⟨by omega, h.2⟩
 
-theorem cpaPos_getD_mem {i : Nat} (hi : i < 32) : cpaPos.getD i 0 ∈ cpaPos := by
-  have hl : i < cpaPos.length := by have : cpaPos.length = 32 := rfl; omega
+theorem cpaPos_getD_mem {i : Nat} (hi : i < (8 * nT)) : cpaPos.getD i 0 ∈ cpaPos := by
+  have hl : i < cpaPos.length := by have := cpa_len; omega
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hl, Option.getD_some]
   exact List.getElem_mem hl
 
@@ -193,17 +191,10 @@ theorem iex_mma {pr : PureRegs} {gi : GInstr} {r : PureExecResult} {sp : MmaShap
   simp only [pathExecT, h1, h2, h3, Bool.false_eq_true, ↓reduceIte] at hie'
   exact tcCase_mma (T := TL) hie' hgi hg
 
-theorem mma_pos {k : Nat} (hk : k < 3276) (hd : kdAt k = .mma) : k ∈ mmaPosL := by
-  have go : ∀ a b, mmaPosR a b = true → a ≤ k → k < b → k ∈ mmaPosL := by
-    intro a b h h1 h2
-    have := List.all_eq_true.mp h k (Sol.Tc.GemmAddrG.mem_drop_range h1 h2)
-    rw [hd] at this
-    simpa using this
-  by_cases h1 : k < 1100
-  · exact go 0 1100 mmaPos_0 (by omega) h1
-  by_cases h2 : k < 2200
-  · exact go 1100 2200 mmaPos_1 (by omega) h2
-  · exact go 2200 3276 mmaPos_2 (by omega) hk
+theorem mma_pos {k : Nat} (hk : k < nEnd) (hd : kdAt k = .mma) : k ∈ mmaPosL := by
+  have := List.all_eq_true.mp mmaPosOK_ok k (List.mem_range.mpr hk)
+  rw [hd] at this
+  simpa using this
 
 theorem mma_uniq {k k' : Nat} (hk : k ∈ mmaPosL) (hk' : k' ∈ mmaPosL) (hs : (keyAt k).1 = (keyAt k').1)
     (hp : ph k = ph k') : k = k' := by

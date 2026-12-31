@@ -11,6 +11,9 @@ open Sol.Tc.Poly PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal S
   Sol.Tc.GemmInvG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]

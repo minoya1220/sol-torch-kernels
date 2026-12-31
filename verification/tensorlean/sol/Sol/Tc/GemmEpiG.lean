@@ -11,6 +11,9 @@ namespace Sol.Tc.GemmEpiG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.MemWin
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -81,11 +84,6 @@ theorem exec_stshw_store {L : Launch 𝕜} {tid : Nat} {t : ITy} {w : Width} {a 
 theorem chop64 (v : Val 𝕜) : Val.chop .w64 .w64 v = some v := by
   simp [Val.chop, Width.halves, Width.bits]
 
-/-- Every `st.shared` of the body is a 64-bit store. -/
-def stOK : Bool := (flat body).all fun g => match g.instr with
-  | .st .shared t w _ _ => decide (t.width = .w64) && decide (w = .w64)
-  | _ => true
-
 theorem stOK_ok : stOK = true := by decide +kernel
 
 theorem st_w64 {g : GInstr} (hm : g ∈ flat body) {t : ITy} {w : Width} {a : Address Space.shared.addrTy}
@@ -94,12 +92,7 @@ theorem st_w64 {g : GInstr} (hm : g ∈ flat body) {t : ITy} {w : Width} {a : Ad
   rw [hg] at this
   simpa using this
 
-/-- The zeroing stores of shared memory all come before place 3013. -/
-def stvOK : Bool := (List.range 3276).all fun k => kdAt k != .stvsh || decide (k < 3013)
-
-theorem stvOK_ok : stvOK = true := by decide +kernel
-
-theorem stv_early {k : Nat} (hk : k < 3276) (h : kdAt k = .stvsh) : k < 3013 := by
+theorem stv_early {k : Nat} (hk : k < nEnd) (h : kdAt k = .stvsh) : k < (578 * nT + 701) := by
   have := List.all_eq_true.mp stvOK_ok k (List.mem_range.mpr hk)
   simpa [h] using this
 
@@ -131,9 +124,9 @@ variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ 
 theorem epi_thread (hcl : L.clustered = false)
     (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmS k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
       SymStmtT L i.val (envV i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
-    (hstA : ∀ (o : Fin 128) (q a : Nat), q < 3276 → kdAt q = .stsh →
+    (hstA : ∀ (o : Fin 128) (q a : Nat), q < nEnd → kdAt q = .stsh →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → a % 8 = 0)
-    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < 3276 → q' < 3276 → kdAt q = .stsh → kdAt q' = .stsh →
+    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < nEnd → q' < nEnd → kdAt q = .stsh → kdAt q' = .stsh →
       (o = o' → q ≠ q') →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → envV o' (.warpValue (stSite q') 3 1) = some (.int a') →
       a + 8 ≤ a' ∨ a' + 8 ≤ a)
@@ -175,7 +168,6 @@ theorem epi_thread (hcl : L.clustered = false)
       exfalso
       have hk3 := stv_early hk (hkd ▸ hV)
       have hle := hG.le o
-      simp only [endPos] at hle
       by_cases ho : o = i
       · subst ho
         simp only [upd, if_true] at hqk
@@ -219,7 +211,7 @@ theorem epi_thread (hcl : L.clustered = false)
     refine ⟨qa, _, hA, store_self _ _ _, fun k h0 h8 => store_near _ _ _ h0 h8,
       fun h16 lo hi => store_below _ _ h16 lo hi, hVal⟩
   · have hqk0 := hupd o q hqk hnew
-    have hq3 : q < 3276 := by have := hG.le o; simp only [endPos] at this; omega
+    have hq3 : q < nEnd := by have := hG.le o; omega
     obtain ⟨a₀, v₀, hA₀, hrd, hnear, hbelow, hval₀⟩ := hepi o q hq hqk0
     have hal₀ := hstA o q a₀ hq3 hq hA₀
     have hd := hstD o i q (ks i) a₀ qa hq3 hk hq hkS (fun ho he => hnew ⟨ho, he⟩) hA₀ (hsite ▸ hA)

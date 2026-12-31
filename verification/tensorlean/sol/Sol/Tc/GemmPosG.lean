@@ -13,23 +13,9 @@ namespace Sol.Tc.GemmPosG
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunG
 open Sol.Tc.Gemm (body flat)
+open Checks
 
-/-- The kinds of instruction the invariant tells apart. -/
-inductive Kd where
-  | bar | cpa | commit | wait (n : Nat) | ldm | mma | stvsh | stsh | ldvsh | other
-  deriving DecidableEq, Repr
-
-def kdOf : Instr → Kd
-  | .bar .. => .bar
-  | .cpAsync .. => .cpa
-  | .cpAsyncCommit => .commit
-  | .cpAsyncWait n => .wait n
-  | .ldmatrix .. => .ldm
-  | .mmaSync .. => .mma
-  | .stv .shared .. => .stvsh
-  | .st .shared .. => .stsh
-  | .ldv .shared .. => .ldvsh
-  | _ => .other
+variable [GK] [Checks]
 
 /-- The sub-statements' instructions are the body's. -/
 theorem subAt_instr_mem : ∀ (s : Stmt) (p : List Nat) (gi : GInstr), subAt s p = some (.instr gi) → gi ∈ flat s
@@ -58,12 +44,6 @@ theorem frame_instr_mem {f : Frame} {gi : GInstr} (h : f.dec body = some (.instr
     split at h <;> simp at h
   | skip => simp [Frame.dec] at h
 
-/-- The body's instruction at a site. -/
-def instrAt (s : Nat) : Option GInstr := (flat body).find? (·.site = s)
-
-/-- Sites are unique in the body, so a site names its instruction. -/
-def sitesUnique : Bool := decide ((flat body).map (·.site)).Nodup
-
 theorem sitesUnique_ok : sitesUnique = true := by decide +kernel
 
 theorem find_site_of_mem {l : List GInstr} (hu : (l.map (·.site)).Nodup) {gi : GInstr} (hm : gi ∈ l) :
@@ -80,23 +60,8 @@ theorem find_site_of_mem {l : List GInstr} (hu : (l.map (·.site)).Nodup) {gi : 
 theorem instrAt_of_mem {gi : GInstr} (hm : gi ∈ flat body) : instrAt gi.site = some gi :=
   find_site_of_mem (by simpa [sitesUnique] using sitesUnique_ok) hm
 
-/-- Entry `k` of the trace's table. -/
-def tabAt (k : Nat) : (Nat × Nat) × List Frame × Option Int × Option Int :=
-  (tab (k / 200)).getD (k % 200) ((0, 0), [], none, none)
-
-/-- The kind of instruction place `k` runs (`other` for a structural step). -/
-def kdAt (k : Nat) : Kd :=
-  match (tabAt k).1.1 with
-  | 0 => .other
-  | s + 1 => match instrAt s with
-    | some g => kdOf g.instr
-    | none => .other
-
 /-- The occurrence of place `k`'s instruction. -/
 def occAt (k : Nat) : Nat := (tabAt k).1.2
-
-/-- Place `k`'s continuation, by places in the body. -/
-def frAt (k : Nat) : List Frame := (tabAt k).2.1
 
 /-- The loop register's constant value at place `k`, where it is a constant. -/
 def c668 (k : Nat) : Option Int := (tabAt k).2.2.1
@@ -104,7 +69,7 @@ def c668 (k : Nat) : Option Int := (tabAt k).2.2.1
 /-- `%r664`'s constant value at place `k`, where it is a constant. -/
 def c664 (k : Nat) : Option Int := (tabAt k).2.2.2
 
-theorem gemmS_lt {k : Nat} {s : TSt} (h : gemmS k = some s) (hne : s.cont ≠ []) : k < 3276 := by
+theorem gemmS_lt {k : Nat} {s : TSt} (h : gemmS k = some s) (hne : s.cont ≠ []) : k < nEnd := by
   obtain ⟨c, hc, hd⟩ := codedS_some h
   by_contra hge
   rcases Nat.eq_or_lt_of_le (Nat.le_of_not_lt hge) with heq | hlt
@@ -115,7 +80,7 @@ theorem gemmS_lt {k : Nat} {s : TSt} (h : gemmS k = some s) (hne : s.cont ≠ []
     change some _ = some s at hd
     cases hd
     exact hne rfl
-  · obtain ⟨j, rfl⟩ : ∃ j, k = 3276 + (j + 1) := ⟨k - 3276 - 1, by omega⟩
+  · obtain ⟨j, rfl⟩ : ∃ j, k = nEnd + (j + 1) := ⟨k - nEnd - 1, by omega⟩
     rw [cstepN_add, gemm_run.1] at hc
     have hnone : ctstep body iex decAllG cEnd = none := by simp [ctstep, gemm_run.2]
     simp only [Option.bind_some] at hc
@@ -123,7 +88,7 @@ theorem gemmS_lt {k : Nat} {s : TSt} (h : gemmS k = some s) (hne : s.cont ≠ []
     cases hc
 
 /-- What the table says of a place before the end: the coded state it stands for. -/
-theorem pos_info {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < 3276) :
+theorem pos_info {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) :
     ∃ c, cdecode body c = some s ∧ tabAt k = ginfo c := by
   obtain ⟨c, hc1, hd⟩ := codedS_some h
   obtain ⟨c', hc2, ht⟩ := gemm_tab k hk
@@ -135,7 +100,7 @@ theorem cdecode_regs {c : CSt} {s : TSt} (h : cdecode body c = some s) : s.regs 
   obtain ⟨_, _, rfl⟩ := h; rfl
 
 /-- The loop registers' constants, as the table has them, are the trace state's. -/
-theorem pos_consts {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < 3276) :
+theorem pos_consts {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) :
     c668 k = cstOf (s.regs.get B32 668) ∧ c664 k = cstOf (s.regs.get B32 664) := by
   obtain ⟨c, hd, ht⟩ := pos_info h hk
   rw [cdecode_regs hd]
@@ -145,7 +110,7 @@ theorem pos_consts {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < 3276) :
 occurrence, its kind, and that it is the body's. -/
 theorem head_info {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (h : gemmS k = some s)
     (hc : s.cont = .instr gi :: rest) :
-    k < 3276 ∧ (tabAt k).1 = (gi.site + 1, (occOf K s.regs gi.site).getD 0) ∧ gi ∈ flat body ∧
+    k < nEnd ∧ (tabAt k).1 = (gi.site + 1, (occOf K s.regs gi.site).getD 0) ∧ gi ∈ flat body ∧
       kdAt k = kdOf gi.instr := by
   have hk := gemmS_lt h (by rw [hc]; simp)
   obtain ⟨c, hd, ht⟩ := pos_info h hk
@@ -168,7 +133,7 @@ theorem head_info {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (h : gemm
     simp [kdAt, htab, instrAt_of_mem hmem]
 
 /-- Place `k`'s continuation is the trace state's, by the table's places. -/
-theorem pos_fr {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < 3276) :
+theorem pos_fr {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) :
     (frAt k).mapM (Frame.dec body) = some s.cont := by
   obtain ⟨c, hd, ht⟩ := pos_info h hk
   simp only [cdecode, Option.map_eq_some_iff] at hd

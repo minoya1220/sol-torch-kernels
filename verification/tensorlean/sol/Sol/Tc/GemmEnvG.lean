@@ -12,13 +12,9 @@ namespace Sol.Tc.GemmEnvG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG
   Sol.Tc.GemmInvG Sol.Tc.GemmAddrG Sol.Tc.GemmEpiTabG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.GridBridge Sol.Tc.Poly
+open Checks
 
-/-- The place index of `ldmatrix` key `(site, n)`. -/
-def ldIdx (site n : Nat) : Nat := ldmPosL.findIdx fun k => keyAt k == (site, n)
-
-def ldIdxOK : Bool := (List.range 68).all fun pi => ldIdx (keyAt (ldmPosL.getD pi 0)).1 (keyAt (ldmPosL.getD pi 0)).2 == pi
-
-theorem ldIdxOK_ok : ldIdxOK = true := by decide +kernel
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -88,8 +84,10 @@ def realOf (x : Option (ExtReal 𝕜)) : 𝕜 := (x.bind ExtReal.toReal?).getD 0
 /-- Thread `i`'s warp's A, B and C fragments at `mma` key `(s, n)`, by lane and element. -/
 def fragA (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (PtxSem.Semantics.Tc.elemOfCell .bf16 (decide (e % 2 = 1)) ((E1 L M₀ c (laneOf i l) (tcVar s 7 (e / 2) n)).getD (.int 0)))
+
 def fragB (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (PtxSem.Semantics.Tc.elemOfCell .bf16 (decide (e % 2 = 1)) ((E1 L M₀ c (laneOf i l) (tcVar s 8 (e / 2) n)).getD (.int 0)))
+
 def fragC (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (FP.ofVal .fp32 ((E1 L M₀ c (laneOf i l) (tcVar s 9 e n)).getD (.int 0)))
 
@@ -229,20 +227,6 @@ theorem envV_shflOp (i : Fin 128) : envV L M₀ c i (.warpValue shflSite 1 0) = 
   simp [envP, E1, E0, w0]
 
 /-! ## The `mma` operands -/
-
-/-- The items of the second layer and above. -/
-def P1 : Var → Bool
-  | .warpValue _ p 0 => p = 2 || p = 3 || p % 16 = 6 || p % 16 = 7 || p % 16 = 8 || p % 16 = 9
-  | .warpValue _ p _ => p = 2 || p = 3
-  | _ => false
-
-/-- The recorded operand terms: at most four of each, reading no environment-dependent function and
-none of the second layer's items. -/
-def mmaLOK : Bool := mmaL.all fun (_, As, Bs, Cs) => decide (As.length ≤ 4) && decide (Bs.length ≤ 4) &&
-  decide (Cs.length ≤ 4) && (As ++ Bs ++ Cs).all fun t => Sol.WarpEnv.envFreeT t && !t.mentions P1
-
-set_option maxRecDepth 100000 in
-theorem mmaLOK_ok : mmaLOK = true := by decide +kernel
 
 theorem envV_E0 (i : Fin 128) (v : Var) (hv : P1 v = false) : envV L M₀ c i v = E0 L M₀ c i v := by
   cases v with

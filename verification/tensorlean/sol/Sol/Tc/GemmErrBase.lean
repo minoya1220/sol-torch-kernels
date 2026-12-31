@@ -22,6 +22,9 @@ open PtxSem.Semantics PtxSem.Symbolic Spec.Numerics ErrorBound PtxSem.Symbolic.R
 open Sol.Tc.GemmOutG (leaves)
 
 set_option linter.unusedSectionVars false
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜] [Spec.Transcendental 𝕜]
 
@@ -38,27 +41,14 @@ theorem hw_add (U : Unspecified 𝕜) (env : Var → Option (Val 𝕜)) (M : Mem
   simp only [flushVal, FP.bin, FP.add, FTy.fmt, Bool.false_eq_true, false_and, ↓reduceIte]
   simp only [Option.bind_some, hr, Option.map_some]
 
-/-- An add tree of the kernel's epilogue: `add.f32` (to nearest, no `.ftz`) over 0 and `mma` products. -/
-def addTreeH : SymTerm → Bool
-  | .const 0 => true
-  | .var (.warpValue _ p 0) => p % 16 == 6
-  | .app2 (.fbin .add m .f32) a b => m == {} && addTreeH a && addTreeH b
-  | _ => false
-
-def nodes : SymTerm → Nat
-  | .app2 _ a b => nodes a + nodes b + 1
-  | _ => 0
-
-def height : SymTerm → Nat
-  | .app2 _ a b => max (height a) (height b) + 1
-  | _ => 0
-
 /-- f32's unit roundoff, to nearest. -/
 abbrev u32 : 𝕜 := roundUnit FloatFormat.fp32 none
+
 /-- f32's absolute rounding error near zero, to nearest. -/
 abbrev e32 : 𝕜 := fitEta FloatFormat.fp32 ({} : FMods)
 
 theorem u32_nonneg : (0 : 𝕜) ≤ u32 := by simp only [u32, roundUnit]; positivity
+
 theorem e32_nonneg : (0 : 𝕜) ≤ e32 := by simp only [e32, fitEta, roundEta]; positivity
 
 /-- An add tree on the hardware: within `(1+u)^H` of its leaves' errors, `(1+u)^H - 1` of their
@@ -185,9 +175,11 @@ theorem tree_hw (U : Unspecified 𝕜) {env : Var → Option (Val 𝕜)} {M : Me
 /-- One `mma`'s relative error: MMA-Sim's `FDA(25)` over 16 products, rounded toward zero to f32. -/
 abbrev rhoM : 𝕜 := ((16 : ℕ) + 1) * 2 ^ (-(25 : ℤ)) * (1 + 2 ^ (1 - (FloatFormat.fp32.p : ℤ)))
   + 2 ^ (1 - (FloatFormat.fp32.p : ℤ))
+
 /-- The products' padding for elements at most `amax`. -/
 abbrev padM (amax : 𝕜) : 𝕜 := 2 ^ FloatFormat.fp32.emin + 2 ^ FloatFormat.bf16.emin * (amax + amax)
   + 2 ^ FloatFormat.bf16.emin * 2 ^ FloatFormat.bf16.emin
+
 /-- One `mma`'s absolute error, and the f32 fit of its result. -/
 abbrev tauM (amax : 𝕜) : 𝕜 := ((16 : ℕ) + 1) * 2 ^ (-(25 : ℤ)) * (1 + 2 ^ (1 - (FloatFormat.fp32.p : ℤ))) * padM amax
   + 2 ^ (FloatFormat.fp32.emin - FloatFormat.fp32.p + 1) + ((Dy.flushEta FloatFormat.fp32 false).toField : 𝕜)
@@ -248,7 +240,6 @@ theorem mma_leaf (U : Unspecified 𝕜) (htc : MmaBf16 U) (Pr : List (𝕜 × �
   push_cast at hdot ⊢
   linarith
 
-
 /-- The `cvt.rn.bf16.f32` on the hardware: the f32 value rounded to bf16. -/
 theorem hw_cvt (U : Unspecified 𝕜) (M : Mem 𝕜) {v : Val 𝕜} {x r : 𝕜}
     (hv : FP.ofVal .fp32 v = some (x : ExtReal 𝕜)) (hr : hwFit .bf16 {} (x : ExtReal 𝕜) = some (r : ExtReal 𝕜)) :
@@ -261,6 +252,7 @@ theorem hw_cvt (U : Unspecified 𝕜) (M : Mem 𝕜) {v : Val 𝕜} {x r : 𝕜}
 
 /-- bf16's unit roundoff, to nearest. -/
 abbrev u16 : 𝕜 := roundUnit FloatFormat.bf16 none
+
 /-- bf16's absolute rounding error near zero, to nearest. -/
 abbrev e16 : 𝕜 := fitEta FloatFormat.bf16 ({} : FMods)
 
@@ -268,16 +260,21 @@ abbrev e16 : 𝕜 := fitEta FloatFormat.bf16 ({} : FMods)
 
 theorem u32_eq : (u32 : 𝕜) = 2 ^ (-(24 : ℤ)) := by
   simp [u32, roundUnit, FloatFormat.p, FloatFormat.fp32]
+
 theorem q_le : (1 + (u32 : 𝕜)) ^ 16 ≤ 2 := by
   rw [u32_eq]
   have h : (2 : 𝕜) ^ (-(24 : ℤ)) = 1 / 16777216 := by norm_num [zpow_neg]
   rw [h]; norm_num
+
 theorem rhoM_le : (rhoM : 𝕜) ≤ 1 := by
   simp only [rhoM, FloatFormat.p, FloatFormat.fp32]; norm_num [zpow_neg]
+
 theorem maxF32_ge : (2 : 𝕜) ^ (127 : ℕ) ≤ FloatFormat.fp32.maxFinite := by
   simp only [FloatFormat.maxFinite, FloatFormat.emax, FloatFormat.fp32]; norm_num
+
 theorem maxF16_ge : (2 : 𝕜) ^ (127 : ℕ) ≤ FloatFormat.bf16.maxFinite := by
   simp only [FloatFormat.maxFinite, FloatFormat.emax, FloatFormat.bf16]; norm_num
+
 theorem tauM_le {amax : 𝕜} (h0 : 0 ≤ amax) (h1 : amax ≤ 2 ^ (40 : ℕ)) : tauM amax ≤ 1 := by
   simp only [tauM, padM, FloatFormat.p, FloatFormat.emin, FloatFormat.fp32, FloatFormat.bf16, Dy.flushEta_toField]
   have hp : (2:𝕜) ^ FloatFormat.bf16.emin * (amax + amax) ≤ 2 ^ (-(126:ℤ)) * (2 * 2 ^ (40:ℕ)) := by
@@ -286,8 +283,11 @@ theorem tauM_le {amax : 𝕜} (h0 : 0 ≤ amax) (h1 : amax ≤ 2 ^ (40 : ℕ)) :
     rw [he]; gcongr; linarith
   norm_num [zpow_neg] at hp ⊢
   nlinarith [hp]
+
 theorem e32_le : (e32 : 𝕜) ≤ 1 := by
   simp only [e32, fitEta, roundEta, FloatFormat.p, FloatFormat.emin, FloatFormat.fp32]; norm_num
+
 theorem e16_le : (e16 : 𝕜) ≤ 1 := by
   simp only [e16, fitEta, roundEta, FloatFormat.p, FloatFormat.emin, FloatFormat.bf16]; norm_num
 end Sol.Tc.GemmErrG
+

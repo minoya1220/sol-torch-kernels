@@ -13,6 +13,9 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbol
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.GemmCtaG
 open Sol.Tc.GemmWarpG Sol.Tc.GemmEpiG
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -94,9 +97,9 @@ def gemmCta (hcl : L.clustered = false)
       dst o q + 16 ≤ dst o' q' ∨ dst o' q' + 16 ≤ dst o q)
     (hsal : ∀ o q, q ∈ cpaPos → src o q % 16 = 0)
     (hR : ∀ o q c, q ∈ cpaPos → c < 8 → R_env o (src o q + 2 * c) .w16)
-    (hstA : ∀ (o : Fin 128) (q a : Nat), q < 3276 → kdAt q = .stsh →
+    (hstA : ∀ (o : Fin 128) (q a : Nat), q < nEnd → kdAt q = .stsh →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → a % 8 = 0)
-    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < 3276 → q' < 3276 → kdAt q = .stsh → kdAt q' = .stsh →
+    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < nEnd → q' < nEnd → kdAt q = .stsh → kdAt q' = .stsh →
       (o = o' → q ≠ q') →
       envV o (.warpValue (stSite q) 3 1) = some (.int a) → envV o' (.warpValue (stSite q') 3 1) = some (.int a') →
       a + 8 ≤ a' ∨ a' + 8 ≤ a) :

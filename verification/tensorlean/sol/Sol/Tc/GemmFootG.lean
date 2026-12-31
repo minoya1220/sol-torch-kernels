@@ -5,6 +5,9 @@ import Sol.Tc.PolySound
 namespace Sol.Tc.GemmFootG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.Poly
+open Checks
+
+variable [GK] [Checks]
 
 theorem vec_eq {S : SymTerm} (hS : isTidOnlyIntTerm S = true) (hnc : ∀ z, S ≠ .const z) {c : Nat} (hc : c ≠ 0) :
     vecCellTerm S ⟨.b, .w16⟩ c = .app2 (.ibin .add ⟨.b, .w64⟩) S (.const (c * Width.w16.bytes)) := by
@@ -18,51 +21,6 @@ theorem vec_eq {S : SymTerm} (hS : isTidOnlyIntTerm S = true) (hnc : ∀ z, S �
   | app1 f a => unfold SymTerm.mk2; split <;> simp_all
   | app2 f a b => unfold SymTerm.mk2; split <;> simp_all
   | app3 f a b d => unfold SymTerm.mk2; split <;> simp_all
-
-
-/-- The copies' cells: not constant source terms, each thread's source a polynomial in
-`[0, 2^60 - 16)`, each cell the source plus twice its index. -/
-def cpaCellOK : Bool := cpaL.all fun (_, _, S, z) => z == 16 &&
-  (match S with | .const _ => false | _ => true) && (List.range 128).all fun t =>
-    match pev (CT t) S with
-    | some p => decide (0 ≤ (ival Bd p).1) && decide ((ival Bd p).2 + 16 < 2 ^ 60) &&
-        (List.range 8).all fun c => c == 0 ||
-          pev (CT t) (.app2 (.ibin .add ⟨.b, .w64⟩) S (.const (c * Width.w16.bytes))) == some (add p (const (2 * c)))
-    | none => false
-
-set_option maxRecDepth 100000 in
-theorem cpaCellOK_ok : cpaCellOK = true := by decide +kernel
-
-
-/-- The global vector store at `m` steps after place 3200: its address terms polynomials with
-values in `[0, 2^60 - 64)`. -/
-def stvAt (m : Nat) : Bool :=
-  match cstepN Sol.Tc.Gemm.body iex decAllG m (ck 16) with
-  | some c => match cdecode Sol.Tc.Gemm.body c with
-    | some s => match s.cont with
-      | .instr gi :: _ => match iex s.regs gi with
-        | some r => r.stvBases.all fun b => decide (b.len * b.width.bytes ≤ 64) &&
-            (List.range 128).all fun t =>
-            match pev (CT t) b.addr with
-            | some p => decide (0 ≤ (ival Bd p).1) && decide ((ival Bd p).2 + 64 < 2 ^ 60)
-            | none => false
-        | none => false
-      | _ => false
-    | none => false
-  | none => false
-
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem stvAt_ok : stvAt 8 = true ∧ stvAt 31 = true ∧ stvAt 54 = true ∧ stvAt 74 = true := by decide +kernel
-
-
-/-- The global vector stores' places. -/
-def stvPlOK : Bool := ((Sol.Tc.Gemm.flat Sol.Tc.Gemm.body).all fun g => match g.instr with
-    | .stv .global .. => [796, 808, 820, 831].contains g.site | _ => true) &&
-  (List.range 3276).all fun k => !([797, 809, 821, 832].contains (tabAt k).1.1) ||
-    [3208, 3231, 3254, 3274].contains k
-
-theorem stvPlOK_ok : stvPlOK = true := by decide +kernel
 
 /-! ## From the checks -/
 
@@ -101,17 +59,19 @@ theorem cpa_cell {key : Nat × Nat} {D S : SymTerm} {z : Int} (h : cpaL.lookup k
       | app2 f a b => unfold SymTerm.mk2; split <;> simp_all
       | app3 f a b d => unfold SymTerm.mk2; split <;> simp_all
 
-theorem gemmS_late {m : Nat} : gemmS (3200 + m) = (cstepN Sol.Tc.Gemm.body iex decAllG m (ck 16)).bind
-    (cdecode Sol.Tc.Gemm.body) := by
+theorem gemmS_late {j : Nat} (hj : j ≤ 964) : gemmS (578 * nT + j) =
+    (cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200))).bind
+      (cdecode Sol.Tc.Gemm.body) := by
+  have h : 578 * nT + j = 200 * ((578 * nT + j) / 200) + (578 * nT + j) % 200 := by omega
   unfold gemmS codedS
-  rw [show 3200 + m = 200 * 16 + m by rfl, cstepN_add, reach_ck 16 le_rfl, Option.bind_some]
+  conv_lhs => rw [h, cstepN_add, reach_ck _ (Nat.div_le_div_right (by omega)), Option.bind_some]
 
-theorem stv_of {m : Nat} (hm : stvAt m = true) {s : TSt} (hs : gemmS (3200 + m) = some s) {gi : GInstr}
+theorem stv_of {j : Nat} (hj : j ≤ 964) (hm : stvAt j = true) {s : TSt} (hs : gemmS (578 * nT + j) = some s) {gi : GInstr}
     {rest : List Stmt} (hc : s.cont = .instr gi :: rest) {r : PureExecResult} (hie : iex s.regs gi = some r) :
     ∀ b ∈ r.stvBases, b.len * b.width.bytes ≤ 64 ∧
       ∀ t < 128, ∃ p, pev (CT t) b.addr = some p ∧ 0 ≤ (ival Bd p).1 ∧ (ival Bd p).2 + 64 < 2 ^ 60 := by
-  rw [gemmS_late] at hs
-  rcases hcs : cstepN Sol.Tc.Gemm.body iex decAllG m (ck 16) with _ | c
+  rw [gemmS_late hj] at hs
+  rcases hcs : cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with _ | c
   · rw [hcs] at hs; cases hs
   rw [hcs, Option.bind_some] at hs
   unfold stvAt at hm
@@ -143,7 +103,7 @@ theorem stv_bound {k : Nat} {s : TSt} (hs : gemmS k = some s) {gi : GInstr} {res
   have hpl := hok.2 k (List.mem_range.mpr hk)
   rw [htab] at hpl
   simp only at hpl
-  have hk4 : k = 3208 ∨ k = 3231 ∨ k = 3254 ∨ k = 3274 := by
+  have hk4 : k = (578 * nT + 896) ∨ k = (578 * nT + 919) ∨ k = (578 * nT + 942) ∨ k = (578 * nT + 962) := by
     simp at hsite hpl
     omega
   obtain ⟨h8, h31, h54, h74⟩ := stvAt_ok

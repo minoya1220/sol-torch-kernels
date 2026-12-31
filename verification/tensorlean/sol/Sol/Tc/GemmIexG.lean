@@ -2,6 +2,9 @@ import Sol.Tc.GemmLaunchG
 
 namespace Sol.Tc.GemmIexG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunG
+open Checks
+
+variable [GK] [Checks]
 
 theorem ite_pair_nil {α β : Type} {c : Prop} [Decidable c] {a b p : α} {rs : List β}
     (h : (if c then some (a, ([] : List β)) else some (b, [])) = some (p, rs)) : rs = [] := by
@@ -19,12 +22,7 @@ theorem pureStepInstr_nil {block : Dim3} {ps : List ParamSpec} {pr p' : PureRegs
   all_goals (repeat' (first | split at h | split_ifs at h))
   all_goals first | exact ite_pair_nil h | simp_all
 
-
 open Sol.Tc.Gemm (body flat)
-
-/-- The body loads nothing from global memory. -/
-def noGLdOK : Bool := (flat body).all fun g => match g.instr with
-  | .ld .global .. => false | .ldv .global .. => false | _ => true
 
 theorem noGLdOK_ok : noGLdOK = true := by decide +kernel
 

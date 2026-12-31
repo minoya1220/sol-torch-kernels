@@ -8,6 +8,9 @@ block so that each kernel check fits in memory. -/
 namespace Sol.Tc.GemmGridG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunG
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 theorem tcCase_w {T : TcCfg} {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
     (h : tcCase T defV pr gi = some r) : r.writes = [] := by
@@ -72,7 +75,6 @@ theorem shCase_w {D : ExecCfg} {defV : Var → Bool} {pr : PureRegs} {gi : GInst
   · cases h; rfl
   · cases h
 
-
 theorem pure_w {D : ExecCfg} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
     (h : pureExecStmtD D block ps pr (.instr gi) = some r)
     (h1 : ∀ t w a v, gi.instr ≠ .st .global t w a v) :
@@ -87,10 +89,6 @@ theorem pure_w {D : ExecCfg} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
     | (cases h; exact .inl rfl)
     | (exact absurd ‹_› (h1 _ _ _ _))
     | (exact .inr ⟨_, _, _, _, by assumption⟩)
-
-/-- The body stores nothing to global memory but by `st.global.v`. -/
-def noGStOK : Bool := (flat body).all fun g => match g.instr with
-  | .st .global .. => false | _ => true
 
 theorem noGStOK_ok : noGStOK = true := by decide +kernel
 
@@ -113,44 +111,5 @@ theorem iex_w {pr : PureRegs} {gi : GInstr} {r : PureExecResult} (hie : iex pr g
 open Sol.Tc.GemmPosG Sol.Tc.GemmFootG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG
 open Sol.Tc.Poly (pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.StmtCert
-
-/-- The writes the step at `3200 + m` records. -/
-def wrList (m : Nat) : Option (List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) :=
-  match cstepN body iex decAllG m (ck 16) with
-  | some c => match cdecode body c with
-    | some s => match s.cont with
-      | .instr gi :: _ => (iex s.regs gi).map (·.writes)
-      | _ => none
-    | none => none
-  | none => none
-
-/-- Thread `t`'s write address polynomial: 4-aligned, in the C tensor `[pC, pC + 2 M N)`. -/
-def inC (p : Sol.Tc.Poly.Poly) : Bool :=
-  allDvd 4 p && decide (0 ≤ (ival Bd (sub p (scale 16 (atom 6)))).1) &&
-    decide (0 ≤ (ival Bd (sub (add (scale 16 (atom 6)) (scale 8192 (mul (mul mP nP) zP))) (add p (const 4)))).1)
-
-/-- The output writes: 16 per thread, 32-bit, unguarded, each address of threads `[32 a, 32 a + 32)` a
-polynomial in C. -/
-def wrCheck (a : Nat) (ws : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) : Bool :=
-  ws.length == 16 && ws.all (fun w => w.width == .w32 && (match w.guard with | .const 1 => true | _ => false) &&
-      (List.range' (32 * a) 32).all fun t => match pev (CT t) w.addr with
-        | some p => inC p
-        | none => false)
-
-/-- `wrCheck` for threads `[32 a, 32 a + 32)`, run in `GemmGridP0G` to `GemmGridP3G`. -/
-def wrOK (a : Nat) : Bool :=
-  match wrList 8, wrList 31, wrList 54, wrList 74 with
-  | some l1, some l2, some l3, some l4 => wrCheck a (l1 ++ l2 ++ l3 ++ l4)
-  | _, _, _, _ => false
-
-/-- A copy source polynomial in the A tensor `[pA, pA + 2 M K)` or the B tensor `[pB, pB + 2 N K)`. -/
-def inAB (p : Sol.Tc.Poly.Poly) : Bool :=
-  (decide (0 ≤ (ival Bd (sub p (scale 16 (atom 4)))).1) &&
-    decide (0 ≤ (ival Bd (sub (add (scale 16 (atom 4)) (scale 32768 (mul mP zP))) (add p (const 16)))).1)) ||
-  (decide (0 ≤ (ival Bd (sub p (scale 16 (atom 5)))).1) &&
-    decide (0 ≤ (ival Bd (sub (add (scale 16 (atom 5)) (scale 32768 (mul nP zP))) (add p (const 16)))).1))
-
-/-- The copy sources of threads `[32 a, 32 a + 32)` in A or B. -/
-def srcRangeOK (a : Nat) : Bool := (List.range' (32 * a) 32).all fun t => cpaPos.all fun q => inAB (srcP t q)
 
 end Sol.Tc.GemmGridG

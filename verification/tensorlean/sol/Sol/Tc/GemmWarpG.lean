@@ -8,6 +8,9 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbol
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.GemmCtaG
 open PtxSem.Symbolic.Reconstruct.WarpBfly (laneState_waiting ebind_ok eif_throw_ok)
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -52,7 +55,7 @@ variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ 
 /-- The kinds of place a warp collective other than the barrier stands at. -/
 def WarpKd (k : Kd) : Prop := k = .ldm ∨ k = .mma ∨ k = .other
 
-theorem warpKd_facts {k : Nat} (hk : k < 3276) (h : WarpKd (kdAt k)) :
+theorem warpKd_facts {k : Nat} (hk : k < nEnd) (h : WarpKd (kdAt k)) :
     cm (k + 1) = cm k ∧ ph (k + 1) = ph k ∧ lw (k + 1) = lw k ∧ k ∉ cpaPos ∧ kdAt k ≠ .bar := by
   obtain ⟨hcm, hph, hlw, -, -⟩ := step_at hk
   obtain ⟨hpb, -, hpa, -, -⟩ := places_at hk
@@ -66,7 +69,7 @@ theorem ginv_warp {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal �
     (hG : GInv L envV M₀ W_all src dst ths loc ks δ p) (lane : Fin 128 → Bool)
     (hpos : ∀ i, lane i = true → TInv L i.val (envV i) M₀ iex decAllG gemmS (W_all i) (ks i + 1) (fun _ => True) (ths' i))
     (hsame : ∀ i, lane i = false → ths' i = ths i)
-    (hl : ∀ i, lane i = true → ks i < 3276 ∧ WarpKd (kdAt (ks i)) ∧ (ths i).th.status = .running ∧
+    (hl : ∀ i, lane i = true → ks i < nEnd ∧ WarpKd (kdAt (ks i)) ∧ (ths i).th.status = .running ∧
       (ths' i).th.status = .running ∧ (ths' i).th.cpGroups = (ths i).th.cpGroups)
     (hsh : loc'.shared = loc.shared) (hinf : loc'.inflight = loc.inflight) (hbars : loc'.bars = loc.bars) :
     GInv L envV M₀ W_all src dst ths' loc' (fun i => if lane i then ks i + 1 else ks i) δ p := by
@@ -126,7 +129,7 @@ theorem ginv_warp {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal �
     · rw [hks i hli]; exact .inr (hpos i hli)
   · rcases (Bool.eq_false_or_eq_true (lane i)).symm with hli | hli
     · rw [hks' i hli]; exact hG.le i
-    · rw [hks i hli]; have := (hl i hli).1; simp only [endPos]; omega
+    · rw [hks i hli]; have := (hl i hli).1; omega
   · rcases (Bool.eq_false_or_eq_true (lane i)).symm with hli | hli
     · rw [hks' i hli, hsame i hli]; exact hG.grp i
     · rw [hks i hli, (hl i hli).2.2.2.2, hG.grp i]
@@ -173,11 +176,9 @@ theorem ginv_warp {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal �
     rw [hop, hinf] at hnot
     exact hG.cells hpre' o q hq hqk' ((hlat o q).mp hlq) hnot
 
-theorem bar_pos {b : Nat} (hb : b ∈ barsL) : ph b < 8 ∧ barsL.getD (ph b) 0 = b := by
-  simp only [barsL, List.mem_cons, List.not_mem_nil, or_false] at hb
-  rcases hb with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+theorem bar_pos {b : Nat} (hb : b ∈ barsL) : ph b < nT + 4 ∧ barsL.getD (ph b) 0 = b := (bars_mem b hb).2
 
-theorem bar_facts {k : Nat} (hk : k < 3276) (h : kdAt k = .bar) :
+theorem bar_facts {k : Nat} (hk : k < nEnd) (h : kdAt k = .bar) :
     cm (k + 1) = cm k ∧ lw (k + 1) = lw k ∧ k ∉ cpaPos := by
   obtain ⟨hcm, -, hlw, -, -⟩ := step_at hk
   obtain ⟨-, -, hpa, -, -⟩ := places_at hk
@@ -190,7 +191,7 @@ theorem ginv_warp_bar {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal
     (hpos : ∀ i : Fin 128, i.val / 32 = w →
       TInv L i.val (envV i) M₀ iex decAllG gemmS (W_all i) (ks i + 1) (fun _ => True) (ths' i))
     (hsame : ∀ i : Fin 128, i.val / 32 ≠ w → ths' i = ths i)
-    (hl : ∀ i : Fin 128, i.val / 32 = w → ks i < 3276 ∧ kdAt (ks i) = .bar ∧ (ths i).th.status = .running ∧
+    (hl : ∀ i : Fin 128, i.val / 32 = w → ks i < nEnd ∧ kdAt (ks i) = .bar ∧ (ths i).th.status = .running ∧
       (ths' i).th.status = .atBar bid0 ∧ (ths' i).th.cpGroups = (ths i).th.cpGroups)
     (hsh : loc'.shared = loc.shared) (hinf : loc'.inflight = loc.inflight)
     (hbars : loc'.bars = upd loc.bars (0, bid0)
@@ -238,7 +239,7 @@ theorem ginv_warp_bar {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal
     · rw [hks i hi]; exact .inr (hpos i hi)
     · rw [hks' i hi, hsame i hi]; exact hG.pos i
   · by_cases hi : i.val / 32 = w
-    · rw [hks i hi]; have := (hl i hi).1; simp only [endPos]; omega
+    · rw [hks i hi]; have := (hl i hi).1; omega
     · rw [hks' i hi]; exact hG.le i
   · by_cases hi : i.val / 32 = w
     · rw [hks i hi, (hl i hi).2.2.2.2, hG.grp i]
@@ -296,15 +297,6 @@ theorem ginv_warp_bar {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal
     exact hG.cells hpre' o q hq hqk' ((hlat o q).mp hlq) hnot
 
 end W
-
-/-- The GEMM's barriers are all `bar.sync 0`. -/
-def barOK (gi : GInstr) : Bool :=
-  match gi.instr with
-  | .bar true (.imm 0) none => true
-  | .bar .. => false
-  | _ => true
-
-def barsOK : Bool := (flat body).all barOK
 
 theorem barsOK_ok : barsOK = true := by decide +kernel
 
@@ -438,7 +430,7 @@ theorem warp_cta (hcl : L.clustered = false)
       rw [this]; exact hinv i
   -- a member's place is before the end and stands for its instruction
   have hhead : ∀ i : Fin 128, (ws.lookup i.val).isSome = true → ∀ g k, (s.threads i).cont = .instr g :: k →
-      ks i < 3276 ∧ kdAt (ks i) = kdOf g.instr := by
+      ks i < nEnd ∧ kdAt (ks i) = kdOf g.instr := by
     intro i hi g k hc
     obtain ⟨s0, hs0, hcs, -⟩ := (member_tinv hG hgrp i hi).1
     rw [hc] at hcs
@@ -534,7 +526,7 @@ theorem warp_cta (hcl : L.clustered = false)
           (by rw [show t₀ / 32 * 32 + t₀ % 32 = t₀ by omega, hl0]; simp)
         have := lookup_isSome_of_mem hw
         rwa [show t₀ / 32 * 32 + t₀ % 32 = t₀ by omega] at this
-      have hp8 : p < 8 := by
+      have hp8 : p < (nT + 4) := by
         obtain ⟨hk, hkd⟩ := hhead ⟨t₀, ht0⟩ ht0m g0 k0 hc0
         rw [hg] at hkd
         obtain ⟨hpb, -⟩ := places_at hk
@@ -551,7 +543,7 @@ theorem warp_cta (hcl : L.clustered = false)
           · rw [he] at h; cases h
           · rw [hend, ph_end] at hph; omega
           · rw [he] at h; cases h
-        have hlt : ks i < 3276 := by
+        have hlt : ks i < nEnd := by
           rcases hst with ⟨-, hle, -⟩ | ⟨-, he, -⟩
           · have := hle hp8; have := bar_le hp8; omega
           · rw [he]; have := bar_le hp8; omega

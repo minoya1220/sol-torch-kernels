@@ -12,28 +12,20 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc 
   Sol.Tc.GemmInvG Sol.Tc.GemmAddrG Sol.Tc.GemmEpiTabG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StepVal
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
 /-! ## Checks -/
 
-/-- No scalar `ld.shared`; every vector `ld.shared` loads four 32-bit elements. -/
-def ldsOK : Bool := (flat body).all fun g => match g.instr with
-  | .ld .shared .. => false
-  | .ldv .shared t _ ds _ => decide (t.width = .w32) && ds.length == 4
-  | _ => true
-
 theorem ldsOK_ok : ldsOK = true := by decide +kernel
 
-/-- Phase 8 is from place 3073 on. -/
-def ph8OK : Bool := (List.range 3277).all fun k => (ph k == 8) == decide (3073 ≤ k)
-
-theorem ph8OK_ok : ph8OK = true := by decide +kernel
-
-theorem ph8 {k : Nat} (hk : k ≤ 3276) : ph k = 8 ↔ 3073 ≤ k := by
+theorem ph8 {k : Nat} (hk : k ≤ nEnd) : ph k = (nT + 4) ↔ (578 * nT + 761) ≤ k := by
   have := List.all_eq_true.mp ph8OK_ok k (List.mem_range.mpr (by omega))
-  by_cases h1 : ph k = 8 <;> by_cases h2 : 3073 ≤ k <;> simp_all
+  by_cases h1 : ph k = (nT + 4) <;> by_cases h2 : (578 * nT + 761) ≤ k <;> simp_all
 
 theorem no_ldsh {g : GInstr} (hm : g ∈ flat body) {t : ITy} {d : Reg B32} {a : Address Space.shared.addrTy}
     (hg : g.instr = .ld .shared t .w32 d a) : False := by
@@ -123,13 +115,13 @@ theorem envV_ldEl (i : Fin 128) {s j : Nat} (h1 : 749 ≤ s) (h2 : s < 757) (hj 
   rw [if_neg (show ¬ ((2 : Nat) = 3 ∧ 2 + j = 1) by omega), if_neg (show ¬ ((2 : Nat) = 3 ∧ 2 + j = 0) by omega)]
 
 /-- The valuation's store addresses are 8-aligned. -/
-theorem hstA_ok (o : Fin 128) (q a : Nat) (_hq : q < 3276) (_hk : kdAt q = .stsh)
+theorem hstA_ok (o : Fin 128) (q a : Nat) (_hq : q < nEnd) (_hk : kdAt q = .stsh)
     (h : envV L M₀ c o (.warpValue (stSite q) 3 1) = some (.int a)) : a % 8 = 0 := by
   obtain ⟨h1, h2, h3⟩ := envV_stAddr L M₀ c h
   rw [← h3]; exact st_al o.isLt h1 h2
 
 /-- The valuation's store addresses of two different stores are 8 bytes apart. -/
-theorem hstD_ok (o o' : Fin 128) (q q' a a' : Nat) (hq : q < 3276) (hq' : q' < 3276) (hk : kdAt q = .stsh)
+theorem hstD_ok (o o' : Fin 128) (q q' a a' : Nat) (hq : q < nEnd) (hq' : q' < nEnd) (hk : kdAt q = .stsh)
     (hk' : kdAt q' = .stsh) (hne : o = o' → q ≠ q')
     (h : envV L M₀ c o (.warpValue (stSite q) 3 1) = some (.int a))
     (h' : envV L M₀ c o' (.warpValue (stSite q') 3 1) = some (.int a')) : a + 8 ≤ a' ∨ a' + 8 ≤ a := by
@@ -215,12 +207,11 @@ theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 
   set o : Fin 128 := ⟨e / 16, by omega⟩ with ho
   obtain ⟨hsq, hsite'⟩ := st_place_of (si := e % 16) (Nat.mod_lt _ (by omega))
   have hle := fun j => hG.le j
-  simp only [endPos] at hle
-  have hp8 : p = 8 := by
+  have hp8 : p = (nT + 4) := by
     rcases hG.stand i with ⟨hph, -, -⟩ | ⟨-, -, hbar⟩
     · rw [← hph]; exact (ph8 (hle i)).mpr hk3
     · rw [hrun] at hbar; cases hbar
-  have hko : 3040 + 2 * (e % 16) < ks o := by
+  have hko : (578 * nT + 728) + 2 * (e % 16) < ks o := by
     rcases hG.stand o with ⟨hph, -, -⟩ | ⟨hp, -, -⟩
     · have := (ph8 (hle o)).mp (by rw [hph, hp8]); omega
     · omega

@@ -12,6 +12,9 @@ namespace Sol.Tc.GemmThreadG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open Sol.Tc.Gemm (body flat)
+open Checks
+
+variable [GK] [Checks]
 
 /-! ## The start place -/
 
@@ -52,11 +55,6 @@ theorem subAt_lt : ∀ (s : Stmt) (i : Nat) (p : List Nat) (t : Stmt), subAt s (
       simp only [subAt] at h; have := subAt_le b p t h; simp; omega
   | .doWhile b c, _ + 1, p, t, h => by simp [subAt] at h
 
-/-- Only place 0 stands for the whole body (checked on the table). -/
-def startOK : Bool := (List.range 3276).all fun k => k == 0 || frAt k != [.sub []]
-
-theorem startOK_ok : startOK = true := by decide +kernel
-
 /-- A place whose continuation is the whole body is the start. -/
 theorem gemmS_body {k : Nat} {s : TSt} (h : gemmS k = some s) (hc : s.cont = [body]) : k = 0 := by
   have hk := gemmS_lt h (by rw [hc]; simp)
@@ -90,27 +88,9 @@ theorem gemmS_body {k : Nat} {s : TSt} (h : gemmS k = some s) (hc : s.cont = [bo
     simp only [List.cons.injEq] at hl
     rw [hl'] at hl; simp at hl
 
-
 /-! ## Facts of the table -/
 
-/-- Place by place: the commits, barriers and waits before it, and where the zero-fill lies. -/
-def stepsOK : Bool := (List.range 3276).all fun k =>
-  cm (k + 1) == cm k + (if kdAt k = .commit then 1 else 0) &&
-  ph (k + 1) == ph k + (if kdAt k = .bar then 1 else 0) &&
-  lw (k + 1) == (match kdAt k with | .wait m => cm k - m | _ => lw k) &&
-  decide (lw k ≤ cm k) &&
-  (decide (kdAt k ≠ .stvsh) || decide (k < 312))
-
-theorem stepsOK_ok : stepsOK = true := by decide +kernel
-
-/-- A copy to a chunk that an earlier copy wrote comes in a later group, after a wait for the
-earlier one's group. -/
-def keysOK : Bool := cpaPos.all fun k => cpaPos.all fun q =>
-  !(decide (q < k) && keyOf q == keyOf k) || (decide (cm q < cm k) && decide (cm q < lw k))
-
-theorem keysOK_ok : keysOK = true := by decide +kernel
-
-theorem step_at {k : Nat} (hk : k < 3276) :
+theorem step_at {k : Nat} (hk : k < nEnd) :
     cm (k + 1) = cm k + (if kdAt k = .commit then 1 else 0) ∧
     ph (k + 1) = ph k + (if kdAt k = .bar then 1 else 0) ∧
     lw (k + 1) = (match kdAt k with | .wait m => cm k - m | _ => lw k) ∧
@@ -120,7 +100,7 @@ theorem step_at {k : Nat} (hk : k < 3276) :
   obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
   exact ⟨h1, h2, h3, h4, fun hs => h5.resolve_left (by simpa using hs)⟩
 
-theorem places_at {k : Nat} (hk : k < 3276) :
+theorem places_at {k : Nat} (hk : k < nEnd) :
     (kdAt k = .bar ↔ k ∈ barsL) ∧ (kdAt k = .commit ↔ k ∈ cmsL) ∧ (kdAt k = .cpa ↔ k ∈ cpaPos) ∧
     (∀ m, kdAt k = .wait m → (k, m) ∈ waitsL) ∧ (kdAt k = .stsh → epiStart ≤ k) := by
   have h := List.all_eq_true.mp placesOK_ok k (List.mem_range.mpr hk)
@@ -137,9 +117,7 @@ theorem keys_at {k q : Nat} (hk : k ∈ cpaPos) (hq : q ∈ cpaPos) (hlt : q < k
     Bool.and_eq_true, decide_eq_true_eq] at h
   exact h
 
-theorem cpa_lt {q : Nat} (hq : q ∈ cpaPos) : 351 ≤ q ∧ q < 3276 := by
-  simp only [cpaPos, List.mem_cons, List.not_mem_nil, or_false] at hq
-  omega
+theorem cpa_lt {q : Nat} (hq : q ∈ cpaPos) : 351 ≤ q ∧ q < nEnd := cpa_range q hq
 
 theorem latest_succ {q k : Nat} : Latest q (k + 1) ↔ Latest q k ∧ (k ∈ cpaPos → q < k → keyOf k ≠ keyOf q) := by
   constructor
@@ -151,12 +129,14 @@ theorem latest_succ {q k : Nat} : Latest q (k + 1) ↔ Latest q k ∧ (k ∈ cpa
     · obtain rfl : q' = k := by omega
       exact hk hq' h1
 
-theorem bar_mem {p : Nat} (hp : p < 8) : barsL.getD p 0 ∈ barsL := by
-  interval_cases p <;> decide
+theorem bar_mem {p : Nat} (hp : p < nT + 4) : barsL.getD p 0 ∈ barsL := by
+  have hl : barsL.length = nT + 4 := by have := nT_ge; simp [barsL]; omega
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some]
+  exact List.getElem_mem _
 
 /-- A structural step stands for no instruction. -/
 theorem struct_info {k : Nat} {s : TSt} {st : Stmt} {rest : List Stmt} (h : gemmS k = some s)
-    (hc : s.cont = st :: rest) (hst : ∀ gi, st ≠ .instr gi) : k < 3276 ∧ kdAt k = .other := by
+    (hc : s.cont = st :: rest) (hst : ∀ gi, st ≠ .instr gi) : k < nEnd ∧ kdAt k = .other := by
   have hk := gemmS_lt h (by rw [hc]; simp)
   obtain ⟨c, hd, ht⟩ := pos_info h hk
   simp only [cdecode, Option.map_eq_some_iff] at hd
@@ -194,12 +174,6 @@ theorem tinv_mono {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜
   exact ⟨s, h1, h2, h3, h4, h5, fun sw hsw a hr => (h6 sw hsw a hr).imp (hm sw) id⟩
 
 /-! ## The GEMM's instructions: unguarded, plain or one of four collectives -/
-
-def coll4 : Instr → Bool
-  | .ldmatrix .. | .mmaSync .. | .bar .. | .shfl .. => true
-  | _ => false
-
-def instrsOK : Bool := (flat body).all fun gi => gi.guard.isNone && (okI gi.instr || coll4 gi.instr)
 
 theorem instrsOK_ok : instrsOK = true := by decide +kernel
 
@@ -337,12 +311,7 @@ theorem exec_status {L : Launch 𝕜} {tid : Nat} {i : Instr} {th th' : Thread �
 
 end T
 
-/-- Every place before the end has a statement to run (checked on the table). -/
-def frOK : Bool := (List.range 3276).all fun k => frAt k != []
-
-theorem frOK_ok : frOK = true := by decide +kernel
-
-theorem gemmS_ne_nil {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < 3276) : s.cont ≠ [] := by
+theorem gemmS_ne_nil {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) : s.cont ≠ [] := by
   have hf := pos_fr h hk
   have hne := List.all_eq_true.mp frOK_ok k (List.mem_range.mpr hk)
   intro hc
@@ -387,7 +356,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 instruction. Either way the step is the same under any global memory. -/
 theorem step_kinds {L : Launch 𝕜} {tid : Nat} {st st' : SThread 𝕜} {sh sh' : CTAShared 𝕜} {k : Nat} {s : TSt}
     (hs : gemmS k = some s) (hc : st.cont = s.cont) (h : sexec L tid st sh = some (.next st' sh')) :
-    k < 3276 ∧
+    k < nEnd ∧
     ((kdAt k = .other ∧ st'.th = st.th ∧ sh' = sh ∧
         ∀ g : Mem 𝕜, sexec L tid st { sh with global := g } = some (.next st' { sh with global := g })) ∨
      (∃ gi rest th₁, st.cont = .instr gi :: rest ∧ st'.cont = rest ∧ kdAt k = kdOf gi.instr ∧
@@ -418,7 +387,6 @@ theorem step_kinds {L : Launch 𝕜} {tid : Nat} {st st' : SThread 𝕜} {sh sh'
       simp only [sexec, Option.some.injEq, SOutcome.next.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       exact ⟨rfl, rfl, fun g => by simp [sexec]⟩
-
 
 /-! ## The copy-group instructions -/
 
@@ -461,11 +429,8 @@ theorem commitF_other {src dst : Fin 128 → Nat → Nat} {δ : Fin 128 → Nat}
   split_ifs <;> simp [commitF, hv]
 
 theorem ph_small {k : Nat} (hk : k ≤ 312) : ph k = 0 := by
-  simp only [ph, barsL, List.filter_cons, List.filter_nil]
-  have : ¬ (312 < k) := by omega
-  simp [show ¬ (312 < k) from this, show ¬ (551 < k) by omega, show ¬ (1221 < k) by omega,
-    show ¬ (1799 < k) by omega, show ¬ (2319 < k) by omega, show ¬ (2839 < k) by omega,
-    show ¬ (3012 < k) by omega, show ¬ (3072 < k) by omega]
+  simp only [ph, List.length_eq_zero_iff, List.filter_eq_nil_iff, decide_eq_true_eq]
+  exact fun b hb => by have := (bars_mem b hb).1; omega
 
 /-! ## The thread step -/
 
@@ -490,11 +455,11 @@ theorem step_effects {i : Fin 128} {k : Nat} {st t' : SThread 𝕜} {sh sh' : CT
     (hrun : st.th.status = .running)
     (hshl : ∀ gi rest, st.cont = .instr gi :: rest → ShLoadAt L i.val (envV i) gi st.th sh)
     (hstep : sexec L i.val st sh = some (.next t' sh')) :
-    k < 3276 ∧
+    k < nEnd ∧
     TInv L i.val (envV i) M₀ iex decAllG gemmS (W_all i) (k + 1) (fun _ => True) t' ∧
     kdAt k ≠ .bar ∧
     t'.th.cpGroups = st.th.cpGroups + (if kdAt k = .commit then 1 else 0) ∧
-    (t'.th.status = .running ∨ (k + 1 = endPos ∧ t'.th.status = .exited)) ∧
+    (t'.th.status = .running ∨ (k + 1 = nEnd ∧ t'.th.status = .exited)) ∧
     sh'.bars = sh.bars ∧
     (kdAt k ≠ .stvsh → kdAt k ≠ .stsh → sh'.shared = sh.shared) ∧
     (kdAt k ≠ .cpa → kdAt k ≠ .commit → sh'.inflight = sh.inflight) ∧
@@ -548,7 +513,7 @@ theorem step_effects {i : Fin 128} {k : Nat} {st t' : SThread 𝕜} {sh sh' : CT
         obtain ⟨s', hs', -, -, -, hexit, -⟩ := hT'
         have hc' := gemmS_exc _ _ hs' (hexit hex')
         by_contra hne
-        exact gemmS_ne_nil hs' (by simp only [endPos] at hne; omega) hc'
+        exact gemmS_ne_nil hs' (by omega) hc'
       · left
         rw [hth]
         simp only
@@ -601,7 +566,7 @@ theorem thread_step {ths : Fin 128 → SThread 𝕜} {ks δ : Fin 128 → Nat} {
     · rw [hupd_j _ _ _ hj, hupd_j _ _ _ hj]; exact hG.pos j
   -- le
   · by_cases hj : j = i
-    · rw [hj, hupd_i]; simp only [endPos]; omega
+    · rw [hj, hupd_i]; omega
     · rw [hupd_j _ _ _ hj]; exact hG.le j
   -- grp
   · by_cases hj : j = i
