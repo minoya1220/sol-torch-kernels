@@ -54,12 +54,12 @@ macro "gemm_checksE " s:term:max l:term:max : term => `(
     tailChk_ok := by decide +kernel
     cpaL_nil := rfl
     gsOK_ok := by decide +kernel
-    cpaCellOK_ok := by decide +kernel
-    stvTailOK_ok := by decide +kernel
-    wrWalkOK_ok := by decide +kernel
+    cpaCellOK_ok := by unfold cpaCellOK; exact all_parts 16 (n := 4) (by decide +kernel) (by keach)
+    stvTailOK_ok := by kchunk 4
+    wrWalkOK_ok := by kchunk 4
     srcTOK_ok := by exact Bool.and_eq_true_iff.mpr ⟨by decide +kernel, by kchunk 32⟩
     rtOK_ok := by kchunk 32
-    posOKE_ok := by decide +kernel
+    posOKE_ok := by kchunk 4
     coverOKE_ok := by decide +kernel
     cvtOK_ok := by decide +kernel })
 
