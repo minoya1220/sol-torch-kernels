@@ -72,43 +72,11 @@ def SwzInv (x : Nat) : Prop :=
 
 instance (x : Nat) : Decidable (SwzInv x) := by unfold SwzInv; infer_instance
 
-theorem swz_inv0 : ∀ x, 0 ≤ x → x < 512 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv1 : ∀ x, 512 ≤ x → x < 1024 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv2 : ∀ x, 1024 ≤ x → x < 1536 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv3 : ∀ x, 1536 ≤ x → x < 2048 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv4 : ∀ x, 2048 ≤ x → x < 2560 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv5 : ∀ x, 2560 ≤ x → x < 3072 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv6 : ∀ x, 3072 ≤ x → x < 3584 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv7 : ∀ x, 3584 ≤ x → x < 4096 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv8 : ∀ x, 4096 ≤ x → x < 4608 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv9 : ∀ x, 4608 ≤ x → x < 5120 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv10 : ∀ x, 5120 ≤ x → x < 5632 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv11 : ∀ x, 5632 ≤ x → x < 6144 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv12 : ∀ x, 6144 ≤ x → x < 6656 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv13 : ∀ x, 6656 ≤ x → x < 7168 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv14 : ∀ x, 7168 ≤ x → x < 7680 → x % 2 = 0 → SwzInv x := by decide +kernel
-theorem swz_inv15 : ∀ x, 7680 ≤ x → x < 8192 → x % 2 = 0 → SwzInv x := by decide +kernel
+theorem swz_inv_even : ∀ a < 16, ∀ b < 256, SwzInv (512 * a + 2 * b) := by decide +kernel
 
-theorem swz_inv : ∀ x, x < 8192 → x % 2 = 0 → SwzInv x := by
-  intro x h1 h2
-  rcases (show x / 512 = 0 ∨ x / 512 = 1 ∨ x / 512 = 2 ∨ x / 512 = 3 ∨ x / 512 = 4 ∨ x / 512 = 5 ∨ x / 512 = 6 ∨ x / 512 = 7 ∨ x / 512 = 8 ∨ x / 512 = 9 ∨ x / 512 = 10 ∨ x / 512 = 11 ∨ x / 512 = 12 ∨ x / 512 = 13 ∨ x / 512 = 14 ∨ x / 512 = 15 by omega) with
-    h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h
-  · exact swz_inv0 x (by omega) (by omega) h2
-  · exact swz_inv1 x (by omega) (by omega) h2
-  · exact swz_inv2 x (by omega) (by omega) h2
-  · exact swz_inv3 x (by omega) (by omega) h2
-  · exact swz_inv4 x (by omega) (by omega) h2
-  · exact swz_inv5 x (by omega) (by omega) h2
-  · exact swz_inv6 x (by omega) (by omega) h2
-  · exact swz_inv7 x (by omega) (by omega) h2
-  · exact swz_inv8 x (by omega) (by omega) h2
-  · exact swz_inv9 x (by omega) (by omega) h2
-  · exact swz_inv10 x (by omega) (by omega) h2
-  · exact swz_inv11 x (by omega) (by omega) h2
-  · exact swz_inv12 x (by omega) (by omega) h2
-  · exact swz_inv13 x (by omega) (by omega) h2
-  · exact swz_inv14 x (by omega) (by omega) h2
-  · exact swz_inv15 x (by omega) (by omega) h2
+theorem swz_inv (x : Nat) (h1 : x < 8192) (h2 : x % 2 = 0) : SwzInv x := by
+  have := swz_inv_even (x / 512) (by omega) (x % 512 / 2) (by omega)
+  rwa [show 512 * (x / 512) + 2 * (x % 512 / 2) = x by omega] at this
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]

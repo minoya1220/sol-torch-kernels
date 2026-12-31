@@ -2,7 +2,7 @@ import Sol.Tc.GemmBody
 open PtxSem.Semantics
 
 /-! Proves nothing: prints the GEMM kernel's k-step block (instructions 479 to 582 of the parse), one
-line each, for `gen/gen_tc_block.py` and `gen/gen_tc_kstep.py`. Run with `lake env lean`. -/
+line each, for `gen/gen_tc_block.py`. Run with `lake env lean`. -/
 def opd {w : Width} : Operand (.bits w) → String
   | .reg r => s!"r{r.idx}" | .imm z => s!"#{z}" | .shared o => s!"sh{o}"
 def adr {w : Width} : Address (.bits w) → String

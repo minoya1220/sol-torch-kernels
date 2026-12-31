@@ -6,7 +6,7 @@ open PtxSem.Semantics
 `blockRun` runs a list of instructions for the 32 lanes of the warp at thread `base`: a warp
 collective by TensorLean's `performCollective`, any other instruction lane by lane by TensorLean's
 thread step `exec`. The shared state is held fixed: the blocks this is used on only read shared memory
-(through `ldmatrix`) and write registers, which `Sol.Tc.GemmStep` checks of its block.
+(through `ldmatrix`) and write registers, which `Sol.Tc.Gemm.step` checks of its block.
 
 This is a simplification of TensorLean's CTA semantics, where the lanes' own instructions interleave
 in any order and a collective waits for all its lanes. For a block whose thread instructions touch
@@ -107,8 +107,8 @@ theorem exec_fadd_f32 (L : Launch 𝕜) (tid : Nat) (m : FMods) (hm : m.sat = fa
 
 /-! ## One step, in a form a rewrite can apply
 
-Each lemma gives the warp's next state as a function of its current one, through the readers `ival`,
-`fval` and `elemR`, so that a chain of rewrites runs a block without naming its intermediate states. -/
+Each lemma gives the warp's next state as a function of its current one, through the readers `ival` and
+`fval`. -/
 
 /-- An integer value's integer (0 for anything else). -/
 def ival : Val 𝕜 → ℤ
@@ -120,12 +120,8 @@ def fval : Val 𝕜 → 𝕜
   | .num _ v => (ExtReal.toReal? v).getD 0
   | _ => 0
 
-/-- A finite element's real (0 for anything else). -/
-def elemR (o : Option (ExtReal 𝕜)) : 𝕜 := ((o.bind ExtReal.toReal?)).getD 0
-
 @[simp] theorem ival_int (z : ℤ) : ival (.int z : Val 𝕜) = z := rfl
 @[simp] theorem fval_num (f : Spec.Numerics.FloatFormat) (x : 𝕜) : fval (.num f (x : ExtReal 𝕜)) = x := rfl
-@[simp] theorem elemR_some (x : 𝕜) : elemR (some (x : ExtReal 𝕜)) = x := rfl
 
 theorem lockStep_ibinT (L : Launch 𝕜) (base : Nat) (sh : CTAShared 𝕜) (ths : Fin 32 → Thread 𝕜)
     (op : IBin) (t : ITy) (dst : Reg (.bits t.width)) (a b : Operand (.bits t.width))
@@ -165,79 +161,10 @@ theorem lockStep_faddT (L : Launch 𝕜) (base : Nat) (sh : CTAShared 𝕜) (ths
 theorem waiters_th (ths : Fin 32 → Thread 𝕜) (l : Nat) (hl : l < 32) :
     (if h : l < 32 then ths ⟨l, h⟩ else ths 0) = ths ⟨l, hl⟩ := dif_pos hl
 
-/-- Lane `j`'s row address of an `ldmatrix` (`0` if its operand is not an integer). -/
-def rowAddr (ths : Fin 32 → Thread 𝕜) (a : Address B32) (j : Nat) : Nat :=
-  if h : j < 32 then ((ths ⟨j, h⟩).addr? a).getD 0 else 0
-
-/-- What lane `j`'s row holds at 16-bit column `c` (anything if not loadable). -/
-def rowVal (sh : CTAShared 𝕜) (ths : Fin 32 → Thread 𝕜) (a : Address B32) (j c : Nat) : Val 𝕜 :=
-  (sh.shared.load (rowAddr ths a j + 2 * c) .w16).getD (.int 0)
-
-theorem lockStep_ldmatrixT (L : Launch 𝕜) (hL : L.clustered = false) (base : Nat) (hb : base % 32 = 0)
-    (sh : CTAShared 𝕜) (ths : Fin 32 → Thread 𝕜) (ds : List (Reg B32)) (hlen : ds.length = 4) (a : Address B32)
-    (hq : ∀ l : Fin 32, ((ths l).addr? a).isSome = true)
-    (hal : ∀ j, j < 32 → rowAddr ths a j % 16 = 0)
-    (hmb : ∀ j, j < 32 → sh.mbarIn (rowAddr ths a j) 16 = false)
-    (hv : ∀ j, j < 32 → ∀ c, c < 8 → (sh.shared.load (rowAddr ths a j + 2 * c) .w16).isSome = true) :
-    lockStep L base sh ths (.ldmatrix false ds a) = .ok fun l =>
-      setAll (ths l) ds ((List.range 4).map (ldx4Val (rowVal sh ths a) l.val)) := by
-  have hc : (Instr.ldmatrix false ds a).collective?.isSome = true := rfl
-  have := ldmatrix_x4_perform L sh base hb (fun l => ⟨if h : l < 32 then ths ⟨l, h⟩ else ths 0, .ldmatrix false ds a, 0⟩)
-    (fun _ => ds) (fun _ => a) (fun _ => rfl) (fun _ => hlen) (fun j => rowAddr ths a j) (fun j => rowAddr ths a j)
-    (rowVal sh ths a)
-    (fun j hj => by
-      simp only [waiters_th ths j hj, rowAddr, dif_pos hj]
-      obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp (hq ⟨j, hj⟩)
-      rw [hx]; rfl)
-    (fun j _ => by simp [Launch.sharedCell, hL])
-    hal hmb
-    (fun j hj c hc => by
-      obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp (hv j hj c hc)
-      simp only [rowVal, hx, Option.getD_some])
-  rw [lockStep_coll L base sh ths _ hc _ sh this]
-  congr 1
-  funext l
-  simp [waiters_th ths l.val l.isLt]
-
-/-- Lane `l`'s A element `i` of an mma (its real; 0 if not a finite bf16). -/
-def aElem (ths : Fin 32 → Thread 𝕜) (a : List (Reg B32)) (l i : Nat) : 𝕜 :=
-  if h : l < 32 then elemR ((a[i / 2]?).bind fun r => Tc.elemOfCell .bf16 (decide (i % 2 = 1)) ((ths ⟨l, h⟩).regs.get r))
-  else 0
-
-/-- Lane `l`'s accumulator `i` of an mma (its real; 0 if not a finite f32). -/
-def cElem (ths : Fin 32 → Thread 𝕜) (c : List (Reg B32)) (l i : Nat) : 𝕜 :=
-  if h : l < 32 then elemR ((c[i]?).bind fun r => FP.ofVal .fp32 ((ths ⟨l, h⟩).regs.get r)) else 0
-
-theorem lockStep_mmaT (L : Launch 𝕜) (base : Nat) (hb : base % 32 = 0)
-    (sh : CTAShared 𝕜) (ths : Fin 32 → Thread 𝕜) (d a b c : List (Reg B32)) (hd : d.length = 4)
-    (hA : ∀ l : Fin 32, ∀ i, i < 8 → ((a[i / 2]?).bind fun r => Tc.elemOfCell .bf16 (decide (i % 2 = 1))
-      ((ths l).regs.get r)) = some ((aElem ths a l.val i : 𝕜) : ExtReal 𝕜))
-    (hB : ∀ l : Fin 32, ∀ i, i < 4 → ((b[i / 2]?).bind fun r => Tc.elemOfCell .bf16 (decide (i % 2 = 1))
-      ((ths l).regs.get r)) = some ((aElem ths b l.val i : 𝕜) : ExtReal 𝕜))
-    (hC : ∀ l : Fin 32, ∀ i, i < 4 → ((c[i]?).bind fun r => FP.ofVal .fp32
-      ((ths l).regs.get r)) = some ((cElem ths c l.val i : 𝕜) : ExtReal 𝕜)) :
-    lockStep L base sh ths (.mmaSync .m16n8k16 .bf16 d a b c false) = .ok fun l =>
-      (d.zip ((List.range 4).map fun i =>
-        (Val.num .fp32 (↑(mmaAcc (aElem ths a) (aElem ths b) (cElem ths c) l.val i) : ExtReal 𝕜) : Val 𝕜))).foldl
-          (fun th x => th.set x.1 x.2) (ths l) := by
-  have hc : (Instr.mmaSync .m16n8k16 .bf16 d a b c false).collective?.isSome = true := rfl
-  have := mma_perform L sh base hb (fun l => ⟨if h : l < 32 then ths ⟨l, h⟩ else ths 0, .mmaSync .m16n8k16 .bf16 d a b c false, 0⟩)
-    (fun _ => d) (fun _ => a) (fun _ => b) (fun _ => c) (fun _ => rfl)
-    (aElem ths a) (aElem ths b) (cElem ths c)
-    (fun l hl i hi => by simp only [waiters_th ths l hl]; exact hA ⟨l, hl⟩ i hi)
-    (fun l hl i hi => by simp only [waiters_th ths l hl]; exact hB ⟨l, hl⟩ i hi)
-    (fun l hl i hi => by simp only [waiters_th ths l hl]; exact hC ⟨l, hl⟩ i hi)
-    (fun _ => hd)
-  rw [lockStep_coll L base sh ths _ hc _ sh this]
-  congr 1
-  funext l
-  simp [waiters_th ths l.val l.isLt]
-
 /-! ## Collective steps with the values named
 
-The same two collectives, with the lanes' row addresses and the values they read (`ldmatrix`), or the
-fragment elements (`mma`), given as functions: a proof supplies them in the form its spec uses and
-discharges the hypotheses lane by lane. -/
+The lanes' row addresses and the values they read (`ldmatrix`), or the fragment elements (`mma`), are
+given as functions: a proof supplies them in the form its spec uses. -/
 
 theorem lockStep_ldmatrixP (L : Launch 𝕜) (hL : L.clustered = false) (base : Nat) (hb : base % 32 = 0)
     (sh : CTAShared 𝕜) (ths : Fin 32 → Thread 𝕜) (ds : List (Reg B32)) (hlen : ds.length = 4) (a : Address B32)
@@ -296,17 +223,4 @@ theorem lockStep_mmaX (L : Launch 𝕜) (base : Nat) (hb : base % 32 = 0)
   simp only [RegFile.set, RegFile.get, upd]
 @[simp] theorem addr_reg32 (th : Thread 𝕜) (r : Reg B32) (off : ℤ) :
     th.addr? (.reg r off : Address B32) = (th.int? (.reg r)).map fun z => ((z + off) % 2 ^ 32).toNat := rfl
-@[simp] theorem setAll_regs (th : Thread 𝕜) (ds : List (Reg B32)) (vs : List (Val 𝕜)) :
-    (setAll th ds vs).regs = (ds.zip vs).foldl (fun rf x => rf.set x.1 x.2) th.regs := by
-  unfold setAll
-  generalize ds.zip vs = xs
-  induction xs generalizing th with
-  | nil => rfl
-  | cons x xs ih => simp only [List.foldl_cons]; rw [ih]; rfl
-@[simp] theorem foldl_set_regs (th : Thread 𝕜) (xs : List (Reg B32 × Val 𝕜)) :
-    (xs.foldl (fun th x => th.set x.1 x.2) th).regs = xs.foldl (fun rf x => rf.set x.1 x.2) th.regs := by
-  induction xs generalizing th with
-  | nil => rfl
-  | cons x xs ih => simp only [List.foldl_cons]; rw [ih]; rfl
-
 end Sol.Tc
