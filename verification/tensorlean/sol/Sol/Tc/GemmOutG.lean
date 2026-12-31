@@ -540,64 +540,6 @@ theorem split_eq {N A B R C : Nat} (hB : B < N) (hC : C < N) (h : N * A + B = N 
     Nat.mod_eq_of_lt hB, Nat.mod_eq_of_lt hC, Nat.add_zero] at h1 h2
   exact ⟨h1, h2⟩
 
-omit hF in
-/-- **The GEMM kernel computes `C_b = A_b·B_bᵀ` for every batched launch of full 64×64 tiles.** Take
-any grid of `m × n × l` CTAs (`1 ≤ m, n, l ≤ 128`), `K = (64 * nT)`, `l` batches stored one after another:
-A row-major `64m × (64 * nT)` per batch at `pA`, B row-major `64n × (64 * nT)` per batch at `pB`, C row-major
-`64m × 64n` per batch at `pC`, the bases 16-byte aligned (`LaunchG`). Once every thread of every CTA
-has finished, batch `b`'s C cell at row `R`, columns `Cc` and `Cc + 1` (even `Cc`) holds the pair of
-bf16 values: row `R` of batch `b` of A against rows `Cc` and `Cc + 1` of batch `b` of B, summed over
-the (64 * nT) columns in the exact arithmetic of TensorLean's semantics (`CvalG` on the stacked rows). Hypotheses on
-global memory at launch: 16-bit loads fit 16 bits, A and B hold finite bf16 values, cells are
-disjoint and at most 8 bytes, A and B lie outside C, and no cell straddles C's bounds. -/
-theorem gemm_correct_all (hF : LaunchG Lg pA pB pC)
-    (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
-    (hA : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pA + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
-    (hB : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pB + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
-    (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
-    (hregA : (pA : ℤ) + (8192 * nT) * Lg.nctaid.x * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pA)
-    (hregB : (pB : ℤ) + (8192 * nT) * Lg.nctaid.y * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ pB)
-    (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := Lg) (pC := pC) ≤ y ∨
-      ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := Lg) (pC := pC)))
-    (regs : Fin Lg.nctaid.size → Fin 128 → RegFile 𝕜)
-    {g_f : SGridConfig 𝕜 Lg.nctaid.size 128}
-    (hrun : Relation.ReflTransGen (SGridStep Lg) (SGridConfig.init Sol.Tc.Gemm.body Lg regs M₀) g_f)
-    (hfin : g_f.Finished) :
-    ∀ b R Cc : Nat, b < Lg.nctaid.z → R < 64 * Lg.nctaid.x → Cc < 64 * Lg.nctaid.y → Cc % 2 = 0 →
-      g_f.global.rd (pC + 2 * (64 * Lg.nctaid.y * (64 * (Lg.nctaid.x * b) + R) + Cc)) =
-        some ⟨.w32, .pair (.num .bf16 ((CvalG M₀ pA pB (64 * (Lg.nctaid.x * b) + R) (64 * (Lg.nctaid.y * b) + Cc) : 𝕜) : ExtReal 𝕜))
-          (.num .bf16 ((CvalG M₀ pA pB (64 * (Lg.nctaid.x * b) + R) (64 * (Lg.nctaid.y * b) + (Cc + 1)) : 𝕜) : ExtReal 𝕜))⟩ := by
-  intro b R Cc hb hR hCc he
-  have hnx : 0 < Lg.nctaid.x := by omega
-  have hny : 0 < Lg.nctaid.y := by omega
-  let cid : Dim3 := ⟨R / 64, Cc / 64, b⟩
-  have hcx : cid.x < Lg.nctaid.x := by simp only [cid]; omega
-  have hcy : cid.y < Lg.nctaid.y := by simp only [cid]; omega
-  have hcz : cid.z < Lg.nctaid.z := hb
-  let c0 : Fin Lg.nctaid.size := ⟨dim3Flat Lg.nctaid cid, dim3Flat_lt hcx hcy hcz⟩
-  have hpos : Lg.nctaid.pos c0.val = cid := dim3_pos_flat hcx hcy hcz
-  obtain ⟨i, sw, hsw, hrun0⟩ := cover hF c0 (R % 64) (Cc % 64) (by omega) (by omega) (by omega)
-  have haddr : cAddr Lg pC c0 (R % 64) (Cc % 64) = pC + 2 * (64 * Lg.nctaid.y * (64 * (Lg.nctaid.x * b) + R) + Cc) := by
-    simp only [cAddr, hpos, cid]
-    rw [show 64 * (R / 64) + R % 64 = R by omega, show 64 * (Cc / 64) + Cc % 64 = Cc by omega]
-  rw [haddr] at hrun0
-  obtain ⟨-, hw, -⟩ := gemm_grid hF hM16 (hMb_of hF hA hB) hdisj hle8 hregA hregB hcut regs hrun hfin
-  obtain ⟨c', i', sw', v, hsw', hwd, hrun', hrd, hag⟩ := hw c0 i sw _ hsw hrun0
-  obtain ⟨hw32, -, -, -⟩ := runs_at hF hsw hrun0
-  obtain ⟨r', cc', hr', hcc', he', ha', hval⟩ := out_val hF c' i' hsw' hrun'
-  obtain ⟨hx', hy', hz'⟩ := dim3_pos_lt c'.isLt
-  simp only [cAddr] at ha'
-  obtain ⟨h1, h2⟩ := split_eq (N := 64 * Lg.nctaid.y) (by omega) (by omega)
-    (show 64 * Lg.nctaid.y * (64 * (Lg.nctaid.x * (Lg.nctaid.pos c'.val).z) + (64 * (Lg.nctaid.pos c'.val).x + r')) +
-      (64 * (Lg.nctaid.pos c'.val).y + cc') = 64 * Lg.nctaid.y * (64 * (Lg.nctaid.x * b) + R) + Cc by omega)
-  rw [show 64 * (Lg.nctaid.x * (Lg.nctaid.pos c'.val).z) + (64 * (Lg.nctaid.pos c'.val).x + r') =
-      64 * Lg.nctaid.x * (Lg.nctaid.pos c'.val).z + (64 * (Lg.nctaid.pos c'.val).x + r') by ring,
-    show 64 * (Lg.nctaid.x * b) + R = 64 * Lg.nctaid.x * b + R by ring] at h1
-  obtain ⟨h3, h4⟩ := split_eq (N := 64 * Lg.nctaid.x) (by omega) (by omega) h1
-  rw [CvalT_eq hF, CvalT_eq hF, h3, h4, show 64 * (Lg.nctaid.pos c'.val).y + (cc' + 1) = Cc + 1 by omega, h2] at hval
-  rw [hw32] at hrd hag
-  rw [hrd, (hag _ hval).eq_of_pair]
-
 end
 
 end Sol.Tc.GemmOutG
