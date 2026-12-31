@@ -451,7 +451,7 @@ How the proof differs from the full-tile one:
   each set of taken branches (`GemmTraceVE`). A thread follows the tail its
   own tests choose (`GemmGuardE.mvOf`).
 * **The stores.** Choice 0's tail takes all four branches; its 16 writes come in four blocks
-  (`GemmGridE.wb`), and every tail writes only the blocks it takes (`GemmGridWE`). Each write's
+  (`GemmGridE.wb`), and every tail writes only the blocks it takes (`GemmGridE.write_in`). Each write's
   address is C's cell of its row and column, and its branch test compares that row with `M` and
   that column's 8-aligned start with `N` (`GemmOutTabE.wOK`, checked for all 128 threads in
   the kernel checks). Each choice records the blocks it takes at fixed tail steps
@@ -481,8 +481,8 @@ Lean 4.34.1), then `tensorlean-async-reads.patch`, `tensorlean-cta-shared.patch`
 `tensorlean-fork.patch` at 1ea1404 already holds all three, so with it they are not applied again), then from `sol/`:
 `lake build Sol.Tc.KStep Sol.Tc.CtaTc Sol.Tc.GemmRun`. Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` one at a time
 (each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalib` fails by design. For the general launches build, for each K, `Sol.TcK<K>.GemmLit` and
-`GemmLitE` (4 to 10 minutes each, 5 to 6 GB), the trace stretches `GemmTr00` … and `GemmTrE00` … one at a time
-(1 to 3 minutes and up to 13.4 GB each), then `GemmChk` and `GemmChkE`, then `GemmMain`. The shared proofs
+`GemmLitE` (4 to 10 minutes each, 5 to 6 GB), the trace stretches `GemmTr00` … and `GemmTrE00` … (about
+2 minutes and 7 GB each: a stretch of 200 steps is checked 50 steps at a time, see `Tc/GemmStretch`), then `GemmChk` and `GemmChkE`, then `GemmMain`. The shared proofs
 (`Sol.Tc.GemmErrE` and what it imports) take about 5 minutes in all and need none of these.
 To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean`.
