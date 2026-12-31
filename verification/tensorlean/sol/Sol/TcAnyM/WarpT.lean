@@ -2,7 +2,7 @@ import Sol.TcAnyM.CtaT
 
 /-! # The warp step of the CTA, for T tiles
 
-The K = 512 `GemmInvG` over the T-tile trace: a warp's collective step (ldmatrix, mma, the barrier,
+The K = 512 `GemmWarpG` over the T-tile trace: a warp's collective step (ldmatrix, mma, the barrier,
 shfl) keeps the CTA invariant `GInvT`, with each collective's data obligation as a hypothesis. -/
 
 set_option linter.unusedSectionVars false

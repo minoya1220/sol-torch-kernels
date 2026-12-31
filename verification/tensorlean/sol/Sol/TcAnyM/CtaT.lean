@@ -3,7 +3,7 @@ import Sol.Tc.MemWin
 
 /-! # The CTA obligations for T tiles: barriers, the cluster barrier, the copies
 
-The K = 512 `GemmInvG` over the T-tile trace. -/
+The K = 512 `GemmCtaG` over the T-tile trace. -/
 
 set_option linter.unusedSectionVars false
 namespace Sol.TcAnyM.ThreadM
