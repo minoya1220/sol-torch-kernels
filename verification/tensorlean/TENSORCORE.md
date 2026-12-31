@@ -509,7 +509,7 @@ products. So the proofs are written once:
   derived too: the two traces write the same cells (`out_val`, `cover`) and read the same ones (`srcN_full`). The
   full-tile versions of the steps under it (`gemmCtaFull` and the thread, warp and CTA files) are gone.
 - `Tc/GemmRecG`, `GemmRecE`: how each table is recorded. `Tc/GemmKernelG`, `GemmKernelE`: the checks as tactics,
-  with checks over every place cut into runs of 1000 places to keep the kernel's memory small.
+  and the checks about every place of the trace are evaluated together, 200 places at a time.
 - `TcK192/`, `TcK256/`, `TcK512/`: the tables (`GemmLit`, `GemmLitE`), the trace stretches (`GemmTr*`, `GemmTrE*`), the
   checks (`GemmChk`, `GemmChkE`) and the four theorems with this K's numbers (`GemmMain`). The names are
   `Sol.TcK192.GemmOutG.gemm_correct` and so on; those of K = 256 are `Sol.Tc.GemmOutG.gemm_correct` and so on.

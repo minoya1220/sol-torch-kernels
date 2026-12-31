@@ -77,12 +77,16 @@ macro "keach" : tactic => `(tactic| (kcases <;> decide +kernel))
 /-- Checks `(List.range n).all p = true` in runs of `m`. -/
 macro "kchunk " m:num : tactic => `(tactic| (refine Sol.Tc.all_chunk $m ?_; keach))
 
+/-- The checks about every place, evaluated together. -/
+macro "gemm_places" : term => `(
+    fused 200 (578 * GK.nT + 965)
+    (L := [kpred% placesOK, kpred% ph7OK, kpred% stepsOK, kpred% ldPosOK, kpred% lwMono, kpred% phLow,
+      kpred% mmaPosOK, kpred% shflPosOK, kpred% ldPlOK, kpred% ph8OK, kpred% stvPlOK])
+    (by decide +kernel) (by keach))
+
 /-- The proof of `Checks`, from the checked stretches of the trace. -/
 macro "gemm_checks " s:term:max l:term:max : term => `(
-    have h := fused 200 (nEnd + 1)
-      (L := [kpred% placesOK, kpred% ph7OK, kpred% stepsOK, kpred% ldPosOK, kpred% lwMono, kpred% phLow,
-        kpred% mmaPosOK, kpred% shflPosOK, kpred% ldPlOK, kpred% ph8OK, kpred% stvPlOK])
-      (by decide +kernel) (by keach)
+    have h := gemm_places
     {
     stretch_ok := $s
     stretch_last := $l

@@ -15,11 +15,15 @@ theorem allPlaces_of [GK] [GKE] {P : Nat → Nat → Bool} (h : (List.range kE).
     (ht : ((List.range 16).all fun m => (List.range (lenV m)).all fun j => P m (kE + j)) = true) : allPlaces P = true :=
   Bool.and_eq_true_iff.mpr ⟨h, ht⟩
 
+/-- The checks about every place of the shared trace, evaluated together. -/
+macro "gemm_placesE" : term => `(
+    fused 200 (578 * GK.nT + 887)
+    (L := [kpred% placesOK, kpred% startOK, kpred% stepsOK, kpred% frOK, kpred% stvOK, kpred% tabChk])
+    (by decide +kernel) (by keach))
+
 /-- The proof of `ChecksE`, from the checked stretches of the edge tiles' shared trace. -/
 macro "gemm_checksE " s:term:max l:term:max : term => `(
-    have h := fused 200 kE
-      (L := [kpred% placesOK, kpred% startOK, kpred% stepsOK, kpred% frOK, kpred% stvOK, kpred% tabChk])
-      (by decide +kernel) (by keach)
+    have h := gemm_placesE
     {
     stretch_ok := $s
     stretch_last := $l
