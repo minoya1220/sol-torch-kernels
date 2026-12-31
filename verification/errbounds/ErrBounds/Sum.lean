@@ -20,6 +20,9 @@ namespace ErrBounds
 /-- `add` rounds every exact sum with relative error at most `u`. -/
 def RelAdd (u : ℝ) (add : ℝ → ℝ → ℝ) : Prop := ∀ a b, |add a b - (a + b)| ≤ u * |a + b|
 
+theorem RelAdd.zero {u : ℝ} {add : ℝ → ℝ → ℝ} (h : RelAdd u add) (a b : ℝ) :
+    |add a b - (a + b)| ≤ u * |a + b| + 0 := by simpa using h a b
+
 /-- `mul` rounds every exact product with relative error at most `u`, plus an absolute `η`
 for results in the subnormal range (`η = 2⁻¹⁵⁰` for float32 round to nearest). -/
 def RelMul (u η : ℝ) (mul : ℝ → ℝ → ℝ) : Prop := ∀ a b, |mul a b - a * b| ≤ u * |a * b| + η
@@ -36,22 +39,10 @@ variable {u : ℝ} {add : ℝ → ℝ → ℝ}
 `|s0| ≤ A`, then `add s x` is within `(q (1 + u) - 1)(A + |x|)` of `s0 + x`. -/
 theorem add_step (hu : 0 ≤ u) (ha : RelAdd u add) {s s0 A x q : ℝ} (hq : 1 ≤ q) (h0 : |s0| ≤ A)
     (h : |s - s0| ≤ (q - 1) * A) : |add s x - (s0 + x)| ≤ (q * (1 + u) - 1) * (A + |x|) := by
-  have hA : 0 ≤ A := (abs_nonneg _).trans h0
-  have hx := abs_nonneg x
-  have e0 := abs_nonneg (s - s0)
-  have he : |s - s0| ≤ (q - 1) * (A + |x|) :=
-    h.trans (mul_le_mul_of_nonneg_left (by linarith) (by linarith))
-  have t1 : |s + x| ≤ |s0 + x| + |s - s0| := by
-    calc |s + x| = |(s0 + x) + (s - s0)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have t2 : |s0 + x| ≤ A + |x| := (abs_add_le _ _).trans (by linarith)
-  have t3 : |add s x - (s0 + x)| ≤ |add s x - (s + x)| + |s - s0| := by
-    calc |add s x - (s0 + x)| = |(add s x - (s + x)) + (s - s0)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have t4 := ha s x
-  have t5 : u * |s + x| ≤ u * (A + |x|) + u * |s - s0| := by nlinarith
-  have t6 : u * |s - s0| ≤ u * ((q - 1) * (A + |x|)) := mul_le_mul_of_nonneg_left he hu
-  nlinarith
+  have he : |s + x - (s0 + x)| ≤ (q - 1) * (A + |x|) := by
+    rw [add_sub_add_right_eq_sub]
+    exact h.trans (mul_le_mul_of_nonneg_left (by linarith [abs_nonneg x]) (by linarith))
+  linarith [round_step (B := A + |x|) hu (ha.zero s x) he (by tri [h0, le_refl |x|])]
 
 /-- A serial chain of additions. -/
 theorem chain_err (hu : 0 ≤ u) (ha : RelAdd u add) :
@@ -59,16 +50,9 @@ theorem chain_err (hu : 0 ≤ u) (ha : RelAdd u add) :
       |xs.foldl add s - (s0 + xs.sum)| ≤ ((1 + u) ^ (j + xs.length) - 1) * (A + lsum abs xs)
   | [], s, s0, A, j, _, h => by simpa using h
   | x :: xs, s, s0, A, j, h0, h => by
-    have q1 := one_le_pow_of_nonneg hu j
-    have key := add_step hu ha (x := x) q1 h0 h
-    have h0' : |s0 + x| ≤ A + |x| := (abs_add_le _ _).trans (by linarith)
-    have := chain_err hu ha xs (add s x) (s0 + x) (A + |x|) (j + 1) h0' (by rw [pow_succ]; exact key)
-    simp only [List.foldl_cons, List.sum_cons, List.length_cons, lsum_cons]
-    have e1 : j + 1 + xs.length = j + (xs.length + 1) := by omega
-    rw [e1] at this
-    calc _ = |List.foldl add (add s x) xs - (s0 + x + xs.sum)| := by ring_nf
-      _ ≤ _ := this
-      _ = _ := by ring_nf
+    have := chain_err hu ha xs (add s x) (s0 + x) (A + |x|) (j + 1) ((abs_add_le _ _).trans (by linarith))
+      (by rw [pow_succ]; exact add_step hu ha (one_le_pow_of_nonneg hu j) h0 h)
+    simpa [add_assoc, add_comm 1] using this
 
 /-- The error of a plan's float sum. -/
 theorem fsum_err (hu : 0 ≤ u) (ha : RelAdd u add) :
@@ -79,45 +63,18 @@ theorem fsum_err (hu : 0 ≤ u) (ha : RelAdd u add) :
   | .node l r => by
     have hl := fsum_err hu ha l
     have hr := fsum_err hu ha r
-    set h := max l.height r.height
-    set q := (1 + u) ^ h
-    have q1 : 1 ≤ q := one_le_pow_of_nonneg hu h
-    have Al := lsum_nonneg (fun x => abs_nonneg x) l.elems
-    have Ar := lsum_nonneg (fun x => abs_nonneg x) r.elems
-    have hl' : |fsum add l - l.elems.sum| ≤ (q - 1) * lsum abs l.elems :=
-      hl.trans (mul_le_mul_of_nonneg_right (by linarith [pow_mono_of_nonneg hu (le_max_left l.height r.height)]) Al)
-    have hr' : |fsum add r - r.elems.sum| ≤ (q - 1) * lsum abs r.elems :=
-      hr.trans (mul_le_mul_of_nonneg_right (by linarith [pow_mono_of_nonneg hu (le_max_right l.height r.height)]) Ar)
-    have habs : ∀ ys : List ℝ, |ys.sum| ≤ lsum abs ys := by
-      intro ys
-      induction ys with
-      | nil => simp
-      | cons y ys ih => simp only [List.sum_cons, lsum_cons]; exact (abs_add_le _ _).trans (by linarith)
+    have q1 := one_le_pow_of_nonneg hu (max l.height r.height)
+    have Al := lsum_nonneg abs_nonneg l.elems
+    have Ar := lsum_nonneg abs_nonneg r.elems
+    have hl' := hl.trans (mul_le_mul_of_nonneg_right (sub_le_sub_right (pow_mono_of_nonneg hu (le_max_left _ r.height)) 1) Al)
+    have hr' := hr.trans (mul_le_mul_of_nonneg_right (sub_le_sub_right (pow_mono_of_nonneg hu (le_max_right l.height _)) 1) Ar)
     -- the two states together are within (q - 1)(Al + Ar) of the exact sum
     have hs : |(fsum add l + fsum add r) - (l.elems.sum + r.elems.sum)| ≤
-        (q - 1) * (lsum abs l.elems + lsum abs r.elems) := by
-      calc _ = |(fsum add l - l.elems.sum) + (fsum add r - r.elems.sum)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-        _ ≤ _ := by linarith
-    have h0 : |l.elems.sum + r.elems.sum| ≤ lsum abs l.elems + lsum abs r.elems :=
-      (abs_add_le _ _).trans (by linarith [habs l.elems, habs r.elems])
-    have hadd := ha (fsum add l) (fsum add r)
-    simp only [Plan.elems_node, List.sum_append, lsum_append, Plan.height_node, fsum]
-    rw [pow_succ]
-    have t1 : |fsum add l + fsum add r| ≤ (lsum abs l.elems + lsum abs r.elems) +
-        |(fsum add l + fsum add r) - (l.elems.sum + r.elems.sum)| := by
-      calc _ = |(l.elems.sum + r.elems.sum) + ((fsum add l + fsum add r) - (l.elems.sum + r.elems.sum))| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-        _ ≤ _ := by linarith
-    have t3 : |add (fsum add l) (fsum add r) - (l.elems.sum + r.elems.sum)| ≤
-        |add (fsum add l) (fsum add r) - (fsum add l + fsum add r)| +
-        |(fsum add l + fsum add r) - (l.elems.sum + r.elems.sum)| := by
-      calc _ = |(add (fsum add l) (fsum add r) - (fsum add l + fsum add r)) +
-          ((fsum add l + fsum add r) - (l.elems.sum + r.elems.sum))| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    have t5 : u * |fsum add l + fsum add r| ≤ u * (lsum abs l.elems + lsum abs r.elems) +
-        u * ((q - 1) * (lsum abs l.elems + lsum abs r.elems)) := by nlinarith
-    nlinarith
+        ((1 + u) ^ max l.height r.height - 1) * (lsum abs l.elems + lsum abs r.elems) := by tri [hl', hr']
+    have := round_step (B := lsum abs l.elems + lsum abs r.elems) hu (ha.zero (fsum add l) (fsum add r)) hs
+      (by tri [abs_sum_le l.elems, abs_sum_le r.elems])
+    simp only [Plan.elems_node, List.sum_append, lsum_append, Plan.height_node, fsum, pow_succ]
+    linarith
 
 /-- The mean's finish: `mul s r` with `r` the computed `1 / n`, correctly rounded. -/
 theorem fmean_err (hu : 0 ≤ u) (ha : RelAdd u add) {η : ℝ} {mul : ℝ → ℝ → ℝ} (hm : RelMul u η mul)
@@ -130,42 +87,18 @@ theorem fmean_err (hu : 0 ≤ u) (ha : RelAdd u add) {η : ℝ} {mul : ℝ → �
   set s := fsum add P
   have q1 : 1 ≤ q := one_le_pow_of_nonneg hu _
   have hA : 0 ≤ A := lsum_nonneg (fun x => abs_nonneg x) _
-  have habs : |S| ≤ A := by
-    have : ∀ ys : List ℝ, |ys.sum| ≤ lsum abs ys := by
-      intro ys
-      induction ys with
-      | nil => simp
-      | cons y ys ih => simp only [List.sum_cons, lsum_cons]; exact (abs_add_le _ _).trans (by linarith)
-    exact this _
-  have hn' : 0 < 1 / n := by positivity
+  have habs : |S| ≤ A := abs_sum_le _
   have hr1 : |r| ≤ (1 + u) / n := by
-    have : |r| ≤ |1 / n| + |r - 1 / n| := by
-      calc |r| = |1 / n + (r - 1 / n)| := by ring_nf
-        _ ≤ _ := abs_add_le _ _
-    rw [abs_of_pos hn'] at this
-    calc |r| ≤ 1 / n + u / n := by linarith
-      _ = _ := by ring
+    have := abs_le_of_sub hr
+    rw [abs_of_pos (by positivity : 0 < 1 / n)] at this
+    rwa [add_div]
   -- s r against S / n
   have hsr : |s * r - S / n| ≤ (q * (1 + u) - 1) * (A / n) := by
     have e : s * r - S / n = (s - S) * r + S * (r - 1 / n) := by ring
-    have b1 : |(s - S) * r| ≤ (q - 1) * A * ((1 + u) / n) := by
-      rw [abs_mul]; exact mul_le_mul hs hr1 (abs_nonneg _) (by nlinarith)
-    have b2 : |S * (r - 1 / n)| ≤ A * (u / n) := by
-      rw [abs_mul]; exact mul_le_mul habs hr (abs_nonneg _) hA
-    rw [e]
-    calc _ ≤ |(s - S) * r| + |S * (r - 1 / n)| := abs_add_le _ _
-      _ ≤ (q - 1) * A * ((1 + u) / n) + A * (u / n) := by linarith
-      _ = _ := by ring
-  have hm1 := hm s r
-  have t1 : |s * r| ≤ A / n + |s * r - S / n| := by
-    have : |S / n| ≤ A / n := by rw [abs_div, abs_of_pos hn]; exact div_le_div_of_nonneg_right habs hn.le
-    calc |s * r| = |S / n + (s * r - S / n)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-      _ ≤ _ := by linarith
-  have t3 : |mul s r - S / n| ≤ |mul s r - s * r| + |s * r - S / n| := by
-    calc _ = |(mul s r - s * r) + (s * r - S / n)| := by ring_nf
-      _ ≤ _ := abs_add_le _ _
-  have hAn : 0 ≤ A / n := by positivity
-  have t5 : u * |s * r| ≤ u * (A / n) + u * ((q * (1 + u) - 1) * (A / n)) := by nlinarith
+    have b : (q - 1) * A * ((1 + u) / n) + A * (u / n) = (q * (1 + u) - 1) * (A / n) := by ring
+    rw [e, ← b]
+    exact (abs_add_le _ _).trans (add_le_add (abs_mul_le hs hr1) (abs_mul_le habs hr))
+  have := round_step hu (hm s r) hsr
+    (show |S / n| ≤ A / n by rw [abs_div, abs_of_pos hn]; exact div_le_div_of_nonneg_right habs hn.le)
   rw [pow_add]
-  nlinarith
+  linarith
