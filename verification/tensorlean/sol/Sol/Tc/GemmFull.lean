@@ -165,6 +165,6 @@ theorem gemm_grid (hF : LaunchG Lg pA pB pC)
     have := hf c i' sw' _ hsw' hr'
     rw [(w_all_facts hsw').1] at this
     rw [(Sol.Tc.GemmGridE.runs_at (launchE_of hF) hsw hr).1]
-    convert this using 2 <;> simp only [Sol.Tc.GemmOutE.cAddrE, cAddr] <;> ring
+    convert this using 2 <;> simp only [Sol.Tc.GemmOutE.cAddrE, cAddr] <;> ring_nf
 
 end Sol.Tc.GemmGridG
