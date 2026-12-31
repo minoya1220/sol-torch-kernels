@@ -26,6 +26,19 @@ theorem all_chunk (m : Nat) [NeZero m] {n : Nat} {p : Nat → Bool}
     (List.mem_range'_1.mpr ⟨Nat.mul_div_le k m, by have := Nat.div_add_mod k m; have := Nat.mod_lt k hm; omega⟩)
   simpa [Nat.not_le.mpr hk] using this
 
+/-- A check of a list, from checks of `s` items at a time. -/
+theorem all_parts {α : Type} (s : Nat) [NeZero s] {l : List α} {f : α → Bool} {n : Nat} (hn : (l.length ≤ s * n))
+    (h : ∀ j < n, ((l.drop (s * j)).take s).all f = true) : l.all f = true := by
+  refine List.all_eq_true.mpr fun x hx => ?_
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hx
+  have hs : 0 < s := Nat.pos_of_ne_zero (NeZero.ne s)
+  have hj : i / s < n := Nat.div_lt_of_lt_mul (hi.trans_le hn)
+  have hm := Nat.div_add_mod i s
+  refine List.all_eq_true.mp (h _ hj) _ (List.mem_iff_getElem.mpr ⟨i % s, ?_, ?_⟩)
+  · simp only [List.length_take, List.length_drop]
+    have := Nat.mod_lt i hs; omega
+  · simp only [List.getElem_take, List.getElem_drop, hm]
+
 /-- The checks `(List.range q.1).all q.2` of `L`, on places `m c` to `m c + m - 1`. -/
 def fusedAt (L : List (Nat × (Nat → Bool))) (m c : Nat) : Bool :=
   L.all fun q => (List.range' (m * c) m).all fun k => decide (q.1 ≤ k) || q.2 k
@@ -145,7 +158,7 @@ macro "gemm_checks " s:term:max l:term:max : term => `(
     epi_wrOK_ok := by keach
     grid_ok := fun a ha =>
       ⟨wrOK_of hw1 hw2 hw3 hw4 (by keach) a ha, by revert a; keach⟩
-    outPart_ok := by keach
+    outPart_ok := by kcases <;> (unfold outPart; exact all_parts 4 (n := 4) (by decide +kernel) (by keach))
     placesOK_ok := h.1
     ph7OK_ok := h.2.1
     lateOK_ok := by decide +kernel

@@ -31,7 +31,7 @@ macro "gemm_checksE " s:term:max l:term:max : term => `(
     ck_zero := by decide +kernel
     tail_ok := by keach
     th_ok := by keach
-    outPart_ok := by keach
+    outPart_ok := by kcases <;> (unfold outPartE; exact all_parts 4 (n := 4) (by decide +kernel) (by keach))
     lenV_le := by keach
     ldmL_eq := rfl
     mmaL_eq := rfl
