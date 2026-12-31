@@ -11,7 +11,7 @@ kernel stores, as a term in the input elements). Then
 
 adds these theorems to the file's namespace, each checked by the Lean kernel:
 
-* `ut_congr`, for each value function: its value depends only on its operands' values;
+* `ut_congr`, for each value function `ut` (or each lane's): its value depends only on its operands' values;
 * `pathsOk`: the kernel's runs match the template's records, each field by `decide`;
 * `every_element`: the template's theorem with this `body` and these value functions filled in. Its
   statement is the template's, without the two hypotheses that the lemmas above prove.
@@ -39,7 +39,8 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* : command => do
   let ns ← getCurrNamespace
   let paths := ns ++ `pathsOk
   let main := ns ++ `every_element
-  liftTermElabM <| withOptions (fun o => maxRecDepth.set (maxHeartbeats.set o 4000000) 100000) do
+  let limits (c : Core.Context) := { c with maxHeartbeats := 0, maxRecDepth := 100000, options := maxHeartbeats.set c.options 0 }
+  liftTermElabM <| withTheReader Core.Context limits do
     let tmplName ← realizeGlobalConstNoOverloadWithInfo tmpl
     let body : Expr := Lean.mkConst (ns ++ `body)
     let vals : Array Expr := vals.map fun (v : TSyntax `ident) => Lean.mkConst (ns ++ v.getId)
@@ -56,13 +57,14 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* : command => do
       addTheorem paths (fill (← inferType hP)) (← `(tactic| (constructor <;> decide +kernel)))
       for x in hyps do
         let ty ← inferType x
-        let some u := if ty.isApp then vars.idxOf? ty.appArg! else none | continue
-        unless x != hP && ty.getAppFn.constName?.any (·.getString!.endsWith "Congr") do continue
-        -- `x : UCongr 𝕜 u`, with `𝕜` and its instances generic
+        let isCongr := (ty.find? fun e => e.constName?.any (·.getString!.endsWith "Congr")).isSome
+        unless x != hP && isCongr do continue
+        -- `x : UCongr 𝕜 u`, or `x : ∀ j, UCongr 𝕜 (u j)` for one function per lane, with `𝕜` and its instances generic
+        let some u := vars.findIdx? fun v => ty.containsFVar v.fvarId! | throwError "{ty} is about no value function"
         let scalars := xs.filter fun y => ty.containsFVar y.fvarId! && !vars.contains y
         let name := (#[body] ++ vals)[u]!.constName!.appendAfter "_congr"
         let id := mkIdent (#[body] ++ vals)[u]!.constName!
-        addTheorem name (← mkForallFVars scalars (fill ty)) (← `(tactic| (intros; unfold $id; value_congr)))
+        addTheorem name (← mkForallFVars scalars (fill ty)) (← `(tactic| (intros; unfold $id; try split) <;> value_congr))
         old := old.push x
         new := new.push (mkAppN (Lean.mkConst name) scalars)
       let rest := xs.filter (!old.contains ·)
