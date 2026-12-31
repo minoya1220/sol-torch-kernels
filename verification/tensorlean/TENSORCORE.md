@@ -498,15 +498,16 @@ barriers, `nT + 2` commits, `8 nT` copies, `16 nT + 4` `ldmatrix`. Each output i
 products. So the proofs are written once:
 
 - `Tc/GemmRunG`: the class `GK`, what the proofs are given for one K: `nT`, K, and tables recorded from one run.
-- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 57
+- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 59
   checked facts. The other `Tc/Gemm*G` prove everything from `[GK] [Checks]` and contain no trace check, so a change
   in a proof re-runs none.
 - `Tc/GemmRunE`, `GemmDefsE`, `GemmChecksE`, `Gemm*E`: the same for edge tiles, with `GKE` and `ChecksE`.
-- `Tc/GemmFull`: exactness for full tiles. A launch of full tiles is a launch with `M = 64 m` and `N = 64 n`, so
+- `Tc/GemmFull`: full tiles from edge tiles. A launch of full tiles is a launch with `M = 64 m` and `N = 64 n`, so
   `gemm_correct_all` is `gemm_correctE_all` at those sizes. `gemm_tol` keeps its own proof, because its statement is
-  about the writes `W_all` of the full-tile trace. That trace is still recorded and checked step by step. What is no
-  longer proved on its own is that a run follows it: the proof about runs is the edge-tile one, on the edge-tile
-  trace, so for full tiles the error bound for the writes a run makes is `gemm_tolE` at `M = 64 m`, `N = 64 n`.
+  about the writes `W_all` of the full-tile trace. `GemmGridG.gemm_grid` ties those writes to a run: after it, each
+  write's cell holds the value the write records, and every other cell is as it was. It has the statement it had, and is
+  derived too: the two traces write the same cells (`out_val`, `cover`) and read the same ones (`srcN_full`). The
+  full-tile versions of the steps under it (`gemmCtaFull` and the thread, warp and CTA files) are gone.
 - `Tc/GemmRecG`, `GemmRecE`: how each table is recorded. `Tc/GemmKernelG`, `GemmKernelE`: the checks as tactics,
   with checks over every place cut into runs of 1000 places to keep the kernel's memory small.
 - `TcK192/`, `TcK256/`, `TcK512/`: the tables (`GemmLit`, `GemmLitE`), the trace stretches (`GemmTr*`, `GemmTrE*`), the
