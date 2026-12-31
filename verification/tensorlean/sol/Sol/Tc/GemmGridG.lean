@@ -1,7 +1,4 @@
-import Sol.Tc.GemmGridP0G
-import Sol.Tc.GemmGridP1G
-import Sol.Tc.GemmGridP2G
-import Sol.Tc.GemmGridP3G
+import Sol.Tc.GemmGridDefG
 
 /-! # The GEMM launch's grid theorem
 

@@ -30,7 +30,7 @@ theorem base_nonneg {a : Nat → Int} (ha : InB Bd a) : 0 ≤ eval a baseAP ∧ 
   have h2 := (ha 2).1; have h3 := (ha 3).1; have h7 := (ha 7).1
   simp only [baseAP, baseBP, mP, nP, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_atom,
     Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_const]
-  constructor <;> nlinarith
+  constructor <;> push_cast <;> positivity
 
 /-- A copy's source: its tile's base plus the table's offset. -/
 theorem srcT_eq {a : Nat → Int} (ha : InB Bd a) {t i : Nat} (ht : t < 128) (hi : i < (8 * nT)) :
@@ -246,7 +246,9 @@ theorem foldl_congr' {α β : Type} {f g : α → β → α} : ∀ (l : List β)
     exact foldl_congr' l _ (fun acc y hy => h acc y (by simp [hy]))
 
 theorem base_eq {x b ch : Nat} (h1 : b ≤ x) (h2 : (x - b) % 2 = 0) (h3 : (x - b) / 2 % (64 * nT) = 16 * ch) :
-    x = b + 2 * ((64 * nT) * ((x - b) / 2 / (64 * nT)) + 16 * ch) := by omega
+    x = b + 2 * ((64 * nT) * ((x - b) / 2 / (64 * nT)) + 16 * ch) := by
+  have := Nat.div_add_mod ((x - b) / 2) (64 * nT)
+  omega
 
 /-- An `mma`'s product: row `RA + r` of the CTA's A tile against row `RB + cc + 8 bo` of its B tile,
 over the 16 columns of its k-chunk. -/
@@ -279,7 +281,7 @@ theorem prod_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha 
     hia, hib, rowAddr_eq (aOf L c) hla (by omega), rowAddr_eq (aOf L c) hlb (by omega), hia, hib]
   simp only [if_true, Bool.false_eq_true, if_false]
   simp only [Aval, Bval]
-  have hch : 16 * chunk s n < (64 * nT) := by rw [← a3]; exact Nat.mod_lt _ (by omega)
+  have hch : 16 * chunk s n < (64 * nT) := by rw [← a3]; exact Nat.mod_lt _ (by have := nT_ge; omega)
   generalize (rowLoc (ldI sa na) (32 * (i.val / 32))).2 = oa at a2 a3 ⊢
   generalize (rowLoc (ldI sb nb) (32 * (i.val / 32))).2 = ob at b2 b3 ⊢
   generalize aBase (aOf L c) = a0
@@ -287,10 +289,14 @@ theorem prod_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha 
   generalize chunk s n = ch at hch a3 b3 ⊢
   rw [show a0 + oa +
       2 * ((64 * nT) * roA (8 * (idxA r k / 2) + laneA r k / 4) + coA (8 * (idxA r k / 2) + laneA r k / 4)) +
-      2 * (2 * (laneA r k % 4) + idxA r k % 2) = a0 + 2 * ((64 * nT) * (oa / 2 / (64 * nT) + r) + (16 * ch + k)) by rw [ra]; omega]
+      2 * (2 * (laneA r k % 4) + idxA r k % 2) = a0 + 2 * ((64 * nT) * (oa / 2 / (64 * nT) + r) + (16 * ch + k)) by
+        have := Nat.div_add_mod (oa / 2) (64 * nT)
+        rw [ra, Nat.mul_add (64 * nT) (oa / 2 / (64 * nT))]; omega]
   rw [show b0 + ob +
       2 * ((64 * nT) * roB (8 * (bo + idxB k cc / 2) + laneB k cc / 4) + coB (8 * (bo + idxB k cc / 2) + laneB k cc / 4)) +
       2 * (2 * (laneB k cc % 4) + idxB k cc % 2) = b0 + 2 * ((64 * nT) * (ob / 2 / (64 * nT) + cc + 8 * bo) + (16 * ch + k)) by
-    rw [rb]; omega]
+    have := Nat.div_add_mod (ob / 2) (64 * nT)
+    rw [rb, Nat.add_assoc (ob / 2 / (64 * nT)), Nat.mul_add (64 * nT) (ob / 2 / (64 * nT))]
+    rw [show 64 * nT * (cc + 8 * bo) = 64 * nT * (8 * bo + cc) by ring] at *; omega]
 
 end Sol.Tc.GemmFragG

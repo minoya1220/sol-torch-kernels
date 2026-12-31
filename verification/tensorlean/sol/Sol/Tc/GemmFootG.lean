@@ -108,9 +108,9 @@ theorem stv_bound {k : Nat} {s : TSt} (hs : gemmS k = some s) {gi : GInstr} {res
     omega
   obtain ⟨h8, h31, h54, h74⟩ := stvAt_ok
   rcases hk4 with rfl | rfl | rfl | rfl
-  · exact stv_of h8 hs hc hie
-  · exact stv_of h31 hs hc hie
-  · exact stv_of h54 hs hc hie
-  · exact stv_of h74 hs hc hie
+  · exact stv_of (by decide) h8 hs hc hie
+  · exact stv_of (by decide) h31 hs hc hie
+  · exact stv_of (by decide) h54 hs hc hie
+  · exact stv_of (by decide) h74 hs hc hie
 
 end Sol.Tc.GemmFootG

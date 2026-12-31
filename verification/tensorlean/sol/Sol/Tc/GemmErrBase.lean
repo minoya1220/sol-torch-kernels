@@ -24,7 +24,7 @@ open Sol.Tc.GemmOutG (leaves)
 set_option linter.unusedSectionVars false
 open Checks
 
-variable [GK] [Checks]
+variable [Sol.Tc.GemmRunG.GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜] [Spec.Transcendental 𝕜]
 
