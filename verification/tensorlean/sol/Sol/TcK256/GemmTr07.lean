@@ -1,8 +1,10 @@
 import Sol.TcK256.GemmLit
-open Sol.Tc Sol.Tc.SymTc Sol.Tc.GemmRunG
+import Sol.Tc.GemmStretch
 
-set_option maxHeartbeats 0 in
-set_option maxRecDepth 100000 in
-/-- Steps 1400 to 1600 of the trace. -/
-theorem Sol.TcK256.stretch_07 : stretchTabOK Gemm.body iex decAllG ginfo 200 (ck 7) (ck 8) (tab 7) = true := by
-  decide +kernel
+-- steps 1400 to 1600 of the trace
+namespace Sol.TcK256
+open Sol.Tc Sol.Tc.GemmRunG
+
+trace_stretch decAllG (ck 8) 7 200
+
+end Sol.TcK256

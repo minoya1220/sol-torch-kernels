@@ -36,6 +36,6 @@ namespace Sol.TcK512
 
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 100000 in
-instance : ChecksE := gemm_checksE (by kcases; exacts [stretchE_00, stretchE_01, stretchE_02, stretchE_03, stretchE_04, stretchE_05, stretchE_06, stretchE_07, stretchE_08, stretchE_09, stretchE_10, stretchE_11, stretchE_12, stretchE_13, stretchE_14, stretchE_15, stretchE_16, stretchE_17, stretchE_18, stretchE_19, stretchE_20, stretchE_21, stretchE_22, stretchE_23, stretchE_24, stretchE_25, stretchE_26]) stretchE_27
+instance : ChecksE := gemm_checksE (by kcases; exacts [E.stretch_00, E.stretch_01, E.stretch_02, E.stretch_03, E.stretch_04, E.stretch_05, E.stretch_06, E.stretch_07, E.stretch_08, E.stretch_09, E.stretch_10, E.stretch_11, E.stretch_12, E.stretch_13, E.stretch_14, E.stretch_15, E.stretch_16, E.stretch_17, E.stretch_18, E.stretch_19, E.stretch_20, E.stretch_21, E.stretch_22, E.stretch_23, E.stretch_24, E.stretch_25, E.stretch_26]) E.stretch_27
 
 end Sol.TcK512

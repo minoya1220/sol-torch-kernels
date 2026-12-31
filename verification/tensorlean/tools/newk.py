@@ -4,9 +4,8 @@
 K is a multiple of 64, 192 <= K <= 512 (at 64 and 128 the loop's last fragment prefetch reads a stage that no
 copy wrote, and the proof's ldmatrix table needs a copy for every row it reads). The proofs are shared
 (`Sol/Tc/Gemm*G`, `Gemm*E`); a K only has its recorded traces, the kernel checks on them and the final theorems.
-Then build the files one at a time: a trace stretch can take 13 GB. A file that exists is left alone unless
-FORCE=1. Two were changed by hand: `TcK512/GemmTr27` checks the last stretch in two halves, because it does not
-fit in 15 GB at once, and `TcK256/GemmMain` keeps the names these theorems had first (`Sol.Tc.GemmOutG.gemm_correct`).
+A file that exists is left alone unless FORCE=1. One was changed by hand: `TcK256/GemmMain` keeps the names
+these theorems had first (`Sol.Tc.GemmOutG.gemm_correct`).
 """
 import os, re, sys
 
@@ -74,16 +73,19 @@ def stretches(e, steps, what):
     for j in range(N + 1):
         m, b = (200, f'(ck {j+1})') if j < N else (r, f'cEndL{g}')
         write(f'GemmTr{e}{j:02d}', f'''import {ns}.GemmLit{e}
-open Sol.Tc Sol.Tc.SymTc Sol.Tc.GemmRun{g}
+import Sol.Tc.GemmStretch
 
-set_option maxHeartbeats 0 in
-set_option maxRecDepth 100000 in
-/-- Steps {200*j} to {min(200*j+200, steps)} of the {what}. -/
-theorem {ns}.stretch{e}_{j:02d} : stretchTabOK Gemm.body iex decAll{g} ginfo {m} (ck {j}) {b} (tab {j}) = true := by
-  decide +kernel
+-- steps {200*j} to {min(200*j+200, steps)} of the {what}
+namespace {ns}{'.E' if e else ''}
+open Sol.Tc Sol.Tc.GemmRun{g}
+
+trace_stretch decAll{g} {b} {j} {m}
+
+end {ns}{'.E' if e else ''}
 ''')
     imp = '\n'.join(f'import {ns}.GemmTr{e}{j:02d}' for j in range(N + 1))
-    names = ', '.join(f'stretch{e}_{j:02d}' for j in range(N))
+    q = 'E.' if e else ''
+    names = ', '.join(f'{q}stretch_{j:02d}' for j in range(N))
     write(f'GemmChk{e}', f'''import Sol.Tc.GemmKernel{g}
 {imp}
 
@@ -95,7 +97,7 @@ namespace {ns}
 
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 100000 in
-instance : Checks{e} := gemm_checks{e} (by kcases; exacts [{names}]) stretch{e}_{N:02d}
+instance : Checks{e} := gemm_checks{e} (by kcases; exacts [{names}]) {q}stretch_{N:02d}
 
 end {ns}
 ''')

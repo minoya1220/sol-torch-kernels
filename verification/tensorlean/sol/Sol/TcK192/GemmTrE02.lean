@@ -1,8 +1,10 @@
 import Sol.TcK192.GemmLitE
-open Sol.Tc Sol.Tc.SymTc Sol.Tc.GemmRunE
+import Sol.Tc.GemmStretch
 
-set_option maxHeartbeats 0 in
-set_option maxRecDepth 100000 in
-/-- Steps 400 to 600 of the edge tiles' shared trace. -/
-theorem Sol.TcK192.stretchE_02 : stretchTabOK Gemm.body iex decAllE ginfo 200 (ck 2) (ck 3) (tab 2) = true := by
-  decide +kernel
+-- steps 400 to 600 of the edge tiles' shared trace
+namespace Sol.TcK192.E
+open Sol.Tc Sol.Tc.GemmRunE
+
+trace_stretch decAllE (ck 3) 2 200
+
+end Sol.TcK192.E
