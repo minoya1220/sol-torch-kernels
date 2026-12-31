@@ -1,12 +1,13 @@
 import Sol.MeanTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row mean proof (fails by design)
 
 Two broken copies of the `mean` kernel. Each theorem below is the output-term check the proof relies
-on, run on the broken kernel; each is false, so this module fails to build. `mean_mut_mul.ptx`
+on, run on the broken kernel; each is false, so this module fails to build. `bodyMul`
 replaces the final `mul.f32` by a `mov` (line 423: the sum is stored, not the mean), and
-`mean_mut_rcp.ptx` computes the reciprocal with `rcp.approx.f32` instead of `rcp.rn.f32` (line 422).
+`bodyRcp` computes the reciprocal with `rcp.approx.f32` instead of `rcp.rn.f32` (line 422).
 -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend Sol.WarpEnv2
@@ -15,8 +16,8 @@ namespace Sol.MeanCalib
 
 open Sol.Mean
 
-def bodyMul : Stmt := stmt_of% (include_str "mean_mut_mul.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
-def bodyRcp : Stmt := stmt_of% (include_str "mean_mut_rcp.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyMul : Stmt := stmt_of% (mutate (include_str "red128_mean.ptx") 423 "mul.f32 \t%r32, %r182, %r31" "mov.b32 \t%r32, %r31") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyRcp : Stmt := stmt_of% (mutate (include_str "red128_mean.ptx") 422 "rcp.rn.f32" "rcp.approx.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], none⟩ b).map (·.2.stgs)).getD []
 

@@ -1,12 +1,13 @@
 import Sol.VarTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row variance proof (fails by design)
 
 Two broken copies of the `var` kernel. Each theorem below is a check the proof relies on, run on
-the broken kernel; each is false, so this module fails to build. `var_mut_upd.ptx` multiplies
+the broken kernel; each is false, so this module fails to build. `bodyUpd` multiplies
 instead of dividing in one Welford update (line 182: `m + d * n` for `m + d / n`), so `calib_upd`
-(the per-lane states match `specP` on all 256 threads) is false. `var_mut_corr.ptx` adds the
+(the per-lane states match `specP` on all 256 threads) is false. `bodyCorr` adds the
 correction instead of subtracting it (line 373), so `calib_corr` (the output's term) is false.
 -/
 
@@ -17,8 +18,8 @@ namespace Sol.VarCalib
 open Sol.Var Sol.VarTpl
 open Sol.RowSum (foldC3)
 
-def bodyUpd : Stmt := stmt_of% (include_str "var_mut_upd.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
-def bodyCorr : Stmt := stmt_of% (include_str "var_mut_corr.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyUpd : Stmt := stmt_of% (mutate (include_str "red128_var.ptx") 182 "div.rn.f32" "mul.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyCorr : Stmt := stmt_of% (mutate (include_str "red128_var.ptx") 373 "sub.f32" "add.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 

@@ -1,11 +1,12 @@
 import Sol.Cmp16AOps
+import Sol.Mutate
 
 /-!
 # Build calibration for the 16-bit comparison proofs with the first input broadcast (fails by design)
 
 Three checks of `PathsOk` that are false, so this module fails to build: the bf16 eq kernel against
-the ne comparison; `cmp16_eq_bc01_mut_pack.ptx`, the bf16 eq kernel with the first word's last byte
-permute selector changed from 0x5410 to 0x1054 (the word's halves swapped); `cmp16_eq_bc01_mut_tail.ptx`,
+the ne comparison; `bodyPack`, the bf16 eq kernel with the first word's last byte
+permute selector changed from 0x5410 to 0x1054 (the word's halves swapped); `bodyTail`,
 the bf16 eq kernel with the tail's second byte stored one byte too far.
 -/
 
@@ -14,8 +15,8 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.Cmp16ACalib
 open Sol.Cmp16A
 
-def bodyPack : Stmt := stmt_of% (include_str "cmp16_eq_bc01_mut_pack.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (include_str "cmp16_eq_bc01_mut_tail.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def bodyPack : Stmt := stmt_of% (mutate (include_str "cmp_eq_bf16_bc01.ptx") 120 "%r26, %r22, %r25, 0x5410U" "%r26, %r22, %r25, 0x1054U") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def bodyTail : Stmt := stmt_of% (mutate (include_str "cmp_eq_bf16_bc01.ptx") 155 "[%rd8+1], %rs7" "[%rd8+2], %rs7") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
 set_option maxRecDepth 100000
 

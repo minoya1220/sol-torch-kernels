@@ -1,12 +1,13 @@
 import Sol.SMTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row standard-deviation-and-mean proof (fails by design)
 
 Two broken copies of the `std_mean` kernel. Each theorem below is a check the proof relies on, run
-on the broken kernel; each is false, so this module fails to build. `sm_mut_sum.ptx` subtracts an
+on the broken kernel; each is false, so this module fails to build. `bodySum` subtracts an
 element from the plain sum instead of adding it (line 190), so `calib_sum` (the per-lane states
-match `specP` on all 256 threads) is false. `sm_mut_sqrt.ptx` drops the square root (line 417,
+match `specP` on all 256 threads) is false. `bodySqrt` drops the square root (line 417,
 `sqrt.rn.f32` becomes `mov.b32`), so `calib_sqrt` (the first output's term) is false.
 -/
 
@@ -17,8 +18,8 @@ namespace Sol.SMCalib
 open Sol.SM Sol.VMTpl
 open Sol.RowSum (foldC3)
 
-def bodySum : Stmt := stmt_of% (include_str "sm_mut_sum.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
-def bodySqrt : Stmt := stmt_of% (include_str "sm_mut_sqrt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
+def bodySum : Stmt := stmt_of% (mutate (include_str "red128_std_mean.ptx") 190 "add.f32" "sub.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
+def bodySqrt : Stmt := stmt_of% (mutate (include_str "red128_std_mean.ptx") 417 "sqrt.rn.f32" "mov.b32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 

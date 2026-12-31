@@ -1,5 +1,6 @@
 import Sol.BcAddF32
 import Sol.BcSubF32
+import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
 /-! Calibration of the fp32 broadcast proof: the per-kernel checks it rests on must fail on
@@ -9,8 +10,8 @@ kernel paired with add's value functions. Every `theorem` below must fail to bui
 namespace Sol.F32BCalib
 open Sol.F32B Sol.F32B.N
 
-def mutLane : Stmt := stmt_of% (include_str "add_f32_bc10_mut_lane.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def mutTail : Stmt := stmt_of% (include_str "add_f32_bc10_mut_tail.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def mutLane : Stmt := stmt_of% (mutate (include_str "add_f32_bc10.ptx") 105 "[%rd30], {%r40, %r41, %r44, %r45}" "[%rd30], {%r41, %r40, %r44, %r45}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def mutTail : Stmt := stmt_of% (mutate (include_str "add_f32_bc10.ptx") 115 "%r22, [%rd2]" "%r22, [%rd2+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
 #eval F32.checkRun (runWith Sol.BcAddF32.body vecTbl) (vecW Sol.BcAddF32.vf) vecR vecB vecG
 #eval F32.checkRun (runWith mutLane vecTbl) (vecW Sol.BcAddF32.vf) vecR vecB vecG

@@ -1,14 +1,15 @@
 import Sol.AGTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row argmax proof (fails by design)
 
 Three broken copies of the kernel. Each theorem below is the check `Sol.AG.lets_ok` (every named
 value of the run is the merge of the right states at all 256 lanes), run on a broken kernel; each
-is false, so this module fails to build. `ag_mut_ilt.ptx` compares the indices with `setp.gt.s32`
+is false, so this module fails to build. `bodyIlt` compares the indices with `setp.gt.s32`
 instead of `setp.lt.s32` in the first warp butterfly (line 301), so ties go to the larger index.
-`ag_mut_fgt.ptx` compares the values with `setp.lt.f32` instead of `setp.gt.f32` in slot 0's
-step (line 186). `ag_mut_sel.ptx` swaps the index `selp`'s operands in the first warp butterfly
+`bodyFgt` compares the values with `setp.lt.f32` instead of `setp.gt.f32` in slot 0's
+step (line 186). `bodySel` swaps the index `selp`'s operands in the first warp butterfly
 (line 311), so the index no longer follows the value.
 -/
 
@@ -19,9 +20,9 @@ namespace Sol.AGCalib
 open Sol.AG
 open Sol.RowSum (foldC3)
 
-def bodyIlt : Stmt := stmt_of% (include_str "ag_mut_ilt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
-def bodyFgt : Stmt := stmt_of% (include_str "ag_mut_fgt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
-def bodySel : Stmt := stmt_of% (include_str "ag_mut_sel.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
+def bodyIlt : Stmt := stmt_of% (mutate (include_str "red128_argmax.ptx") 301 "setp.lt.s32" "setp.gt.s32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
+def bodyFgt : Stmt := stmt_of% (mutate (include_str "red128_argmax.ptx") 186 "setp.gt.f32" "setp.lt.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
+def bodySel : Stmt := stmt_of% (mutate (include_str "red128_argmax.ptx") 311 "%r75, %r73, %r71, %p123" "%r75, %r71, %r73, %p123") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 

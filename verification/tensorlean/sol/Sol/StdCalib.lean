@@ -1,12 +1,13 @@
 import Sol.StdTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row standard deviation proof (fails by design)
 
 Two broken copies of the `std` kernel. Each theorem below is a check the proof relies on, run on
-the broken kernel; each is false, so this module fails to build. `std_mut_upd.ptx` multiplies
+the broken kernel; each is false, so this module fails to build. `bodyUpd` multiplies
 instead of dividing in one Welford update (line 182), so `calib_upd` (the per-lane states match
-`specP` on all 256 threads) is false. `std_mut_sqrt.ptx` drops the final square root (line 379,
+`specP` on all 256 threads) is false. `bodySqrt` drops the final square root (line 379,
 `sqrt.rn.f32` becomes `mov.b32`), so `calib_sqrt` (the output's term) is false.
 -/
 
@@ -17,8 +18,8 @@ namespace Sol.StdCalib
 open Sol.Std Sol.VarTpl
 open Sol.RowSum (foldC3)
 
-def bodyUpd : Stmt := stmt_of% (include_str "std_mut_upd.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
-def bodySqrt : Stmt := stmt_of% (include_str "std_mut_sqrt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyUpd : Stmt := stmt_of% (mutate (include_str "red128_std.ptx") 182 "div.rn.f32" "mul.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodySqrt : Stmt := stmt_of% (mutate (include_str "red128_std.ptx") 379 "sqrt.rn.f32" "mov.b32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 

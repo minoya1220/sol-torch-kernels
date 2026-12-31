@@ -1,12 +1,13 @@
 import Sol.ANTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row `any` proof (fails by design)
 
 Two broken copies of the `any` kernel. Each theorem below is a check the proof relies on, run on the
-broken kernel; each is false, so this module fails to build. `an_mut_ne.ptx` tests one element with
+broken kernel; each is false, so this module fails to build. `bodyNe` tests one element with
 `setp.eq` instead of `setp.neu` (line 345), so `calib_ne` (the per-lane values match `specP` on
-all 256 threads) is false. `an_mut_rnd.ptx` converts the result with `cvt.rni` instead of
+all 256 threads) is false. `bodyRnd` converts the result with `cvt.rni` instead of
 `cvt.rzi` (line 464), so `calib_rnd` (the output's term) is false.
 -/
 
@@ -17,8 +18,8 @@ namespace Sol.ANCalib
 open Sol.AN Sol.VarTpl
 open Sol.RowSum (foldC3)
 
-def bodyNe : Stmt := stmt_of% (include_str "an_mut_ne.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
-def bodyRnd : Stmt := stmt_of% (include_str "an_mut_rnd.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyNe : Stmt := stmt_of% (mutate (include_str "red128_any.ptx") 345 "setp.neu.f32" "setp.eq.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyRnd : Stmt := stmt_of% (mutate (include_str "red128_any.ptx") 464 "cvt.rzi.u16.f32" "cvt.rni.u16.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 

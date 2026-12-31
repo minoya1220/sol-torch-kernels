@@ -1,5 +1,6 @@
 import Sol.MxAddF32
 import Sol.MxSubF32
+import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
 /-! Calibration of the fp32 two-input proof with a contiguous first input and a strided second input:
@@ -9,8 +10,8 @@ one element too far) and on the sub kernel paired with add's value functions. Ev
 must fail to build. -/
 namespace Sol.MxCalib
 
-def addLane : Stmt := stmt_of% (include_str "add_f32_cs_mut_lane.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def addTail : Stmt := stmt_of% (include_str "add_f32_cs_mut_tail.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addLane : Stmt := stmt_of% (mutate (include_str "add_f32_cs.ptx") 104 "%r39, [%rd49]" "%r39, [%rd49+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addTail : Stmt := stmt_of% (mutate (include_str "add_f32_cs.ptx") 148 "[%rd8+4], %r27" "[%rd8+8], %r27") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
 set_option maxRecDepth 100000
 

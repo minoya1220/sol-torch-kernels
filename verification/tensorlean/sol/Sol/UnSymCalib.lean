@@ -1,5 +1,6 @@
 import Sol.UnNeg
 import Sol.UnAbs
+import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
 
 /-! Calibration of the one-input proof: the per-kernel checks it rests on must fail on deliberately
@@ -8,8 +9,8 @@ of 3) and on the neg kernel paired with abs's value functions. -/
 namespace Sol.UnSymCalib
 open Sol.UnSym Sol.UnSym.N
 
-def mutLane : Stmt := stmt_of% (include_str "neg_bf16_mut_lane.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
-def mutWindow : Stmt := stmt_of% (include_str "neg_bf16_mut_window.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
+def mutLane : Stmt := stmt_of% (mutate (include_str "neg_bf16.ptx") 97 "%rs27, %rs25" "%rs27, %rs26") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
+def mutWindow : Stmt := stmt_of% (mutate (include_str "neg_bf16.ptx") 60 "%r18, %r17, 3" "%r18, %r17, 2") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
 
 #eval AddSym.checkRun (runWith Sol.UnNeg.body vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG
 #eval AddSym.checkRun (runWith mutLane vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG

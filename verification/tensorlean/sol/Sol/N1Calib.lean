@@ -1,12 +1,13 @@
 import Sol.N1Tree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane L1 norm proof (fails by design)
 
 Two broken copies of the `norm1` kernel. Each theorem below is a check the proof relies on, run on
-the broken kernel; each is false, so this module fails to build. `norm1_mut_abs.ptx` drops one
+the broken kernel; each is false, so this module fails to build. `bodyAbs` drops one
 element's `abs` (line 267, `abs.f32` replaced by `mov.b32`), so `calib_abs` (the per-lane term
-matches `specP2` on all 256 threads) is false. `norm1_mut_comb.ptx` drops the `abs` of the partner's
+matches `specP2` on all 256 threads) is false. `bodyComb` drops the `abs` of the partner's
 value in the last combine after the barrier (line 439), so `calib_comb` (the output's term is the
 team's value) is false.
 -/
@@ -18,8 +19,8 @@ namespace Sol.N1Calib
 open Sol.N1
 open Sol.RowSum (foldC3)
 
-def bodyAbs : Stmt := stmt_of% (include_str "norm1_mut_abs.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
-def bodyComb : Stmt := stmt_of% (include_str "norm1_mut_comb.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyAbs : Stmt := stmt_of% (mutate (include_str "red128_norm1.ptx") 267 "abs.f32" "mov.b32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyComb : Stmt := stmt_of% (mutate (include_str "red128_norm1.ptx") 439 "abs.f32" "mov.b32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], none⟩ b).map (·.2.stgs)).getD []
 

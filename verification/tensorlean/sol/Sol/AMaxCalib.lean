@@ -1,12 +1,13 @@
 import Sol.AMaxTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row maximum proof (fails by design)
 
 Two broken copies of the `amax` kernel. Each theorem below is a check the proof relies on, run on
-the broken kernel; each is false, so this module fails to build. `amax_mut_cmp.ptx` changes one
+the broken kernel; each is false, so this module fails to build. `bodyCmp` changes one
 accumulation step's `setp.le.f32` to `setp.ge.f32` (line 164: that step keeps the smaller value),
-so `calib_cmp` (the per-lane term matches `specP2` on all 256 threads) is false. `amax_mut_nan.ptx`
+so `calib_cmp` (the per-lane term matches `specP2` on all 256 threads) is false. `bodyNan`
 changes the NaN test of the last combine after the barrier from `setp.nan.f32` to `setp.num.f32`
 (line 268), so `calib_nan` (the output's term is the team's value) is false.
 -/
@@ -18,8 +19,8 @@ namespace Sol.AMaxCalib
 open Sol.AMax
 open Sol.RowSum (foldC3)
 
-def bodyCmp : Stmt := stmt_of% (include_str "amax_mut_cmp.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
-def bodyNan : Stmt := stmt_of% (include_str "amax_mut_nan.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyCmp : Stmt := stmt_of% (mutate (include_str "red128_amax.ptx") 164 "setp.le.f32" "setp.ge.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
+def bodyNan : Stmt := stmt_of% (mutate (include_str "red128_amax.ptx") 268 "setp.nan.f32" "setp.num.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], none⟩ b).map (·.2.stgs)).getD []
 

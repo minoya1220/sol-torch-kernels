@@ -1,13 +1,14 @@
 import Sol.VMTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row variance-and-mean proof (fails by design)
 
 Three broken copies of the `var_mean` kernel. Each theorem below is a check the proof relies on, run
-on the broken kernel; each is false, so this module fails to build. `vm_mut_upd.ptx` multiplies
-instead of dividing in one Welford update (line 186) and `vm_mut_sum.ptx` subtracts an element from
+on the broken kernel; each is false, so this module fails to build. `bodyUpd` multiplies
+instead of dividing in one Welford update (line 186) and `bodySum` subtracts an element from
 the plain sum instead of adding it (line 190), so `calib_upd` and `calib_sum` (the per-lane states
-match `specP` on all 256 threads) are false. `vm_mut_rcp.ptx` drops the mean's reciprocal (line
+match `specP` on all 256 threads) are false. `bodyRcp` drops the mean's reciprocal (line
 409, `rcp.rn.f32` becomes `mov.b32`), so `calib_rcp` (the mean output's term) is false.
 -/
 
@@ -18,9 +19,9 @@ namespace Sol.VMCalib
 open Sol.VM Sol.VMTpl
 open Sol.RowSum (foldC3)
 
-def bodyUpd : Stmt := stmt_of% (include_str "vm_mut_upd.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
-def bodySum : Stmt := stmt_of% (include_str "vm_mut_sum.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
-def bodyRcp : Stmt := stmt_of% (include_str "vm_mut_rcp.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
+def bodyUpd : Stmt := stmt_of% (mutate (include_str "red128_var_mean.ptx") 186 "div.rn.f32" "mul.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
+def bodySum : Stmt := stmt_of% (mutate (include_str "red128_var_mean.ptx") 190 "add.f32" "sub.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
+def bodyRcp : Stmt := stmt_of% (mutate (include_str "red128_var_mean.ptx") 409 "rcp.rn.f32" "mov.b32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutla_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 

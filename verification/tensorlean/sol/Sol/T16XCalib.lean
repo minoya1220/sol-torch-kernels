@@ -1,14 +1,15 @@
 import Sol.XClampBF16CSS
 import Sol.XAddcmulBF16CSS
+import Sol.Mutate
 
 /-!
 # Build calibration for the 16-bit mixed-stride three-input proofs (fails by design)
 
 Four checks of `PathsOk` that are false, so this module fails to build, all for the bf16 mix with the
 first input contiguous and the other two strided: the addcmul kernel against clamp's value functions;
-`t16x_clamp_mut_pack.ptx`, the clamp kernel with the first two 32-bit cells of the full-window store
-swapped; `t16x_clamp_mut_tail.ptx`, the clamp kernel with the tail's second element stored one element
-too far; `t16x_clamp_mut_read.ptx`, the clamp kernel reading the second input's second full-window
+`bodyPack`, the clamp kernel with the first two 32-bit cells of the full-window store
+swapped; `bodyTail`, the clamp kernel with the tail's second element stored one element
+too far; `bodyRead`, the clamp kernel reading the second input's second full-window
 element from the third element's address.
 -/
 
@@ -17,9 +18,9 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.T16XCalib
 open Sol.T16XCSS
 
-def bodyPack : Stmt := stmt_of% (include_str "t16x_clamp_mut_pack.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (include_str "t16x_clamp_mut_tail.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyRead : Stmt := stmt_of% (include_str "t16x_clamp_mut_read.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodyPack : Stmt := stmt_of% (mutate (include_str "clamp_bf16_css.ptx") 229 "[%rd126], {%r25, %r26, %r27, %r28}" "[%rd126], {%r26, %r25, %r27, %r28}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodyTail : Stmt := stmt_of% (mutate (include_str "clamp_bf16_css.ptx") 284 "[%rd9+2], %rs14" "[%rd9+4], %rs14") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodyRead : Stmt := stmt_of% (mutate (include_str "clamp_bf16_css.ptx") 121 "%rs66, [%rd105]" "%rs66, [%rd106]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000

@@ -1,14 +1,15 @@
 import Sol.MNTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row minimum-with-index proof (fails by design)
 
 Three broken copies of the kernel. Each theorem below is the check `Sol.MN.lets_ok` (every named
 value of the run is the merge of the right states at all 256 lanes), run on a broken kernel; each
-is false, so this module fails to build. `mn_mut_ilt.ptx` compares the indices with `setp.gt.s32`
+is false, so this module fails to build. `bodyIlt` compares the indices with `setp.gt.s32`
 instead of `setp.lt.s32` in the first warp butterfly (line 304), so ties go to the larger index.
-`mn_mut_flt.ptx` compares the values with `setp.gt.f32` instead of `setp.lt.f32` in slot 0's
-step (line 188). `mn_mut_sel.ptx` swaps the index `selp`'s operands in the first warp butterfly
+`bodyFlt` compares the values with `setp.gt.f32` instead of `setp.lt.f32` in slot 0's
+step (line 188). `bodySel` swaps the index `selp`'s operands in the first warp butterfly
 (line 314), so the index no longer follows the value.
 -/
 
@@ -19,9 +20,9 @@ namespace Sol.MNCalib
 open Sol.MN
 open Sol.RowSum (foldC3)
 
-def bodyIlt : Stmt := stmt_of% (include_str "mn_mut_ilt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
-def bodyFlt : Stmt := stmt_of% (include_str "mn_mut_flt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
-def bodySel : Stmt := stmt_of% (include_str "mn_mut_sel.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyIlt : Stmt := stmt_of% (mutate (include_str "red128_min.ptx") 304 "setp.lt.s32" "setp.gt.s32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyFlt : Stmt := stmt_of% (mutate (include_str "red128_min.ptx") 188 "setp.lt.f32" "setp.gt.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodySel : Stmt := stmt_of% (mutate (include_str "red128_min.ptx") 314 "%r77, %r75, %r73, %p123" "%r77, %r73, %r75, %p123") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
 
 def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
 
