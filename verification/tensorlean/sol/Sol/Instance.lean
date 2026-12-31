@@ -42,8 +42,8 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* krn:(&" kernel")? : c
   let main := ns ++ `every_element
   liftTermElabM <| withOptions (fun o => maxRecDepth.set (maxHeartbeats.set o 4000000) 100000) do
     let tmplName ← realizeGlobalConstNoOverloadWithInfo tmpl
-    let body := mkConst (ns ++ `body)
-    let vals := vals.map fun v => mkConst (ns ++ v.getId)
+    let body : Expr := Lean.mkConst (ns ++ `body)
+    let vals : Array Expr := vals.map fun (v : TSyntax `ident) => Lean.mkConst (ns ++ v.getId)
     forallTelescope (← getConstInfo tmplName).type fun xs concl => do
       -- the template's variables for the kernel and its value functions are the arguments of `PathsOk`
       let hyps ← xs.filterM fun x => return !(← x.fvarId!.getBinderInfo).isInstImplicit
@@ -53,12 +53,12 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* krn:(&" kernel")? : c
       unless vars.size == vals.size + 1 do throwError "{tmplName} takes {vars.size - 1} value functions"
       let fill (e : Expr) : Expr := e.replaceFVars vars (#[body] ++ vals)
       let mut old := vars.push hP
-      let mut new := (#[body] ++ vals).push (mkConst paths)
+      let mut new := (#[body] ++ vals).push (Lean.mkConst paths)
       addTheorem paths (fill (← inferType hP)) (← if krn.isSome then `(tactic| (constructor <;> decide +kernel))
         else `(tactic| (constructor <;> decide)))
       for x in hyps do
         let ty ← inferType x
-        let some u := ty.appArg?.bind fun u => vars.idxOf? u | continue
+        let some u := if ty.isApp then vars.idxOf? ty.appArg! else none | continue
         unless x != hP && ty.getAppFn.constName?.any (·.getString!.endsWith "Congr") do continue
         -- `x : UCongr 𝕜 u`, with `𝕜` and its instances generic
         let scalars := xs.filter fun y => ty.containsFVar y.fvarId! && !vars.contains y
@@ -66,9 +66,9 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* krn:(&" kernel")? : c
         let id := mkIdent (#[body] ++ vals)[u]!.constName!
         addTheorem name (← mkForallFVars scalars (fill ty)) (← `(tactic| (intros; unfold $id; value_congr)))
         old := old.push x
-        new := new.push (mkAppN (mkConst name) scalars)
+        new := new.push (mkAppN (Lean.mkConst name) scalars)
       let rest := xs.filter (!old.contains ·)
-      let value := mkAppN (mkConst tmplName) (xs.map (·.replaceFVars old new))
+      let value := mkAppN (Lean.mkConst tmplName) (xs.map (·.replaceFVars old new))
       let type ← mkForallFVars rest concl
       let value ← mkLambdaFVars rest value
       addDecl (.thmDecl { name := main, levelParams := [], type := type.replaceFVars old new, value := value.replaceFVars old new })

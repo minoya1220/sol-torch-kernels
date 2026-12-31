@@ -106,30 +106,17 @@ def Sh.P (s : Sh) : ℤ := s.o + 4 * (s.q * s.so)
 def Sh.A (s : Sh) : ℤ := s.a + 4 * (s.q * s.sa)
 def Sh.B (s : Sh) : ℤ := s.b + 4 * (s.q * s.sb)
 
-/-- Facts about the row pointers used below. -/
-theorem ptrFacts {s : Sh} (h : PreW s) :
+/-- What the bounds below need: the rows' first bytes, the window, and the row length. -/
+theorem facts {s : Sh} (h : PreW s) :
     0 ≤ s.P ∧ s.P + 16 * s.W + 64 < 2 ^ 62 ∧ s.P % 16 = 0 ∧
     0 ≤ s.A ∧ s.A + 16 * s.W + 64 < 2 ^ 62 ∧ s.A % 16 = 0 ∧
-    0 ≤ s.B ∧ s.B + 16 * s.W + 64 < 2 ^ 62 ∧ s.B % 16 = 0 ∧ 1 ≤ s.W := by
-  have hT := h.toPreT; have hqq := qW hT
-  have h1 := Int.mul_nonneg hqq.1 h.so0; have h2 := Int.mul_nonneg hqq.1 h.sa0
-  have h3 := Int.mul_nonneg hqq.1 h.sb0
-  have m1 : (s.q * s.so) % 4 = 0 := by
-    obtain ⟨k, hk⟩ : (4 : ℤ) ∣ s.so := Int.dvd_of_emod_eq_zero h.so4
-    rw [hk]; rw [show s.q * (4 * k) = 4 * (s.q * k) by ring]; simp
-  have m2 : (s.q * s.sa) % 4 = 0 := by
-    obtain ⟨k, hk⟩ : (4 : ℤ) ∣ s.sa := Int.dvd_of_emod_eq_zero h.sa4
-    rw [hk]; rw [show s.q * (4 * k) = 4 * (s.q * k) by ring]; simp
-  have m3 : (s.q * s.sb) % 4 = 0 := by
-    obtain ⟨k, hk⟩ : (4 : ℤ) ∣ s.sb := Int.dvd_of_emod_eq_zero h.sb4
-    rw [hk]; rw [show s.q * (4 * k) = 4 * (s.q * k) by ring]; simp
-  have := h.o16; have := h.a16; have := h.b16; have := h.oEnd; have := h.aEnd; have := h.bEnd
-  have := h.o0; have := h.a0; have := h.b0; have := hT.W1
-  unfold Sh.P Sh.A Sh.B
-  omega
-
-theorem rFacts {s : Sh} (h : PreW s) : 0 ≤ s.r ∧ s.r < s.W := by
-  have hq := qW h.toPreT; exact ⟨hq.2.2.2.1, hq.2.2.2.2.1⟩
+    0 ≤ s.B ∧ s.B + 16 * s.W + 64 < 2 ^ 62 ∧ s.B % 16 = 0 ∧
+    0 ≤ s.r ∧ s.r < s.W ∧ 1 ≤ s.W ∧ 8 * s.W < 2 ^ 31 ∧ 0 ≤ s.n ∧ s.n < 2 ^ 31 := by
+  have hq := qW h.toPreT
+  have := mul_nonneg hq.1 h.so0; have := mul_nonneg hq.1 h.sa0; have := mul_nonneg hq.1 h.sb0
+  have := mul_mod_zero s.q h.so4; have := mul_mod_zero s.q h.sa4; have := mul_mod_zero s.q h.sb4
+  obtain ⟨⟨⟩⟩ := h
+  unfold Sh.P Sh.A Sh.B; omega
 
 theorem e31 {s : Sh} (h : PreW s) : n31.eval (envI s) = some s.P :=
   rowPtr_eval rfl (row h.toPreT).2.2.2 rfl rfl (qW h.toPreT).1 h.so0 h.so1 h.qo h.o0
@@ -141,17 +128,10 @@ theorem e60 {s : Sh} (h : PreW s) : n60.eval (envI s) = some s.B :=
   rowPtr_eval rfl (row h.toPreT).2.2.2 rfl rfl (qW h.toPreT).1 h.sb0 h.sb1 h.qb h.b0
     (by have := h.bEnd; have := h.W1; omega) (by norm_num) (by have := h.t1; have := qW h.toPreT; omega)
 
-/-- What the bounds below need: the rows' first bytes, the window, and the row length. -/
-theorem facts {s : Sh} (h : PreW s) : (0 ≤ s.P ∧ s.P + 16 * s.W + 64 < 2 ^ 62 ∧ s.P % 16 = 0 ∧
-    0 ≤ s.A ∧ s.A + 16 * s.W + 64 < 2 ^ 62 ∧ s.A % 16 = 0 ∧
-    0 ≤ s.B ∧ s.B + 16 * s.W + 64 < 2 ^ 62 ∧ s.B % 16 = 0 ∧ 1 ≤ s.W) ∧ (0 ≤ s.r ∧ s.r < s.W) ∧
-    8 * s.W < 2 ^ 31 ∧ 0 ≤ s.n ∧ s.n < 2 ^ 31 :=
-  ⟨ptrFacts h, rFacts h, h.W2, h.n0, h.n1⟩
-
 /-! The output pointer rounded down to its own alignment, so the correction `n38` is 0. -/
 
 theorem e14 {s : Sh} (h : PreW s) : n14.eval (envI s) = some s.r := (row h.toPreT).2.2.1
-node_values (h : PreW s) using facts
+node_values {s : Sh} (h : PreW s) in envI s using facts h
   | n16 = 4 * s.r
   | n17 = 4 * s.r
   | n32 = s.P / 4
@@ -162,7 +142,7 @@ node_values (h : PreW s) using facts
 
 /-! Window `r` holds elements `4 r` to `4 r + 3`; it is full when `4 r + 4 ≤ n`. -/
 
-node_values (h : PreW s) using facts
+node_values {s : Sh} (h : PreW s) in envI s using facts h
   | n39 = 4 * s.r
   | n43 = s.n
   | n40 = 0
@@ -172,7 +152,7 @@ node_values (h : PreW s) using facts
 
 /-! The window's addresses. -/
 
-node_values (h : PreW s) using facts
+node_values {s : Sh} (h : PreW s) in envI s using facts h
   | n51 = 16 * s.r
   | n52 = s.A + 16 * s.r
   | n61 = s.B + 16 * s.r
@@ -198,7 +178,7 @@ node_values (h : PreW s) using facts
 
 /-! The tail's tests: element `4 r + j` is past the row's end. -/
 
-node_values (h : PreW s) using facts
+node_values {s : Sh} (h : PreW s) in envI s using facts h
   | n73 = if s.n ≤ 4 * s.r then 1 else 0
   | n74 = if s.n ≤ 4 * s.r then 1 else 0
   | n76 = 0

@@ -1,5 +1,5 @@
 import Sol.PathGrid
-import Sol.F32Paths
+import Sol.PathCheck
 import Sol.NodeEval
 import Mathlib.Tactic.IntervalCases
 
@@ -25,28 +25,23 @@ open Sol.AddConc
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-/-- `W` writes the values `vals` to adjacent `w`-wide cells from byte `base` on, unconditionally. -/
-def IsRun (env : Var → Option ℤ) (W : List SymGlobalWrite) (base : ℤ) (w : Width) (vals : List SymTerm) : Prop :=
-  W.length = vals.length ∧ ∀ (j : ℕ) (hj : j < W.length) (hv : j < vals.length),
-    W[j].guard = .const 1 ∧ W[j].width = w ∧ W[j].addr.eval env = some (base + w.bytes * (j : ℤ)) ∧
-      W[j].val = vals[j]
+/-- `W` writes adjacent `w`-wide cells from byte `base` on, unconditionally. -/
+def IsRun (env : Var → Option ℤ) (W : List SymGlobalWrite) (base : ℤ) (w : Width) : Prop :=
+  ∀ (j : ℕ) (hj : j < W.length), W[j].guard = .const 1 ∧ W[j].width = w ∧
+    W[j].addr.eval env = some (base + w.bytes * (j : ℤ))
 
-theorem IsRun.nil {env : Var → Option ℤ} {base : ℤ} {w : Width} : IsRun env [] base w [] :=
-  ⟨rfl, fun j hj => by simp at hj⟩
-
-theorem IsRun.take {env : Var → Option ℤ} {W : List SymGlobalWrite} {base : ℤ} {w : Width} {vals : List SymTerm}
-    (h : IsRun env W base w vals) (m : ℕ) : IsRun env (W.take m) base w (vals.take m) := by
-  refine ⟨by simp [h.1], fun j hj hv => ?_⟩
-  simp only [List.length_take] at hj hv
-  simpa using h.2 j (by omega) (by omega)
+theorem IsRun.take {env : Var → Option ℤ} {W : List SymGlobalWrite} {base : ℤ} {w : Width}
+    (h : IsRun env W base w) (m : ℕ) : IsRun env (W.take m) base w := fun j hj => by
+  simp only [List.length_take] at hj
+  simpa using h j (by omega)
 
 theorem width_pos (w : Width) : 0 < w.bytes := by cases w <;> simp [Width.bytes]
 
 theorem mkDec_sound {tbl : List (SymTerm × Bool)} {env : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
     (htbl : ∀ p ∈ tbl, p.1.evalVal env M₀ = some (.int (if p.2 then 1 else 0))) :
-    ∀ g b, F32.mkDec tbl g = some b → g.evalVal env M₀ = some (.int (if b then 1 else 0)) := by
+    ∀ g b, mkDec tbl g = some b → g.evalVal env M₀ = some (.int (if b then 1 else 0)) := by
   intro g b h
-  unfold F32.mkDec at h
+  unfold mkDec at h
   obtain ⟨p, hp, rfl⟩ := Option.map_eq_some_iff.mp h
   have hm := List.mem_of_find?_eq_some hp
   have he := List.find?_some hp
@@ -67,23 +62,23 @@ theorem grid_cells
     {B : Fin L.nctaid.size → Fin E.ntid → List SymStvBase}
     {G : Fin L.nctaid.size → Fin E.ntid → List SymTerm}
     {base : Fin L.nctaid.size → Fin E.ntid → ℤ} {w : Fin L.nctaid.size → Fin E.ntid → Width}
-    {vals : Fin L.nctaid.size → Fin E.ntid → List SymTerm} {outLo outHi : ℤ}
+    {outLo outHi : ℤ}
     (hps : ParamSpecsValid E ps) (hL : E.LaunchFits block L) (hcluster : L.cluster = ⟨1, 1, 1⟩)
     (hblock : block.x < 2 ^ 32 ∧ block.y < 2 ^ 32 ∧ block.z < 2 ^ 32 ∧ block.size < 2 ^ 32)
     (hnc : stmtIsNoCollAsync body = true)
     (henv : ∀ c i v z, envI c i v = some z → gridEnvV L E.ntid c i v = some (.int z))
     (hcell : ∀ c i a w z, envI c i (.initCell a w) = some z → False)
     (hrm : ∀ c i, RegMapSound rm (gridEnvV L E.ntid c i) M₀)
-    (hrun : ∀ c i, F32.checkRun (pathExec block ps rm (F32.mkDec (tbl c i)) initPureRegs0 body)
+    (hrun : ∀ c i, checkRun (pathExec block ps rm (mkDec (tbl c i)) initPureRegs0 body)
       (W c i) (R c i) (B c i) (G c i) = true)
     (htbl : ∀ c i, ∀ p ∈ tbl c i, p.1.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int (if p.2 then 1 else 0)))
     (hG : ∀ c i, ∀ g ∈ G c i, ∃ b : Bool, g.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int (if b then 1 else 0)))
-    (hW : ∀ c i, IsRun (envI c i) (W c i) (base c i) (w c i) (vals c i))
-    (hout : ∀ c i, vals c i ≠ [] → outLo ≤ base c i ∧ base c i + (w c i).bytes * (vals c i).length ≤ outHi ∧
+    (hW : ∀ c i, IsRun (envI c i) (W c i) (base c i) (w c i))
+    (hout : ∀ c i, W c i ≠ [] → outLo ≤ base c i ∧ base c i + (w c i).bytes * (W c i).length ≤ outHi ∧
       0 ≤ base c i ∧ base c i % (w c i).bytes = 0)
-    (hapart : ∀ c i c' i', vals c i ≠ [] → vals c' i' ≠ [] → ¬ (c = c' ∧ i = i') →
-      base c i + (w c i).bytes * (vals c i).length ≤ base c' i' ∨
-        base c' i' + (w c' i').bytes * (vals c' i').length ≤ base c i)
+    (hapart : ∀ c i c' i', W c i ≠ [] → W c' i' ≠ [] → ¬ (c = c' ∧ i = i') →
+      base c i + (w c i).bytes * (W c i).length ≤ base c' i' ∨
+        base c' i' + (w c' i').bytes * (W c' i').length ≤ base c i)
     (hR : ∀ c i, ∀ rd ∈ R c i, ∃ x, rd.addr.eval (envI c i) = some x ∧
       (x + rd.width.bytes + 8 ≤ outLo ∨ outHi + 8 ≤ x))
     (hB : ∀ c i, ∀ bb ∈ B c i, ∃ x, bb.addr.eval (envI c i) = some x ∧ x + bb.len * bb.width.bytes < 2 ^ 64)
@@ -93,30 +88,29 @@ theorem grid_cells
     {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
     (hsteps : Relation.ReflTransGen (SGridStep L) (SGridConfig.init body L regs M₀) g_f)
     (hfin : g_f.Finished) :
-    (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (j : ℕ) (hj : j < (vals c i).length), ∃ v,
+    (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (j : ℕ) (hj : j < (W c i).length), ∃ v,
       g_f.global.rd (base c i + (w c i).bytes * (j : ℤ)).toNat = some ⟨w c i, v⟩ ∧
-      ∀ u, (vals c i)[j].evalVal (gridEnvV L E.ntid c i) M₀ = some u → Val.Agree (w c i) u v) ∧
+      ∀ u, (W c i)[j].val.evalVal (gridEnvV L E.ntid c i) M₀ = some u → Val.Agree (w c i) u v) ∧
     (∀ x : ℕ, (x : ℤ) + 8 ≤ outLo ∨ outHi + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
   have ev : ∀ c i {x : SymTerm} {z : ℤ}, x.eval (envI c i) = some z →
       x.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int z) := fun c i x z h =>
     SymTerm.evalVal_of_eval M₀ (henv c i) (fun a w z h => (hcell c i a w z h).elim) x h
-  choose res hres hw hr hb hg using fun c i => F32.of_checkRun (hrun c i)
+  choose res hres hw hr hb hg using fun c i => of_checkRun (hrun c i)
   -- where a write runs: cell `j` of its thread's run
   have at_ : ∀ {c i} {sw : SymGlobalWrite} {x : ℕ}, sw ∈ W c i → sw.RunsAt (gridEnvV L E.ntid c i) M₀ x →
-      sw.width = w c i ∧ ∃ j, ∃ hj : j < (vals c i).length,
-        (x : ℤ) = base c i + (w c i).bytes * (j : ℤ) ∧ sw.val = (vals c i)[j] := by
+      sw.width = w c i ∧ ∃ j, ∃ hj : j < (W c i).length,
+        (x : ℤ) = base c i + (w c i).bytes * (j : ℤ) ∧ sw.val = (W c i)[j].val := by
     intro c i sw x hsw hx
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hsw
-    have hv : j < (vals c i).length := (hW c i).1 ▸ hj
-    obtain ⟨_, h1, h2, h3⟩ := (hW c i).2 j hj hv
+    obtain ⟨_, h1, h2⟩ := hW c i j hj
     have h4 := hx.2.1
     rw [ev c i h2, Option.some.injEq, Val.int.injEq] at h4
-    exact ⟨h1, j, hv, h4.symm, h3⟩
-  have inside : ∀ {c i} {j : ℕ}, j < (vals c i).length → vals c i ≠ [] ∧
-      ((w c i).bytes : ℤ) * j + (w c i).bytes ≤ (w c i).bytes * (vals c i).length ∧ (0 : ℤ) ≤ (w c i).bytes * j := by
+    exact ⟨h1, j, hj, h4.symm, rfl⟩
+  have inside : ∀ {c i} {j : ℕ}, j < (W c i).length → W c i ≠ [] ∧
+      ((w c i).bytes : ℤ) * j + (w c i).bytes ≤ (w c i).bytes * (W c i).length ∧ (0 : ℤ) ≤ (w c i).bytes * j := by
     intro c i j hj
     refine ⟨fun h => by simp [h] at hj, ?_, by positivity⟩
-    have : ((j : ℤ) + 1) ≤ (vals c i).length := by exact_mod_cast hj
+    have : ((j : ℤ) + 1) ≤ (W c i).length := by exact_mod_cast hj
     have := mul_le_mul_of_nonneg_left this (show (0 : ℤ) ≤ (w c i).bytes by positivity)
     linarith
   -- two writes that overlap are the same cell of the same thread
@@ -143,7 +137,7 @@ theorem grid_cells
       exact ⟨rfl, rfl, by omega, by rw [w₁, w₂], by rw [v₁, v₂]⟩
     · exact absurd (hapart c₁ i₁ c₂ i₂ n₁ n₂ hci) (by omega)
   obtain ⟨_, hvals, hframe⟩ := pathExec_grid_finalMem (block := block) (ps := ps) (body := body)
-    (fun _ _ => rm) (fun c i => F32.mkDec (tbl c i)) res hps hL hcluster hblock.1 hblock.2.1 hblock.2.2.1 hblock.2.2.2
+    (fun _ _ => rm) (fun c i => mkDec (tbl c i)) res hps hL hcluster hblock.1 hblock.2.1 hblock.2.2.1 hblock.2.2.2
     hnc hrm (fun c i => mkDec_sound (htbl c i)) hres
     (fun c i a w _ v hv => hfit a w v hv)
     (fun c i bb hbb p hp _ j hj => by
@@ -183,13 +177,12 @@ theorem grid_cells
     (fun c i sw hsw => by
       rw [hw] at hsw
       obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hsw
-      rw [((hW c i).2 j hj ((hW c i).1 ▸ hj)).2.1]; exact hw8 c i)
+      rw [(hW c i j hj).2.1]; exact hw8 c i)
     hsteps hfin
   refine ⟨fun c i j hj => ?_, fun x hx => hframe x ?_⟩
   · obtain ⟨hn, ha, hb0⟩ := inside hj
     obtain ⟨_, _, h0, hal⟩ := hout c i hn
-    have hjW : j < (W c i).length := (hW c i).1.symm ▸ hj
-    obtain ⟨hg1, hwd, had, hvl⟩ := (hW c i).2 j hjW hj
+    obtain ⟨hg1, hwd, had⟩ := hW c i j hj
     have hmem : (W c i)[j] ∈ (res c i).writes := by rw [hw]; exact List.getElem_mem _
     have hz : 0 ≤ base c i + (w c i).bytes * (j : ℤ) := by omega
     have hruns : (W c i)[j].RunsAt (gridEnvV L E.ntid c i) M₀ (base c i + (w c i).bytes * (j : ℤ)).toNat := by
@@ -202,9 +195,9 @@ theorem grid_cells
     rw [hw] at hsw'
     have hp := width_pos sw'.width
     have hp' := width_pos (W c i)[j].width
-    obtain ⟨rfl, rfl, -, -, hv⟩ := one (List.getElem_mem hjW) hsw' hruns hr' (by omega) (by omega)
+    obtain ⟨rfl, rfl, -, -, hv⟩ := one (List.getElem_mem hj) hsw' hruns hr' (by omega) (by omega)
     rw [hwd] at hrd hag
-    exact ⟨v, hrd, fun u hu => hag u (by rw [← hv, hvl]; exact hu)⟩
+    exact ⟨v, hrd, fun u hu => hag u (by rw [← hv]; exact hu)⟩
   · intro c i sw y hsw hry
     dsimp only at hsw
     rw [hw] at hsw
@@ -286,95 +279,194 @@ theorem paramOk {L : Launch 𝕜} {off : Nat} {w : Width} {z : ℤ} (hl : MemRea
   · exact h0
   · exact h1
 
-/-- One path of a thread: its branch decisions, and the writes, reads, vector-store bases and leftover
-guards that the executor records for them. `vals` lists the stored values in address order. -/
-structure Path where
-  tbl : List (SymTerm × Bool)
-  W : List SymGlobalWrite := []
-  R : List SymGlobalRead := []
-  B : List SymStvBase := []
-  G : List SymTerm := []
-  vals : List SymTerm := []
+/-- The common summary: 256 threads per CTA, and every parameter used as an integer. -/
+def elemSummary (ps : List ParamSpec) : KernelSummary :=
+  { ntid := 256, params := ps.map (fun p => (p.1, p.2.1)),
+    writes := [{ (default : WriteSummary) with
+      guard := ps.foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0) }] }
 
-/-- Path `p` is thread `t`'s, and does what a kernel that splits rows into windows should: the thread
-writes from byte `P + wb r` on (`P` its row's first output byte, `r` its window), at most `wb` bytes and
-inside the row of `n` elements of `es` bytes, and its reads stay 8 bytes away from the output region
-`[lo, hi)`. Threads from `T` on write nothing. -/
-structure Path.Ok (p : Path) (env : Var → Option ℤ) (envV : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜)
-    (t P r n T lo hi es wb : ℤ) (w : Width) : Prop where
-  tbl : ∀ x ∈ p.tbl, x.1.evalVal envV M₀ = some (.int (if x.2 then 1 else 0))
-  writes : IsRun env p.W (P + wb * r) w p.vals
-  fits : p.vals = [] ∨ t < T ∧ (w.bytes : ℤ) * p.vals.length ≤ wb ∧
-    wb * r + w.bytes * p.vals.length ≤ es * n ∧ (P + wb * r) % w.bytes = 0
-  reads : ∀ rd ∈ p.R, ∃ x, rd.addr.eval env = some x ∧ (x + rd.width.bytes + 8 ≤ lo ∨ hi + 8 ≤ x)
-  bases : ∀ bb ∈ p.B, ∃ x, bb.addr.eval env = some x ∧ x + bb.len * bb.width.bytes < 2 ^ 64
-  guards : ∀ g ∈ p.G, ∃ b : Bool, g.evalVal envV M₀ = some (.int (if b then 1 else 0))
 
-/-- **The grid's final memory for a kernel that splits each row into windows**, from each thread's path
-(`Path.Ok`; thread `t = 256 c + i` handles window `t % W` of row `t / W`): every written cell ends with its thread's value, and memory at least 8
-bytes away from the output region is unchanged. -/
-theorem window_cells
-    {block : Dim3} {E : KernelSummary} {ps : List ParamSpec} {L : Launch 𝕜} {M₀ : Mem 𝕜} {body : Stmt}
-    {rm : SymTerm → SymTerm} {envI : Fin L.nctaid.size → Fin E.ntid → Var → Option ℤ}
-    {p : Fin L.nctaid.size → Fin E.ntid → Path} {o so n T Wn es wb : ℤ} {w : Width}
-    (hps : ParamSpecsValid E ps) (hL : E.LaunchFits block L) (hcluster : L.cluster = ⟨1, 1, 1⟩)
-    (hE : E.ntid ≤ 256) (hW1 : 1 ≤ Wn) (hso : 0 ≤ so) (ho : 0 ≤ o) (hrows : es * n ≤ es * so ∨ T ≤ Wn)
-    (hnc : stmtIsNoCollAsync body = true)
-    (henv : ∀ c i v z, envI c i v = some z → gridEnvV L E.ntid c i v = some (.int z))
+/-- The values that a branch table needs. -/
+def TblOk (envV : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜) (tbl : List (SymTerm × Bool)) : Prop :=
+  ∀ x ∈ tbl, x.1.evalVal envV M₀ = some (.int (if x.2 then 1 else 0))
+
+/-- What a template proves about a thread that has a window. `P` is its row's first output byte, `r` its
+window, `n` the row length, `[lo, hi)` the output region, `wb` the bytes of a window's output. The branch
+tables describe the thread, both paths write from `P + wb r` on, every read stays 8 bytes away from the
+output region, and vector stores don't wrap. -/
+structure Split.Ok (k : Split) (env : Var → Option ℤ) (envV : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜)
+    (P r n lo hi wb : ℤ) : Prop where
+  vtbl : k.K * r + k.K ≤ n → TblOk envV M₀ k.vec.tbl
+  ttbl : n < k.K * r + k.K → TblOk envV M₀ k.tail.tbl
+  gs : ∀ (j : ℕ) (hj : j < k.gs.length), k.gs[j].evalVal envV M₀ = some (.int (if n ≤ k.K * r + j then 1 else 0))
+  vW : IsRun env k.vec.W (P + wb * r) k.vec.w
+  tW : IsRun env k.tail.W (P + wb * r) k.tail.w
+  aligned : (P + wb * r) % k.vec.w.bytes = 0 ∧ (P + wb * r) % k.tail.w.bytes = 0
+  reads : ∀ rd ∈ k.vec.R ++ k.tail.R, ∃ x, rd.addr.eval env = some x ∧ (x + rd.width.bytes + 8 ≤ lo ∨ hi + 8 ≤ x)
+  bases : ∀ bb ∈ k.vec.B ++ k.tail.B, ∃ x, bb.addr.eval env = some x ∧ x + bb.len * bb.width.bytes < 2 ^ 64
+  guards : ∀ g ∈ k.vec.G ++ k.tail.G, ∃ b : Bool, g.evalVal envV M₀ = some (.int (if b then 1 else 0)) := by nofun
+
+/-- The sizes that fit together: a full window's cells fill its `wb` bytes, which hold `K` elements, as wide
+as the tail's cells. -/
+def Split.sizes (k : Split) (wb : ℤ) : Prop :=
+  (k.vec.w.bytes : ℤ) * k.vec.W.length = wb ∧ wb = k.tail.w.bytes * k.K ∧ k.tail.W.length ≤ k.K ∧
+    k.vec.w.bytes ≤ 8 ∧ k.tail.w.bytes ≤ 8 ∧ 0 < k.K
+
+/-- **The grid's final memory for a kernel that splits each row into windows.** Thread `t = 256 c + i`
+handles window `r = t % W` of row `q = t / W`; the output row starts at `P = o + es q so`.
+
+1. A full window's cell `j` ends at `P + wb r + w j` with the value that the full path stores there.
+2. In a tail window, element `K r + j < n` ends at `P + wb r + es j` with the tail path's value.
+3. Memory at least 8 bytes away from `[o, o + es (T / W) so + wb W)` is unchanged. -/
+theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜} {o so n T W wb : ℤ}
+    {envI : Fin L.nctaid.size → Fin 256 → Var → Option ℤ}
+    (hchk : k.check body = true) (hsz : k.sizes wb)
+    (hps : ParamSpecsValid (elemSummary k.ps) k.ps) (hL : (elemSummary k.ps).LaunchFits block L)
+    (hcluster : L.cluster = ⟨1, 1, 1⟩) (hW1 : 1 ≤ W) (hso : 0 ≤ so) (ho : 0 ≤ o) (hrows : n ≤ so ∨ T ≤ W)
+    (henv : ∀ c i v z, envI c i v = some z → gridEnvV L 256 c i v = some (.int z))
     (hcell : ∀ c i a w z, envI c i (.initCell a w) = some z → False)
-    (hrm : ∀ c i, RegMapSound rm (gridEnvV L E.ntid c i) M₀)
-    (hrun : ∀ c i, F32.checkRun (pathExec block ps rm (F32.mkDec (p c i).tbl) initPureRegs0 body)
-      (p c i).W (p c i).R (p c i).B (p c i).G = true)
-    (hp : ∀ c i, (p c i).Ok (envI c i) (gridEnvV L E.ntid c i) M₀ (256 * (c.val : ℤ) + i.val)
-      (o + es * ((256 * (c.val : ℤ) + i.val) / Wn * so)) ((256 * (c.val : ℤ) + i.val) % Wn) n T
-      o (o + es * (T / Wn * so) + wb * Wn) es wb w)
+    (hrm : ∀ c i, RegMapSound k.rm (gridEnvV L 256 c i) M₀)
+    (hexit : ∀ (c : Fin L.nctaid.size) (i : Fin 256), T ≤ 256 * (c.val : ℤ) + i.val → TblOk (gridEnvV L 256 c i) M₀ k.exit)
+    (hok : ∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
+      k.Ok (envI c i) (gridEnvV L 256 c i) M₀ (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so))
+        ((256 * (c.val : ℤ) + i.val) % W) n o (o + k.tail.w.bytes * (T / W * so) + wb * W) wb)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
-    (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
-    {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
+    (regs : Fin L.nctaid.size → Fin 256 → RegFile 𝕜)
+    {g_f : SGridConfig 𝕜 L.nctaid.size 256}
     (hsteps : Relation.ReflTransGen (SGridStep L) (SGridConfig.init body L regs M₀) g_f)
-    (hfin : g_f.Finished)
-    (hblock : block.x < 2 ^ 32 ∧ block.y < 2 ^ 32 ∧ block.z < 2 ^ 32 ∧ block.size < 2 ^ 32 := by decide)
-    (hw8 : w.bytes ≤ 8 := by decide) (hes : 0 ≤ es := by norm_num) (hwb : 0 ≤ wb := by norm_num) :
-    (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (j : ℕ) (hj : j < (p c i).vals.length), ∃ v,
-      g_f.global.rd (o + es * ((256 * (c.val : ℤ) + i.val) / Wn * so) + wb * ((256 * (c.val : ℤ) + i.val) % Wn) +
-        w.bytes * (j : ℤ)).toNat = some ⟨w, v⟩ ∧
-      ∀ u, (p c i).vals[j].evalVal (gridEnvV L E.ntid c i) M₀ = some u → Val.Agree w u v) ∧
-    (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + es * (T / Wn * so) + wb * Wn + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
-  refine grid_cells hps hL hcluster hblock hnc henv hcell hrm hrun (fun c i => (hp c i).tbl)
-    (fun c i => (hp c i).guards) (fun c i => (hp c i).writes) ?_ ?_ (fun c i => (hp c i).reads)
-    (fun c i => (hp c i).bases) (fun _ _ => hw8) hdisj hle8 hfit regs hsteps hfin
-  · intro c i hne
-    obtain ⟨ht, h1, h2, h3⟩ := (hp c i).fits.resolve_left hne
-    have ht0 : 0 ≤ 256 * (c.val : ℤ) + i.val := by positivity
-    generalize 256 * (c.val : ℤ) + i.val = t at *
-    have hq : 0 ≤ t / Wn := Int.ediv_nonneg ht0 (by omega)
-    have hr : 0 ≤ t % Wn := Int.emod_nonneg _ (by omega)
-    have hr1 : t % Wn + 1 ≤ Wn := Int.emod_lt_of_pos _ (by omega)
-    have a1 := mul_nonneg hes (mul_nonneg hq hso)
-    have a2 := mul_nonneg hwb hr
-    have a3 := mul_le_mul_of_nonneg_left
-      (mul_le_mul_of_nonneg_right (Int.ediv_le_ediv (by omega) ht.le : t / Wn ≤ T / Wn) hso) hes
-    have a4 := mul_le_mul_of_nonneg_left hr1 hwb
-    rw [mul_add, mul_one] at a4
-    exact ⟨by linarith, by linarith, by linarith, h3⟩
-  · intro c i c' i' hne hne' hcc
-    obtain ⟨ht, h1, h2, -⟩ := (hp c i).fits.resolve_left hne
-    obtain ⟨ht', h1', h2', -⟩ := (hp c' i').fits.resolve_left hne'
-    have hne : 256 * (c.val : ℤ) + i.val ≠ 256 * (c'.val : ℤ) + i'.val := fun h => hcc (by
-      have := i.isLt; have := i'.isLt
-      exact ⟨Fin.ext (by omega), Fin.ext (by omega)⟩)
-    exact windows_apart hW1 hwb hne (fun h => by rw [h])
-      (rows_apart hW1 hso hes (by positivity) (by positivity) ht ht' hrows) h1 h1' h2 h2'
+    (hfin : g_f.Finished) :
+    (∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
+      k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K ≤ n → ∀ (j : ℕ) (hj : j < k.vec.W.length), ∃ v,
+        g_f.global.rd (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W) +
+          k.vec.w.bytes * (j : ℤ)).toNat = some ⟨k.vec.w, v⟩ ∧
+        ∀ u, k.vec.W[j].val.evalVal (gridEnvV L 256 c i) M₀ = some u → Val.Agree k.vec.w u v) ∧
+    (∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
+      n < k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K → ∀ (j : ℕ) (hj : j < k.tail.W.length),
+        k.K * ((256 * (c.val : ℤ) + i.val) % W) + j < n → ∃ v,
+        g_f.global.rd (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W) +
+          k.tail.w.bytes * (j : ℤ)).toNat = some ⟨k.tail.w, v⟩ ∧
+        ∀ u, k.tail.W[j].val.evalVal (gridEnvV L 256 c i) M₀ = some u → Val.Agree k.tail.w u v) ∧
+    (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + k.tail.w.bytes * (T / W * so) + wb * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
+  obtain ⟨hv, hwb, htl, hv8, ht8, hK⟩ := hsz
+  have hes : (0 : ℤ) < k.tail.w.bytes := by exact_mod_cast width_pos _
+  have hwb0 : 0 ≤ wb := by rw [hwb]; positivity
+  set P : Fin L.nctaid.size → Fin 256 → Path :=
+    fun c i => k.path (256 * (c.val : ℤ) + i.val) ((256 * (c.val : ℤ) + i.val) % W) n T with hP
+  -- a thread exits, or its path is `vec` or a tail, and the facts of `Split.Ok` apply
+  have cases : ∀ c i, (T ≤ 256 * (c.val : ℤ) + i.val ∧ P c i = { tbl := k.exit }) ∨
+      (256 * (c.val : ℤ) + i.val < T ∧ k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K ≤ n ∧ P c i = k.vec) ∨
+      (256 * (c.val : ℤ) + i.val < T ∧ n < k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K ∧
+        ∃ m : ℕ, (m : ℤ) = max (n - k.K * ((256 * (c.val : ℤ) + i.val) % W)) 0 ∧ P c i = k.tailP m) := by
+    intro c i
+    simp only [hP, path]
+    split_ifs with h1 h2
+    · exact .inl ⟨h1, rfl⟩
+    · exact .inr (.inl ⟨by omega, h2, rfl⟩)
+    · exact .inr (.inr ⟨by omega, by omega, _, by omega, rfl⟩)
+  -- a window's bytes lie in its row
+  have fits : ∀ c i, (P c i).W ≠ [] → 256 * (c.val : ℤ) + i.val < T ∧
+      ((P c i).w.bytes : ℤ) * (P c i).W.length ≤ wb ∧
+      wb * ((256 * (c.val : ℤ) + i.val) % W) + (P c i).w.bytes * (P c i).W.length ≤ k.tail.w.bytes * n ∧
+      (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W)) %
+        (P c i).w.bytes = 0 := by
+    intro c i hne
+    rcases cases c i with ⟨-, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> rw [h] at hne ⊢
+    · exact (hne rfl).elim
+    · refine ⟨ht, hv.le, ?_, (hok c i ht).aligned.1⟩
+      have := mul_le_mul_of_nonneg_left hn hes.le
+      rw [hv, hwb]; linarith
+    · have hl : ((k.tailP m).W.length : ℤ) ≤ m := by simp only [tailP, List.length_take]; omega
+      have hm0 : m ≠ 0 := fun h0 => hne (by simp [tailP, h0])
+      have h1 := mul_le_mul_of_nonneg_left (hl.trans (show (m : ℤ) ≤ k.K by omega)) hes.le
+      have h2 := mul_le_mul_of_nonneg_left (hl.trans (show (m : ℤ) ≤ n - k.K * ((256 * (c.val : ℤ) + i.val) % W) by omega)) hes.le
+      exact ⟨ht, by rw [hwb]; exact h1, by rw [hwb]; rw [mul_sub] at h2; show _ + (k.tail.w.bytes : ℤ) * _ ≤ _; linarith,
+        (hok c i ht).aligned.2⟩
+  obtain ⟨hcells, hframe⟩ := grid_cells (E := elemSummary k.ps) (block := block) (ps := k.ps) (body := body) (rm := k.rm) (envI := envI)
+    (tbl := fun c i => (P c i).tbl) (W := fun c i => (P c i).W) (R := fun c i => (P c i).R) (B := fun c i => (P c i).B)
+    (G := fun c i => (P c i).G) (w := fun c i => (P c i).w)
+    (base := fun c i => o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W))
+    (outLo := o) (outHi := o + k.tail.w.bytes * (T / W * so) + wb * W)
+    hps hL hcluster (by decide) (by simp only [check, Bool.and_eq_true] at hchk; exact hchk.1.1.1) henv hcell hrm
+    (fun c i => runs_path hchk hK)
+    (fun c i => by
+      rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> rw [h]
+      · exact hexit c i ht
+      · exact (hok c i ht).vtbl hn
+      · intro x hx
+        rcases List.mem_append.mp hx with hx | hx
+        · exact (hok c i ht).ttbl hn x hx
+        · obtain ⟨j, hj, rfl⟩ := List.mem_mapIdx.mp hx
+          refine ((hok c i ht).gs j hj).trans ?_
+          simp only [decide_eq_true_eq]
+          congr 2; split_ifs <;> first | rfl | omega)
+    (fun c i => by
+      rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> rw [h]
+      · nofun
+      · exact fun g hg => (hok c i ht).guards g (List.mem_append_left _ hg)
+      · exact fun g hg => (hok c i ht).guards g (List.mem_append_right _ (List.mem_of_mem_take hg)))
+    (fun c i => by
+      rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> simp only [h]
+      · exact fun j hj => absurd hj (Nat.not_lt_zero _)
+      · exact (hok c i ht).vW
+      · exact (hok c i ht).tW.take m)
+    (fun c i hne => by
+      obtain ⟨ht, h1, h2, h3⟩ := fits c i hne
+      have ht0 : 0 ≤ 256 * (c.val : ℤ) + i.val := by positivity
+      generalize 256 * (c.val : ℤ) + i.val = t at *
+      have hq : 0 ≤ t / W := Int.ediv_nonneg ht0 (by omega)
+      have hr : 0 ≤ t % W := Int.emod_nonneg _ (by omega)
+      have hr1 : t % W + 1 ≤ W := Int.emod_lt_of_pos _ (by omega)
+      have a1 := mul_nonneg hes.le (mul_nonneg hq hso)
+      have a2 := mul_nonneg hwb0 hr
+      have a3 := mul_le_mul_of_nonneg_left
+        (mul_le_mul_of_nonneg_right (Int.ediv_le_ediv (by omega) ht.le : t / W ≤ T / W) hso) hes.le
+      have a4 := mul_le_mul_of_nonneg_left hr1 hwb0
+      rw [mul_add, mul_one] at a4
+      exact ⟨by linarith, by linarith, by linarith, h3⟩)
+    (fun c i c' i' hne hne' hcc => by
+      obtain ⟨ht, h1, h2, -⟩ := fits c i hne
+      obtain ⟨ht', h1', h2', -⟩ := fits c' i' hne'
+      have hne : 256 * (c.val : ℤ) + i.val ≠ 256 * (c'.val : ℤ) + i'.val := fun h => hcc (by
+        have := i.isLt; have := i'.isLt
+        exact ⟨Fin.ext (by omega), Fin.ext (by omega)⟩)
+      exact windows_apart hW1 hwb0 hne (fun h => by rw [h])
+        (rows_apart hW1 hso hes.le (by positivity) (by positivity) ht ht'
+          (hrows.imp_left fun h => mul_le_mul_of_nonneg_left h hes.le)) h1 h1' h2 h2')
+    (fun c i => by
+      rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> simp only [h]
+      · nofun
+      · exact fun rd hrd => (hok c i ht).reads rd (List.mem_append_left _ hrd)
+      · exact fun rd hrd => (hok c i ht).reads rd (List.mem_append_right _ (List.mem_of_mem_take hrd)))
+    (fun c i => by
+      rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> simp only [h]
+      · nofun
+      · exact fun bb hbb => (hok c i ht).bases bb (List.mem_append_left _ hbb)
+      · exact fun bb hbb => (hok c i ht).bases bb (List.mem_append_right _ hbb))
+    (fun c i => by
+      rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> simp only [h]
+      exacts [by decide, hv8, ht8])
+    hdisj hle8 hfit regs hsteps hfin
+  refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj hjn => ?_, hframe⟩
+  · have h : P c i = k.vec := by simp only [hP, path]; rw [ite_eq_right (by omega), ite_eq_left hn]
+    have := hcells c i j (by rw [h]; exact hj)
+    simp only [h] at this
+    exact this
+  · obtain ⟨m, hm, h⟩ : ∃ m : ℕ, (m : ℤ) = max (n - k.K * ((256 * (c.val : ℤ) + i.val) % W)) 0 ∧ P c i = k.tailP m :=
+      ⟨(n - k.K * ((256 * (c.val : ℤ) + i.val) % W)).toNat, by omega, by simp only [hP, path]; rw [ite_eq_right (by omega), ite_eq_right (by omega)]⟩
+    have hjm : j < (k.tailP m).W.length := by simp only [tailP, List.length_take]; omega
+    have := hcells c i j (by rw [h]; exact hjm)
+    simp only [h, tailP, List.getElem_take] at this
+    exact this
 
-/-- `is_run h m` proves `IsRun env W base w vals` for lists of `m` writes whose addresses are nodes with
-known values (`value h`). -/
+/-- `is_run h m` proves `IsRun env W base w` for a list of `m` writes whose addresses are nodes with known
+values (`value h`). -/
 macro "is_run " h:term:max m:num : tactic =>
-  `(tactic| (refine ⟨rfl, fun j hj hv => ?_⟩
+  `(tactic| (intro j hj
              replace hj : j < $m := hj
-             interval_cases j <;> exact ⟨rfl, rfl, Eq.trans (by value $h) (by congr 1 <;> simp only [Width.bytes] <;> (push_cast; ring)), rfl⟩))
+             interval_cases j <;> exact ⟨rfl, rfl, Eq.trans (by value $h) (by congr 1 <;> simp only [Width.bytes] <;> (push_cast; ring))⟩))
 
-/-! Tactics for `Path.Ok`. In each, `h` is the hypothesis that the value theorems (`e52 h`) take, and the
+/-! Tactics for `Split.Ok`. In each, `h` is the hypothesis that the value theorems (`e52 h`) take, and the
 bounds come from the context by `omega`. -/
 
 theorem dec_of_val {env : Var → Option ℤ} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜} {x : SymTerm} {z z' : ℤ}
@@ -382,13 +474,19 @@ theorem dec_of_val {env : Var → Option ℤ} {envV : Var → Option (Val 𝕜)}
     (h : x.eval env = some z) (hz : z = z') : x.evalVal envV M₀ = some (.int z') := by
   subst hz; exact SymTerm.evalVal_of_eval M₀ henv (fun a w z h => (hcell a w z h).elim) x h
 
+/-- `Split.sizes` for a concrete kernel. -/
+macro "split_sizes" : tactic => `(tactic| exact ⟨rfl, rfl, Nat.le_of_ble_eq_true rfl, Nat.le_of_ble_eq_true rfl,
+  Nat.le_of_ble_eq_true rfl, Nat.le_of_ble_eq_true rfl⟩)
+
 /-- Splits a goal or goals `∀ x ∈ [a, b, …], P x` into `P a`, `P b`, …. -/
 macro "each_mem" : tactic => `(tactic| (
   simp only [List.forall_mem_cons, List.forall_mem_nil, and_true, List.not_mem_nil, false_imp_iff, implies_true]
   try repeat' apply And.intro))
 
-/-- A path's branch decisions, from the guards' values. -/
+/-- `TblOk` for a literal table, from the guards' values. -/
 macro "path_tbl " env:term:max cell:term:max h:term:max : tactic => `(tactic| (
+  unfold TblOk
+  try dsimp only [$(Lean.mkIdent `kernel):ident]
   each_mem
   all_goals exact dec_of_val $env $cell (by value $h) (by
     (try simp only [decide_eq_true_eq, Bool.false_eq_true, ↓reduceIte]) <;>
@@ -398,13 +496,6 @@ macro "path_tbl " env:term:max cell:term:max h:term:max : tactic => `(tactic| (
 macro "path_reads " h:term:max : tactic => `(tactic| (
   each_mem
   all_goals exact ⟨_, by value $h, by simp only [Width.bytes]; push_cast; omega⟩))
-
-/-- The common summary: 256 threads per CTA, and every parameter used as an integer. -/
-def elemSummary (ps : List ParamSpec) : KernelSummary :=
-  { ntid := 256, params := ps.map (fun p => (p.1, p.2.1)),
-    writes := [{ (default : WriteSummary) with
-      guard := ps.foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0) }] }
-
 
 /-- A launch of `G` CTAs in a row, whose parameters hold integers that fit their widths, fits the common
 summary. -/

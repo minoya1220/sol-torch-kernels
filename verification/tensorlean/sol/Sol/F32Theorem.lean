@@ -34,6 +34,11 @@ variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so : ℤ}
 
 local notation "SH" c:max i:max => (shape a b o n W T sa sb so c i)
 
+/-- The 32-bit cell at `x`, and the two halves of the 64-bit cell at `x`, in initial memory. -/
+def cell32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
+def lo64 (x : SymTerm) : SymTerm := .app1 (Fn1.lo PackTy.b64) (.app1 (Fn1.initCell Width.w64) x)
+def hi64 (x : SymTerm) : SymTerm := .app1 (Fn1.hi PackTy.b64) (.app1 (Fn1.initCell Width.w64) x)
+
 /-- The fp32 element at byte address `X` as the vector path reads it: a half of the 8-byte-aligned
 64-bit word that holds it (low half if `X` is 8-byte aligned, else high half). -/
 def elem64 (X : ℤ) : SymTerm := if X % 8 = 0 then lo64 (.const X) else hi64 (.const (X - 4))
@@ -57,13 +62,13 @@ theorem elem64_lo {X : ℤ} (h : X % 8 = 0) : elem64 X = lo64 (.const X) := by s
 theorem elem64_hi {X : ℤ} (h : X % 8 = 4) : elem64 X = hi64 (.const (X - 4)) := by simp [elem64, h]
 
 theorem val_spec (hu : BCongr 𝕜 ut) (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
-    (c : Fin L.nctaid.size) (i : Fin E.ntid) (hW : PreW (SH c i)) {j : ℕ} (hj : j < 4) (s : Sh) (hs : s = SH c i) :
-    (vecVals ut)[j].evalVal (gridEnvV L E.ntid c i) M₀ =
+    (c : Fin L.nctaid.size) (i : Fin E.ntid) (hW : PreW (SH c i)) (j : ℕ) (hj : j < 4) (s : Sh) (hs : s = SH c i) :
+    (vecW ut)[j].val.evalVal (gridEnvV L E.ntid c i) M₀ =
       (vecSpec ut (s.A + 16 * s.r + 4 * (j : ℤ)) (s.B + 16 * s.r + 4 * (j : ℤ))).evalVal env0 M₀ ∧
-    (tailVals ut)[j].evalVal (gridEnvV L E.ntid c i) M₀ =
+    (tailW ut)[j].val.evalVal (gridEnvV L E.ntid c i) M₀ =
       (tailSpec ut (s.A + 16 * s.r + 4 * (j : ℤ)) (s.B + 16 * s.r + 4 * (j : ℤ))).evalVal env0 M₀ := by
   subst hs
-  have hp := ptrFacts hW
+  have hp := facts hW
   have ev : ∀ {x : SymTerm} {z z' : ℤ}, x.eval (envI (SH c i)) = some z → z = z' →
       x.evalVal (gridEnvV L E.ntid c i) M₀ = (SymTerm.const z').evalVal env0 M₀ := fun h hz =>
     dec_of_val (envI_sound hL c i) (fun a w z h => by simp [envI] at h) h hz
@@ -110,22 +115,14 @@ theorem binop_f32_symbolic (hP : PathsOk bd ut) (hU : BCongr 𝕜 ut)
         ∀ u, (tailSpec ut ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ))
             ((SH c i).B + 16 * (SH c i).r + 4 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w32 u v) ∧
     (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
-  obtain ⟨hcells, hframe⟩ := window_cells hpsE (launchFits hL) hL.cluster (by decide) hL.W1 hL.so0 hL.o0
-    (hL.rows.imp_left (by intro h; omega)) hP.nc (envI_sound hL) (fun c i a w z h => by simp [envI] at h)
-    (regMap hL M₀) (fun c i => path_run hP (preT hL c i)) (fun c i => path_ok (ut := ut) hL M₀ c i _ rfl)
-    hdisj hle8 hfit regs hrun hfin
+  obtain ⟨hvec, htail, hframe⟩ := Split.cells hP.check (by split_sizes) hpsE (launchFits hL) hL.cluster hL.W1 hL.so0 hL.o0 hL.rows (envI_sound hL) (fun c i a w z h => by simp [envI] at h) (regMap hL M₀)
+    (fun c i ht => exit_ok hL M₀ c i _ rfl ht) (fun c i ht => ok hL M₀ c i _ rfl ht) hdisj hle8 hfit regs hrun hfin
   refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj => ?_, hframe⟩ <;> have hW := preW hL c i ht
-  · have e : path ut (SH c i) = vecP ut := by
-      unfold path; rw [ite_eq_right (by show ¬ T ≤ _; omega), ite_eq_left (by exact hn)]
-    obtain ⟨v, hrd, hag⟩ := hcells c i j (by rw [e]; exact hj)
-    exact ⟨v, hrd, fun u hu => hag u (by simp only [e]; exact (val_spec hU hL M₀ c i hW hj _ rfl).1.trans hu)⟩
-  · have e : path ut (SH c i) = tailP ut (tailLen (SH c i)) := by
-      unfold path; rw [ite_eq_right (by show ¬ T ≤ _; omega), ite_eq_right (by show ¬ _ ≤ n; omega)]
-    have hj4 : j < 4 := by have := rFacts hW; omega
-    have hlen : j < tailLen (SH c i) := by unfold tailLen; show j < (n - _).toNat; omega
-    obtain ⟨v, hrd, hag⟩ := hcells c i j (by rw [e]; simp only [tailP, List.length_take]; exact lt_min hlen hj4)
-    exact ⟨v, hrd, fun u hu => hag u (by
-      simp only [e, tailP, List.getElem_take]; exact (val_spec hU hL M₀ c i hW hj4 _ rfl).2.trans hu)⟩
+  · obtain ⟨v, hrd, hag⟩ := hvec c i ht hn j hj
+    exact ⟨v, hrd, fun u hu => hag u ((val_spec hU hL M₀ c i hW j hj _ rfl).1.trans hu)⟩
+  · have hj4 : j < 4 := by have := facts hW; omega
+    obtain ⟨v, hrd, hag⟩ := htail c i ht hn j hj4 hj
+    exact ⟨v, hrd, fun u hu => hag u ((val_spec hU hL M₀ c i hW j hj4 _ rfl).2.trans hu)⟩
 
 /-- **Every element of every row.** With `R` rows of `n ≤ 4 W` elements, `T = R W` working
 threads and enough CTAs (`R W ≤ 256 G`), element `k` of row `q` ends in the 32-bit output cell

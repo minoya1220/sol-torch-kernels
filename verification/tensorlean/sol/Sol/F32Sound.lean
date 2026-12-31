@@ -14,8 +14,7 @@ open N Sol.AddConc IntEval
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-/- The kernel's structured body and its value functions. -/
-variable {bd : Stmt} {ut : SymTerm → SymTerm → SymTerm}
+variable {ut : SymTerm → SymTerm → SymTerm}
 
 def E : KernelSummary := elemSummary ps
 
@@ -149,78 +148,36 @@ theorem rowFacts (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid
     Int.mul_nonneg hq.1 hL.sa0, Int.mul_le_mul_of_nonneg_right hqle hL.sa0, Int.mul_nonneg hq.1 hL.sb0,
     Int.mul_le_mul_of_nonneg_right hqle hL.sb0⟩
 
-end
-
-/-! ## Each thread's path -/
-
-def cell32 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w32) x
-def lo64 (x : SymTerm) : SymTerm := .app1 (Fn1.lo PackTy.b64) (.app1 (Fn1.initCell Width.w64) x)
-def hi64 (x : SymTerm) : SymTerm := .app1 (Fn1.hi PackTy.b64) (.app1 (Fn1.initCell Width.w64) x)
-
-def vecVals (ut : SymTerm → SymTerm → SymTerm) : List SymTerm :=
-  [ut (lo64 n52) (lo64 n61), ut (hi64 n52) (hi64 n61), ut (lo64 n71) (lo64 n72), ut (hi64 n71) (hi64 n72)]
-def tailVals (ut : SymTerm → SymTerm → SymTerm) : List SymTerm :=
-  [ut (cell32 n52) (cell32 n61), ut (cell32 n92) (cell32 n93), ut (cell32 n71) (cell32 n72),
-    ut (cell32 n96) (cell32 n97)]
-
-def exitP : Path := { tbl := exitTbl }
-def vecP (ut : SymTerm → SymTerm → SymTerm) : Path :=
-  { tbl := vecTbl, W := vecW ut, R := vecR, B := vecB, vals := vecVals ut }
-def tailP (ut : SymTerm → SymTerm → SymTerm) (m : ℕ) : Path :=
-  { tbl := tailTbl m, W := (tailW ut).take m, R := tailR.take (2 * m), vals := (tailVals ut).take m }
-
-def tailLen (s : Sh) : Nat := (s.n - 4 * s.r).toNat
-
-/-- Thread `s`'s path: it exits when it has no window, else handles a full window or the row's tail. -/
-def path (ut : SymTerm → SymTerm → SymTerm) (s : Sh) : Path :=
-  if s.T ≤ s.t then exitP else if 4 * s.r + 4 ≤ s.n then vecP ut else tailP ut (tailLen s)
-
-theorem path_run (hP : PathsOk bd ut) {s : Sh} (h : PreT s) :
-    checkRun (runWith bd (path ut s).tbl) (path ut s).W (path ut s).R (path ut s).B (path ut s).G = true := by
-  unfold path
-  split_ifs with h1 h2
-  · exact hP.exit
-  · exact hP.vec
-  · have : tailLen s ≤ 3 := by unfold tailLen; omega
-    generalize tailLen s = m at *
-    interval_cases m
-    exacts [hP.tail0, hP.tail1, hP.tail2, hP.tail3]
-
-section
-variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so : ℤ}
-
-theorem path_ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin E.ntid)
-    (s : Sh) (hs : s = shape a b o n W T sa sb so c i) :
-    (path ut s).Ok (envI s) (gridEnvV L E.ntid c i) M₀ s.t s.P s.r n T o (o + 4 * (T / W * so) + 16 * W) 4 16 .w32 := by
+/-- A thread without a window exits. -/
+theorem exit_ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin E.ntid)
+    (s : Sh) (hs : s = shape a b o n W T sa sb so c i) (ht : T ≤ s.t) :
+    TblOk (gridEnvV L E.ntid c i) M₀ (kernel ut).exit := by
   have hT : PreT s := hs ▸ preT hL c i
+  have hTT : s.T = T := by rw [hs]; rfl
+  path_tbl (hs ▸ envI_sound hL c i) (fun a w z h => by simp [envI] at h) hT
+
+/-- A thread that has a window does what `kernel` records. -/
+theorem ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin E.ntid)
+    (s : Sh) (hs : s = shape a b o n W T sa sb so c i) (ht : s.t < T) :
+    (kernel ut).Ok (envI s) (gridEnvV L E.ntid c i) M₀ s.P s.r n o (o + 4 * (T / W * so) + 16 * W) 16 := by
   have henv : ∀ v z, envI s v = some z → gridEnvV L E.ntid c i v = some (.int z) := hs ▸ envI_sound hL c i
   have hcell : ∀ a w z, envI s (.initCell a w) = some z → False := fun a w z h => by simp [envI] at h
-  have hTT : s.T = T := by rw [hs]; rfl
-  unfold path
-  split_ifs with h1 h2
-  · exact ⟨by unfold exitP exitTbl; path_tbl henv hcell hT, .nil, .inl rfl, nofun, nofun, nofun⟩
-  all_goals
-    have hW : PreW s := hs ▸ preW hL c i (by rw [← hs]; omega)
-    have hf := facts hW
-    have hrow := rowFacts hL c i (by rw [← hs]; omega) s hs
-    have := hL.sepA; have := hL.sepB
-    have e6 := fun h : PreW s => e6 h.toPreT
-  · exact ⟨by unfold vecP vecTbl; path_tbl henv hcell hW, by is_run hW 4,
-      .inr (by simp only [vecP, vecVals, List.length_cons, List.length_nil, Width.bytes]; omega),
-      by unfold vecP vecR; path_reads hW, by unfold vecP vecB; path_reads hW, nofun⟩
-  · have hm : (tailLen s : ℤ) = max (s.n - 4 * s.r) 0 := by unfold tailLen; omega
-    generalize tailLen s = m at *
-    refine ⟨?_, IsRun.take (W := tailW ut) (vals := tailVals ut) (by is_run hW 4) m, ?_,
-      fun rd h => ?_, nofun, nofun⟩
-    · show ∀ x ∈ [(n6, false), (n45, true), (n74, decide (m ≤ 0)), (n79, decide (m ≤ 1)), (n84, decide (m ≤ 2)),
-        (n90, decide (m ≤ 3))], _
-      path_tbl henv hcell hW
-    · rcases Nat.eq_zero_or_pos m with rfl | h0
-      · exact .inl rfl
-      · right; simp only [tailP, tailVals, List.length_take, List.length_cons, List.length_nil, Width.bytes]; omega
-    · have all : ∀ rd ∈ tailR, ∃ x, rd.addr.eval (envI s) = some x ∧
-        (x + rd.width.bytes + 8 ≤ o ∨ o + 4 * (T / W * so) + 16 * W + 8 ≤ x) := by unfold tailR; path_reads hW
-      exact all rd (List.mem_of_mem_take h)
+  have hW : PreW s := by subst hs; exact preW hL c i ht
+  have hf := facts hW
+  have hrow := rowFacts hL c i (hs ▸ ht) s hs
+  have := hL.sepA; have := hL.sepB
+  have e6 := fun h : PreW s => e6 h.toPreT
+  exact {
+    vtbl := fun (hn : 4 * s.r + 4 ≤ n) => by path_tbl henv hcell hW
+    ttbl := fun (hn : n < 4 * s.r + 4) => by path_tbl henv hcell hW
+    gs := fun j hj => by
+      replace hj : j < 4 := hj
+      interval_cases j <;> exact dec_of_val henv hcell (by value hW) (by simp only [kernel]; split_ifs <;> omega)
+    vW := by is_run hW 4
+    tW := by is_run hW 4
+    aligned := by simp only [kernel, Width.bytes]; omega
+    reads := by simp only [kernel, vecR, tailR, List.cons_append, List.nil_append]; path_reads hW
+    bases := by simp only [kernel, vecB, List.cons_append, List.nil_append]; path_reads hW }
 
 end
 end Sol.F32

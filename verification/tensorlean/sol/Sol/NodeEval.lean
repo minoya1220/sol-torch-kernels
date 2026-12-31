@@ -126,6 +126,9 @@ theorem wT_eval (h1 : env (.param off .w32) = some W) (h : 1 ≤ W) (h' : W < 2 
   simp only [Fn2.eval, IBin.eval, Option.map_some]
   rw [read_half hh, read_half ⟨by norm_num, by simp only [Width.bits]; norm_num⟩, max_eq_left (by omega), emod_full hh]
 
+theorem mul_mod_zero (q : ℤ) {x k : ℤ} (h : x % k = 0) : (q * x) % k = 0 :=
+  Int.emod_eq_zero_of_dvd ((Int.dvd_of_emod_eq_zero h).mul_left q)
+
 /-- The facts about row `t / W` and place `t % W` that the bounds below need. -/
 theorem divFacts {t W : ℤ} (ht : 0 ≤ t) (hW : 1 ≤ W) :
     0 ≤ t / W ∧ t / W * W ≤ t ∧ t = t / W * W + t % W ∧ 0 ≤ t % W ∧ t % W < W ∧ t / W ≤ t ∧ 0 ≤ t ∧ 0 ≤ t / W * W :=
@@ -273,18 +276,20 @@ elab "value " h:term:max : tactic => withMainContext do
   let e ← go l.appArg! 100
   evalTactic (← `(tactic| exact $(mkIdent e) $h))
 
-/-- `node_values (h : Pre s) using facts` followed by lines `| n52 = v` states and proves, for each line,
-`theorem e52 {s : Sh} (h : Pre s) : n52.eval (envI s) = some v`. `facts h` gives the bounds that the
-arithmetic needs. Operands come before the nodes that use them. -/
+/-- `node_values {s : Sh} (h : Pre s) in envI s using facts h`, followed by lines `| n52 = v`, states and
+proves for each line `theorem e52 {s : Sh} (h : Pre s) : n52.eval (envI s) = some v`. `facts h` gives the
+bounds that the arithmetic needs. Operands come before the nodes that use them. -/
 syntax nodeValue := "| " ident " = " term
-syntax "node_values " "(" ident " : " ident ident ")" " using " ident ppLine nodeValue* : command
+syntax "node_values " bracketedBinder* " in " term " using " term ppLine nodeValue* : command
 macro_rules
-  | `(node_values ($h : $pre $s) using $facts $vs:nodeValue*) => do
+  | `(node_values $bs* in $env using $facts $vs:nodeValue*) => do
+    let some h := bs.back?.bind fun b => (b.raw.find? (·.isIdent)) | Macro.throwError "node_values: no hypothesis"
+    let h : Ident := ⟨h⟩
     let cmds ← vs.mapM fun v => do
       let `(nodeValue| | $n:ident = $t:term) := v | Macro.throwUnsupported
       let e := mkIdentFrom n (.mkSimple ("e" ++ n.getId.toString.drop 1))
-      `(command| theorem $e {$s : $(mkIdent `Sh)} ($h : $pre $s) : SymTerm.eval ($(mkIdent `envI) $s) $n = some $t := by
-          have := $facts $h
+      `(command| theorem $e $bs* : SymTerm.eval $env $n = some $t := by
+          have := $facts
           node $h [])
     return mkNullNode cmds
 end
