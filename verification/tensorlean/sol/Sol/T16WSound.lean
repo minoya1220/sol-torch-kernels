@@ -151,7 +151,7 @@ theorem ok (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so) (M₀ : Mem 𝕜)
   intro j hj hjn
   replace hj : j < 8 := hj
   obtain ⟨z, hz⟩ := hc j hjn
-  interval_cases j <;> exact gTerm_bool (dec_of_val henv (by value h) (by push_cast; ring)) (by omega) hz
+  interval_cases j <;> exact Sol.F32W.gTerm_bool (dec_of_val henv (by value h) (by push_cast; ring)) (by omega) hz
 
 end
 end Sol.T16W

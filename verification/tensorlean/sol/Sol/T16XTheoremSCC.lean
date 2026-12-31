@@ -30,6 +30,8 @@ open Sol.UsB (Sh.AS cell16)
 
 open Sol.T16 (TCongr)
 
+open Sol.T16S (HCongr)
+
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 

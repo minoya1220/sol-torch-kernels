@@ -19,7 +19,7 @@ open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge 
 namespace Sol.V1HT
 open N IntEval
 open Sol.AddSym (Sh Sh.t Sh.q Sh.r Sh.P Sh.A Sh.B cell16)
-open Sol.F32T (Sh3 Sh3.abH Sh3.acH Sh3.CH)
+open Sol.F32T (Sh3)
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]

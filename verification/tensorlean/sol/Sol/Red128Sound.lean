@@ -1,6 +1,7 @@
 import Sol.Red128Run
 import Sol.PathGridShL
 import Sol.RowSumTheorem
+import Mathlib.Data.List.GetD
 
 /-!
 # Reductions with a 128-lane team per row: what the kernel-decided checks imply
@@ -27,9 +28,9 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 namespace Kernel
 variable (K : Kernel)
 
-/-- A term that uses every parameter as an integer, so that `E` marks them as integer parameters. -/
+/-- A term that uses every integer parameter as an integer, so that `E` marks them as integer parameters. -/
 def paramSum : SymTerm :=
-  K.ps.foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0)
+  (K.ps.filter (·.2.2)).foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0)
 
 def E : KernelSummary :=
   { ntid := 256, params := K.ps.map (fun p => (p.1, p.2.1)),
@@ -708,6 +709,7 @@ structure Ok (K : Kernel) : Prop where
   ps : ParamSpecsValid K.E K.ps
   params : K.okParams = true
   outs : ∀ n (hn : n < K.outs.length), 65536 ≤ (K.outs[n]).1 ∧ (K.outs[n]).1 % (K.outs[n]).2.bytes = 0 ∧
+    (K.outs[n]).2.bytes ≤ 8 ∧
     ∀ m (hm : m < K.outs.length), m < n → (K.outs[m]).1 + 2 * (K.outs[m]).2.bytes ≤ (K.outs[n]).1
 
 theorem cls_zero {i : Nat} (h : cls i = 0) : i % 128 = 0 := by
@@ -721,7 +723,7 @@ theorem Ok.check_cls (hK : K.Ok) (i : Nat) : K.check (cls i) = true := by
   rcases cls_lt i with h | h | h <;> rw [h]
   exacts [hK.check_0, hK.check_1, hK.check_2]
 
-theorem width_bytes (w : Width) : 1 ≤ w.bytes ∧ w.bytes ≤ 8 := by cases w <;> decide
+theorem width_pos (w : Width) : 1 ≤ w.bytes := by cases w <;> decide
 
 def c0 {L : Launch 𝕜} (hF : K.FixedLaunch L) : Fin L.nctaid.size := ⟨0, by rw [nctaid_size hF]; decide⟩
 
@@ -761,14 +763,14 @@ theorem fixed_launch (hK : K.Ok) (L : Launch 𝕜) (hF : K.FixedLaunch L) (M₀ 
       a = (K.outs[n]).1 + (K.outs[n]).2.bytes * r → b = (K.outs[m]).1 + (K.outs[m]).2.bytes * s →
       a < b + (K.outs[m]).2.bytes → b < a + (K.outs[n]).2.bytes → n = m ∧ r = s := by
     intro n m hn hm r s a b hr hs ea eb hab hba
-    have pn := width_bytes (K.outs[n]).2
-    have pm := width_bytes (K.outs[m]).2
+    have pn := width_pos (K.outs[n]).2
+    have pm := width_pos (K.outs[m]).2
     rcases lt_trichotomy n m with h | rfl | h
-    · have := (hK.outs m hm).2.2 n hn h
+    · have := (hK.outs m hm).2.2.2 n hn h
       interval_cases r <;> interval_cases s <;> omega
     · refine ⟨rfl, ?_⟩
       interval_cases r <;> interval_cases s <;> omega
-    · have := (hK.outs n hn).2.2 m hm h
+    · have := (hK.outs n hn).2.2.2 m hm h
       interval_cases r <;> interval_cases s <;> omega
   have row : ∀ i : Fin K.E.ntid, i.val / 128 < 2 := fun i => by have := hiN i; omega
   have main := Sol.pathExecL_grid_finalMem_sh 4 (block := block) (ps := K.ps) (body := K.body)
@@ -791,7 +793,7 @@ theorem fixed_launch (hK : K.Ok) (L : Launch 𝕜) (hF : K.FixedLaunch L) (M₀ 
     (fun c => hld_ok hwf ha h1 hs hsa hl hv hb hF M₀ c)
     (fun c i => rmL_sound hwf ha M₀ c i (hce c i))
     (fun c i => decC_sound (hiN i) (hce c i))
-    (fun c i => run_eq (hK.check_cls _))
+    (fun c i => by have h := run_eq (hK.check_cls i.val); unfold run at h; exact h)
     (fun c i a w _ v hv => hfit a w v hv)
     (fun c i b hb => by rw [(check_facts (hK.check_cls _)).1] at hb; cases hb)
     (fun c i g hg => by rw [(check_facts (hK.check_cls _)).2.1] at hg; cases hg)
@@ -812,7 +814,9 @@ theorem fixed_launch (hK : K.Ok) (L : Launch 𝕜) (hF : K.FixedLaunch L) (M₀ 
       rw [w₁, w₂] at hov
       obtain ⟨rfl, hr⟩ := apart hn₁ hn₂ (row i₁) (row i₂) ha₁ ha₂ (by omega) (by omega)
       exact ⟨by rw [ha₁, ha₂, hr], by rw [w₁, w₂]⟩)
-    (fun c i sw hsw => (width_bytes _).2)
+    (fun c i sw hsw => by
+      obtain ⟨-, n, hn, -, hw⟩ := mem_writes hK.check_0 hK.check_1 hK.check_2 hsw
+      rw [w_width hw]; exact (hK.outs n hn).2.2.1)
     hrun hfin
   obtain ⟨_, hvals, hframe⟩ := main
   refine ⟨fun r hr n hn => ?_, fun a ha => hframe a ?_⟩
@@ -829,8 +833,8 @@ theorem fixed_launch (hK : K.Ok) (L : Launch 𝕜) (hF : K.FixedLaunch L) (M₀ 
     rw [hdiv] at hruns
     obtain ⟨c', i', sw', v, hsw', hw', hr', hrd, hag⟩ := hvals (c0 hF) i0 _ _ hmem hruns
     obtain ⟨hm', n', hn', rfl, hw'', ha'⟩ := at_ hsw' hr'
-    have pn := width_bytes (K.outs[n]).2
-    have pn' := width_bytes (K.outs[n']).2
+    have pn := width_pos (K.outs[n]).2
+    have pn' := width_pos (K.outs[n']).2
     obtain ⟨rfl, hrow⟩ := apart hn hn' hr (row i') rfl ha' (by omega) (by omega)
     have hi' : i' = i0 := Fin.ext (by show i'.val = 128 * r; omega)
     have hcc : c' = c0 hF := Fin.ext (by have h1 := nctaid_size hF; have := c'.isLt; show c'.val = 0; omega)
@@ -841,7 +845,7 @@ theorem fixed_launch (hK : K.Ok) (L : Launch 𝕜) (hF : K.FixedLaunch L) (M₀ 
     obtain ⟨-, n, hn, -, hw, hb⟩ := at_ hsw hrb
     have hi2 := row i
     have hfar := ha _ (List.getElem_mem hn)
-    have pn := width_bytes (K.outs[n]).2
+    have pn := (hK.outs n hn).2.2.1
     rw [hw]
     have hb' : b = (K.outs[n]).1 ∨ b = (K.outs[n]).1 + (K.outs[n]).2.bytes := by
       rcases (show i.val / 128 = 0 ∨ i.val / 128 = 1 by omega) with h | h <;> rw [h] at hb <;> omega

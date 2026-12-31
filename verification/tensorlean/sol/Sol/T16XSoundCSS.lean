@@ -116,11 +116,11 @@ theorem facts (hL : T16XLaunch L G a b e o n W T p44 sa sb se so ssb sse) (c : F
 
 /-- A thread that has a window does what `kernel` records. -/
 theorem ok {ut : SymTerm → SymTerm → SymTerm → SymTerm} {ht : SymTerm → SymTerm → SymTerm → SymTerm → SymTerm → SymTerm → SymTerm} (hL : T16XLaunch L G a b e o n W T p44 sa sb se so ssb sse) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
-    (i : Fin 256) (ht : 256 * (c.val : ℤ) + i.val < T) :
+    (i : Fin 256) (htT : 256 * (c.val : ℤ) + i.val < T) :
     (kernel ut ht).Ok ((params a b e o n W T p44 sa sb se so ssb sse).env c.val i.val) (gridEnvV L 256 c i) M₀
       (o + 2 * ((256 * (c.val : ℤ) + i.val) / W * so)) ((256 * (c.val : ℤ) + i.val) % W) n o
       (o + 2 * (T / W * so) + 16 * W) 16 := by
-  have h := facts hL c i ht
+  have h := facts hL c i htT
   have henv := hL.loaded.env c i
   have hf := h; simp only [Facts, ThreadOk, RowOk, StepOk] at hf
   have sepA := hL.sepA; have sepB := hL.sepB; have sepE := hL.sepE
