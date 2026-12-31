@@ -14,10 +14,11 @@ PTX's sign-bias term is 0):
   is the zero-padded matrix's element at column `64 j + c`;
 - `padded_sum`: the zero-padded sums over `64 T` columns equal the sums over the `K` real columns.
 
-**Not linked to the full run.** These lemmas are about the formulas, read off the PTX by hand. They do
-not show that the kernel's run computes them, that the zeros stay in stage 0 until the first tile is
-read, or that the rest of the run matches the `64 T` run: `gemm_correctT` fixes K and the row
-strides at `64 T`, so K divisible by 8 but not by 64 stays unproved end to end. -/
+**Not linked to the full run.** These lemmas are about the formulas. `MaskPin.lean` checks against the
+parse that the kernel holds the instructions that compute them. Neither file shows that the run
+computes them, that the zeros stay in stage 0 until the first tile is read, or that the rest of
+the run matches the `64 T` run: `gemm_correctT` fixes K and the row strides at `64 T`, so K
+divisible by 8 but not by 64 stays unproved end to end. -/
 
 namespace Sol.TcAnyM.Mask
 
