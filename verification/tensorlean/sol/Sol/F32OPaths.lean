@@ -1,6 +1,6 @@
-import Sol.F32ONodes
-import Sol.PathCheck
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
+import Sol.Record
+import Sol.NodeEval2
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
 /-! # The fp32 two-input kernel's paths, two outer dimensions
@@ -10,7 +10,7 @@ decision table for the branch guards it meets. Both the window count (offset 28)
 size (offset 36) are divisors, rewritten by `nzRewrite2`. -/
 
 namespace Sol.F32O
-open Sol.F32O.N
+open IntEval
 
 /-- The launch parameters, by offset. -/
 def params (a b o n W T S0 S1 sa0 sa1 sb0 sb1 so so1 : ℤ) : Params :=
@@ -18,18 +18,21 @@ def params (a b o n W T S0 S1 sa0 sa1 sb0 sb1 so so1 : ℤ) : Params :=
    (36, .w32, S0), (40, .w32, S1), (44, .w32, sa0), (48, .w32, sa1), (52, .w32, sb0), (56, .w32, sb1),
    (60, .w32, so), (64, .w32, so1)]
 
-/-- What such a kernel does on each path. Guard `n6` says that the thread has no window, the next one that its
-window is not full; the vector path's other guards test the inputs' alignment. -/
-def kernel (ut : SymTerm → SymTerm → SymTerm) : Split where
+/-- The kernel that the paths are recorded from. -/
+def sample : Sample where
+  body := stmt_of% (include_str "add_f32_o2.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32Int32_Int32Int32Int32Int32Int32Int32_Int32Int32_0"
   ps := (params 0 0 0 0 0 0 0 0 0 0 0 0 0 0).specs
   offW := 28
   offT := 32
-  offS := 36
   K := 4
-  vec := { tbl := [(n6, false), (n53, false), (n65, false), (n75, false)], W := vecW ut, R := vecR, B := vecB }
-  tail := { tbl := [(n6, false), (n53, true)], W := tailW ut, R := tailR }
-  gs := [n86, n91, n96, n102]
-  rds := 2
+  offS := 36
+  names := [("nO", offT (q'T 28) 36 (.var (.param 60 .w32)) (.var (.param 64 .w32))),
+    ("nA", offT (q'T 28) 36 (.var (.param 44 .w32)) (.var (.param 48 .w32))),
+    ("nB", offT (q'T 28) 36 (.var (.param 52 .w32)) (.var (.param 56 .w32)))]
+
+/-- What such a kernel does on each path. Recorded from `sample`. -/
+record_paths kernel
+    (ut : SymTerm → SymTerm → SymTerm := fun x y => .app2 (.fbin .add {} .f32) x y) from sample
 
 /-- What the template needs from one kernel `bd`: every path does what `kernel` records. -/
 structure PathsOk (bd : Stmt) (ut : SymTerm → SymTerm → SymTerm) : Prop where

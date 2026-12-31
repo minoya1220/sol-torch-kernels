@@ -327,28 +327,146 @@ elab "value " h:term:max : tactic => withMainContext do
   let rec go (e : Expr) (fuel : Nat) : MetaM Name := do
     let e ← whnfCore e
     if let .const (.str _ n) _ := e then
-      if n.startsWith "n" && (n.drop 1).all Char.isDigit then return .mkSimple ("e" ++ n.drop 1)
+      if e.constName!.getPrefix.getString! == "N" then return .mkSimple ("e" ++ n.drop 1)
     match fuel, ← unfoldDefinition? e with
     | k + 1, some e' => go e' k
     | _, _ => throwError "value: {e} is not a node"
   let e ← go l.appArg! 100
   evalTactic (← `(tactic| exact $(mkIdent e) $h))
 
-/-- `node_values (h : Facts …) in env`, followed by lines `| n52 = v`, states and proves for each line
-`theorem e52 (h : Facts …) : n52.eval env = some v`. `Facts` is the file's own conjunction of `Thread`, `Row`
-and other bounds, which the arithmetic reads. Operands come before the nodes that use them. -/
-syntax nodeValue := "| " ident " = " term
-syntax "node_values " "(" ident " : " term ")" " in " term ppLine nodeValue* : command
-macro_rules
-  | `(node_values ($h:ident : $facts) in $env $vs:nodeValue*) => do
-    let cmds ← vs.mapM fun v => do
-      let `(nodeValue| | $n:ident = $t:term) := v | Macro.throwUnsupported
-      let e := mkIdentFrom n (.mkSimple ("e" ++ n.getId.toString.drop 1))
-      `(command| theorem $e ($h : $facts) : SymTerm.eval $env $n = some $t := by
-          have bounds := $h
-          simp only [$(mkIdent `Facts):ident, ThreadOk, RowOk, StepOk] at bounds
-          node $h [])
-    return mkNullNode cmds
+/-! ### The values as linear forms -/
+
+/-- `c + Σ kᵢ aᵢ`, each atom with its syntax. -/
+structure Lin where
+  ts : List (String × Term × ℤ) := []
+  c : ℤ := 0
+
+/-- A node's value: a linear form, or 1 if a comparison holds and else 0. -/
+inductive NodeVal | lin (l : Lin) | cond (p : Term)
+
+namespace Lin
+def add (x y : Lin) : Lin :=
+  { c := x.c + y.c
+    ts := (y.ts.foldl (init := x.ts) fun ts (k, a, m) => match ts.find? (·.1 == k) with
+      | some _ => ts.map fun t => if t.1 == k then (k, a, t.2.2 + m) else t
+      | none => ts ++ [(k, a, m)]).filter (·.2.2 != 0) }
+def scale (m : ℤ) (x : Lin) : Lin := if m == 0 then {} else ⟨x.ts.map fun (k, a, n) => (k, a, m * n), m * x.c⟩
+def num (z : ℤ) : Term := Syntax.mkNumLit (toString z)
+def atom (k : String) (a : Term) : Lin := { ts := [(k, a, 1)] }
+
+def stx (x : Lin) : MetaM Term := do
+  let ts ← x.ts.mapM fun (_, a, m) => if m == 1 then pure a else `($(num m) * $a)
+  let ts := if x.c == 0 && !ts.isEmpty then ts else ts ++ [num x.c]
+  ts.tail.foldlM (fun a b => `($a + $b)) ts.head!
+
+def mul (x y : Lin) : MetaM Lin := do
+  if y.ts.isEmpty then return x.scale y.c
+  if x.ts.isEmpty then return y.scale x.c
+  let mut z := (x.scale y.c).add ({ y with c := 0 }.scale x.c)
+  for (k, a, m) in x.ts do
+    for (l, b, n) in y.ts do
+      z := z.add ((atom s!"{k}*{l}" (← `(($a * $b)))).scale (m * n))
+  return z
+end Lin
+
+def NodeVal.stx : NodeVal → MetaM Term
+  | .lin x => x.stx
+  | .cond p => `(if $p then 1 else 0)
+
+/-- The value of operation `f` on the operands' values, simplified as the row's alignment allows. The `node`
+tactic then proves it, so a wrong guess here is an error, not a wrong theorem. -/
+def nodeOp (f : Fn1 ⊕ Fn2) (vs : List NodeVal) : MetaM NodeVal := do
+  let zero := NodeVal.lin {}
+  match f, vs with
+  | .inl (.cvt ..), [v] => return v
+  | .inr (.ibin .add _), [.lin x, .lin y] => return .lin (x.add y)
+  | .inr (.ibin .sub _), [.lin x, .lin y] => return .lin (x.add (y.scale (-1)))
+  | .inr (.ibin .mulLo _), [.lin x, .lin y] | .inr (.mulWide _), [.lin x, .lin y] => return .lin (← x.mul y)
+  | .inr (.shl _), [.lin x, .lin k] => return .lin (x.scale (2 ^ k.c.toNat))
+  | .inr (.shr t), [.lin x, .lin k] =>
+    if k.c + 2 ≥ t.width.bits then return zero
+    let d := Lin.num (2 ^ k.c.toNat)
+    let s ← x.stx
+    return .lin (.atom s!"({s})/{d}" (← `(($s / $d))))
+  | .inr (.ibin .and _), [.lin x, .lin m] =>
+    if m.c < 16 then return zero
+    let d : ℤ := 2 ^ 64 - m.c
+    return .lin { x with c := x.c - x.c % d }
+  | .inr (.setp c _), [.lin x, .lin y] =>
+    if y.ts.isEmpty && (y.c ≥ 2 ^ 63 || (y.c == 0 && c == .lt)) then return zero
+    if x.ts.isEmpty && y.ts.isEmpty then return .lin { c := if c.eval x.c y.c then 1 else 0 }
+    let (a, b) := (← x.stx, ← y.stx)
+    return .cond (← match c with
+      | .ge => `($b ≤ $a) | .gt => `($b < $a) | .le => `($a ≤ $b) | .lt => `($a < $b) | .eq => `($a = $b)
+      | _ => `($a ≠ $b))
+  | .inr (.pbin .or), [.lin x, v] | .inr (.pbin .or), [v, .lin x] =>
+    return if x.c == 0 then v else .lin x
+  | .inr (.pbin .or), [.cond p, .cond q] => return .cond (← `($p ∨ $q))
+  | .inr (.pbin .and), [.lin x, v] | .inr (.pbin .and), [v, .lin x] => return if x.c == 0 then .lin x else v
+  | .inr (.pbin .and), [.cond p, .cond q] => return .cond (← `($p ∧ $q))
+  | _, _ => throwError "node_values: no rule for the value of an operation"
+
+unsafe def evalNodeImpl (e : Expr) : MetaM SymTerm := evalExpr SymTerm (mkConst ``SymTerm) e
+@[implemented_by evalNodeImpl] opaque evalNode (e : Expr) : MetaM SymTerm
+
+/-- The values of the current namespace's nodes `N.n0`, `N.n1`, …: each node's name and value. A node with a
+theorem already, such as `eQ` for `N.nQ`, has the value stated there. -/
+def nodeValues (env : Expr) : MetaM (Array (Name × Term)) := do
+  let ns ← getCurrNamespace
+  let mut known : Std.HashMap Name NodeVal := {}
+  let mut out := #[]
+  let var (v : Expr) : MetaM Lin := do
+    let x ← whnf (← whnf (mkApp env v)).appArg!
+    let .fvar x := x | throwError "node_values: no variable for {v}"
+    let n := (← x.getUserName).eraseMacroScopes
+    return .atom n.toString (mkIdent n)
+  let given (n : Name) : MetaM NodeVal := do
+    let thm := ns ++ .mkSimple ("e" ++ n.getString!.drop 1)
+    if n.getString! == "nT" then
+      let cx ← var (mkApp (mkConst ``Var.sreg) (mkConst ``SReg.ctaidX))
+      return .lin ((cx.scale 256).add (← var (mkConst ``Var.tid)))
+    let some ci := (← getEnv).find? thm | throwError "node_values: no theorem {thm} for the value of {n}"
+    forallTelescope ci.type fun _ t => do
+      let some (_, _, r) := t.eq? | throwError "node_values: {thm} is not an equation"
+      let s ← PrettyPrinter.delab r.appArg!
+      let p ← `(($s))
+      return .lin (.atom (toString s) (if s.raw.isIdent then s else p))
+  let mut i := 0
+  while (← getEnv).contains (ns ++ `N ++ .mkSimple s!"n{i}") do
+    let n := ns ++ `N ++ .mkSimple s!"n{i}"
+    i := i + 1
+    let some d := (← getConstInfo n).value? | continue
+    let mut vs := []
+    for a in d.getAppArgs.toList.drop 1 do
+      let v ← if a.isAppOf ``SymTerm.const then do
+            let .const z ← evalNode a | throwError "node_values: not a constant"
+            pure (.lin { c := z })
+          else if a.isAppOf ``SymTerm.var then .lin <$> var a.appArg!
+          else match known[a.constName!]? with
+            | some v => pure v
+            | none => given a.constName!
+      vs := vs ++ [v]
+    let f ← match ← evalNode d with
+      | .app1 f _ => pure (.inl f) | .app2 f _ _ => pure (.inr f)
+      | _ => throwError "node_values: {n} is not an operation on one or two operands"
+    let v ← nodeOp f vs
+    known := known.insert n v
+    out := out.push (n, ← v.stx)
+  return out
+
+/-- `node_values (h : Facts …) in env` finds the value `v` of each integer term `N.n5` that `record_paths` named
+and proves `theorem e5 (h : Facts …) : N.n5.eval env = some v`. `Facts` is the file's own conjunction of
+`ThreadOk`, `RowOk` and other bounds, which the arithmetic reads. The values of `N.nT`, `N.nR` and `N.nQ`
+come from the theorems `eT`, `eR` and `eQ`. -/
+elab "node_values " "(" h:ident " : " facts:term ")" " in " env:term : command => do
+  let vs ← Command.runTermElabM fun _ => do
+    nodeValues (← Term.elabTermEnsuringType env (← mkArrow (mkConst ``Var) (← mkAppM ``Option #[mkConst ``Int])))
+  for (n, v) in vs do
+    let e := mkIdent (.mkSimple ("e" ++ n.getString!.drop 1))
+    Command.elabCommand (← `(command| theorem $e ($h : $facts) : SymTerm.eval $env $(mkIdent n) = some $v := by
+      have bounds := $h
+      simp only [$(mkIdent `Facts):ident, ThreadOk, RowOk, StepOk] at bounds
+      node $h []))
 end
 
 end Sol.IntEval

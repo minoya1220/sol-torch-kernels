@@ -14,7 +14,7 @@ open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge PtxSem.Symbolic.Reconstruct.Summary
 namespace Sol.F32T
 
-open N IntEval
+open IntEval
 
 open Sol.F32 (Sh Sh.t Sh.q Sh.r Sh.P Sh.A Sh.B env0 cell32 lo64 hi64 elem64)
 

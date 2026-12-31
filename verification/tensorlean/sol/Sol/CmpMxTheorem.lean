@@ -1,5 +1,5 @@
 import Sol.CmpMxSound
-import Sol.WarpEnv
+import Sol.CmpSpec
 
 /-!
 # fp32 comparison kernels with the first input contiguous and the second strided (bool output) are correct for
@@ -18,7 +18,7 @@ open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge PtxSem.Symbolic.Reconstruct.Summary
 namespace Sol.CmpMx
 
-open N IntEval Sol.WarpEnv
+open IntEval Sol.WarpEnv
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -133,41 +133,7 @@ theorem cmp_f32_every_element (hP : PathsOk bd ut) (hU : fn2EnvFree ut = true)
   simp only [hsq, hsr] at hv htl
   exact ⟨fun hn => (by int_congr : _ = _).mp (hv hn), fun hn => (by int_congr : _ = _).mp (htl hn (k % 4) (by push_cast; omega))⟩
 
-/-! ## The stored values as integers -/
-
-/-- A comparison's 0-or-1 value: 1 where `c` gives 1, 0 where it gives another value. -/
-theorem selC_val {c : Fn2} {env : Var → Option (Val 𝕜)} {M : Mem 𝕜} {x y : SymTerm} {u : Val 𝕜}
-    (h : (SymTerm.app2 c x y).evalVal env M = some u) :
-    (selC c x y).evalVal env M = some (.int (if u = .int 1 then 1 else 0)) := by
-  unfold selC
-  rw [show (SymTerm.app3 .selp (.app2 c x y) n10 n20).evalVal env M =
-      ((SymTerm.app2 c x y).evalVal env M).bind (fun d => if d = .int 1 then (n10 : SymTerm).evalVal env M
-        else (n20 : SymTerm).evalVal env M) from rfl, h, Option.bind_some]
-  split_ifs <;> rfl
-
-/-- Four 0-or-1 results packed by the kernel's two byte permutes: result `j` in byte `j`. -/
-theorem pack4_val {env : Var → Option (Val 𝕜)} {M : Mem 𝕜} {s0 s1 s2 s3 : SymTerm} {b0 b1 b2 b3 : Bool}
-    (h0 : s0.evalVal env M = some (.int (if b0 then 1 else 0)))
-    (h1 : s1.evalVal env M = some (.int (if b1 then 1 else 0)))
-    (h2 : s2.evalVal env M = some (.int (if b2 then 1 else 0)))
-    (h3 : s3.evalVal env M = some (.int (if b3 then 1 else 0))) :
-    (pack4 s0 s1 s2 s3).evalVal env M = some (.int ((if b0 then 1 else 0) + 256 * (if b1 then 1 else 0) +
-      65536 * (if b2 then 1 else 0) + 16777216 * (if b3 then 1 else 0))) := by
-  simp only [pack4, SymTerm.evalVal, h0, h1, h2, h3, n115, n127]
-  cases b0 <;> cases b1 <;> cases b2 <;> cases b3 <;> rfl
-
-/-- A 0-or-1 result as the byte the tail stores. -/
-theorem byte_val {env : Var → Option (Val 𝕜)} {M : Mem 𝕜} {s : SymTerm} {b : Bool}
-    (h : s.evalVal env M = some (.int (if b then 1 else 0))) :
-    (byteOf s).evalVal env M = some (.int (if b then 1 else 0)) := by
-  rw [show (byteOf s).evalVal env M = (s.evalVal env M).bind (fun d => Fn1.evalVal M (Fn1.cvtData none
-      { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.int false Width.w8)
-      (CTy.int false Width.w16) Width.w8 Width.w16) d) from rfl, h]
-  cases b <;> rfl
-
 end
 end Sol.CmpMx
 #print axioms Sol.CmpMx.cmp_f32_symbolic
 #print axioms Sol.CmpMx.cmp_f32_every_element
-#print axioms Sol.CmpMx.pack4_val
-#print axioms Sol.CmpMx.byte_val

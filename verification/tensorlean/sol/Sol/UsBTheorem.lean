@@ -19,7 +19,7 @@ open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge PtxSem.Symbolic.Reconstruct.Summary
 namespace Sol.UsB
 
-open N IntEval
+open IntEval
 
 open Sol.AddSym (Sh Sh.t Sh.q Sh.r Sh.P shape env0)
 
@@ -92,7 +92,7 @@ theorem unops_b16_symbolic (hP : PathsOk bd ut pt) (hU : UCongr 𝕜 ut) (hB : B
     generalize (256 * (c.val : ℤ) + i.val) / W = q at *
     generalize (256 * (c.val : ℤ) + i.val) % W = r at *
     interval_cases j <;> ((dsimp only [pkSpec, tailSpec]; if_pos_neg); same_val henv h [hU, hB])
-  · have hj' : j < 7 := by omega
+  · have hj' : j < 8 := by omega
     obtain ⟨v, hrd, hag⟩ := htail c i ht hn j hj' hj
     refine ⟨v, hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
     generalize (256 * (c.val : ℤ) + i.val) / W = q at *

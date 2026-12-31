@@ -1,5 +1,5 @@
-import Sol.CmpBNodes
-import Sol.PathCheck
+import Sol.CmpBBody
+import Sol.Record
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
@@ -10,24 +10,23 @@ kernel checks that each run's writes, reads, store bases and leftover guards are
 ones (`N.vecW` etc.). -/
 
 namespace Sol.CmpB
-open Sol.CmpB.N
 
 /-- The launch parameters, by offset. -/
 def params (a b o n W T p36 sa sb so : ℤ) : Params :=
   [(0, .w64, a), (8, .w64, b), (16, .w64, o), (24, .w32, n), (28, .w32, W), (32, .w32, T),
    (36, .w32, p36), (40, .w32, sa), (44, .w32, sb), (48, .w32, so)]
 
-/-- What such a kernel does on each path. Guard `n6` says that the thread has no window, the next one that its
-window is not full; the vector path's other guards test the inputs' alignment. -/
-def kernel (cmp : Fn2) : Split where
+/-- The kernel that the paths are recorded from. -/
+def sample : Sample where
+  body := Sol.CmpBBody.eq
   ps := (params 0 0 0 0 0 0 0 0 0 0).specs
   offW := 28
   offT := 32
   K := 4
-  vec := { tbl := [(n6, false), (n45, false), (n55, false)], W := vecW cmp, R := vecR }
-  tail := { tbl := [(n6, false), (n45, true)], W := tailW cmp, R := tailR, w := .w8 }
-  gs := [n67, n72, n77, n82]
-  rds := 2
+  w := .w8
+
+/-- What such a kernel does on each path. Recorded from `sample`. -/
+record_paths kernel (cmp : Fn2 := .fsetp .eq false .f32 false) from sample
 
 /-- What the template needs from one kernel `bd`: every path does what `kernel` records. -/
 structure PathsOk (bd : Stmt) (cmp : Fn2) : Prop where

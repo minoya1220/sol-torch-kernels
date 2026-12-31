@@ -1,5 +1,5 @@
 import Sol.N2Final
-import Sol.FoldC3
+import Sol.Red128Tree
 
 /-!
 # The 128-lane L2 norm's output: the square root of the sum of four warp sums
@@ -21,7 +21,7 @@ open Sol.RowSum (faddF fadd foldC3 foldC3_eval)
 open PtxSem.Symbolic.Reconstruct.PureCert
 
 namespace Sol.N2
-open Sol.Red128.Kernel (bflySrc findOwn findPull findOwn_mem findPull_mem lt256 ceT_sound2 envR2)
+open Sol.Red128.Kernel (bflySrc ldSrc xel envR2 chain_eval lane_eval pulls_eval team_src)
 
 set_option linter.unusedSectionVars false
 set_option maxRecDepth 100000
@@ -30,7 +30,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
   [Spec.Transcendental 𝕜]
 
 /-- Lane `j`'s partial sum, as the kernel's term (the first butterfly's source). -/
-def P : SymTerm := match findOwn (.warpValue 338 1 0) K.stgs with | some (_, T) => T | none => .const 0
+def P : SymTerm := K.sent 338
 
 def site (s : Nat) : Nat := 338 + 2 * s
 
@@ -53,37 +53,12 @@ def fsqrtF : Fn1 := .fun1 .sqrt { rnd := none, ftz := false, sat := false, appro
 /-- `x * x + a` as the kernel's `fma.rn.f32`. -/
 def sqAdd (x a : SymTerm) : SymTerm := .app3 ffmaF x x a
 
-def pairHas (x : Nat) (T : SymTerm) (sf : Nat → Nat) : Bool :=
-  match findOwn (.warpValue x 1 0) K.stgs, findPull (.warpValue x 0 0) K.stgs with
-  | some (_, T₁), some (src, T₂) => Sol.AddConc.teq T₁ T && Sol.AddConc.teq T₂ T &&
-      (List.range 256).all fun t => src t == sf t
-  | _, _ => false
-
-/-- The warp lane whose sum lane `t` loads: lane 0 of warp `4 (t / 128) + t % 4`. -/
-def ldSrc (t : Nat) : Nat := 32 * (4 * (t / 128) + t % 4)
-
-/-- The value that the shared load reads. -/
-def ldV : SymTerm :=
-  match findPull (.warpValue 361 2 0) K.stgs with | some (_, V) => V | none => .unknown
-
-def ldHas : Bool :=
-  match findPull (.warpValue 361 2 0) K.stgs with
-  | some (src, _) => (List.range 256).all fun t => src t == ldSrc t
-  | none => false
-
 set_option maxHeartbeats 0 in
-theorem shape_ok : ((List.range 5).all fun s => pairHas (site s) (Tk s) (bflySrc (2 ^ s))) = true ∧
-    Sol.AddConc.teq ldV (Tk 5) = true ∧
-    pairHas 362 (Uk 0) (bflySrc 1) = true ∧ pairHas 364 (Uk 1) (bflySrc 2) = true ∧
-    Sol.AddConc.teq (K.out 0).val (.app1 fsqrtF (Uk 2)) = true ∧ ldHas = true ∧
-    envFreeT P = true ∧ P.mentions (inVars (K.stgs.map Stg.var)) = false := by decide +kernel
+theorem shape_ok : K.chain 5 site Tk = true ∧ K.pulls (.warpValue 361 2 0) (Tk 5) ldSrc = true ∧
+    K.chain 2 (fun s => 362 + 2 * s) Uk = true ∧ Sol.AddConc.teq (K.out 0).val (.app1 fsqrtF (Uk 2)) = true ∧
+    K.closedAt (fun _ => P) 0 = true := by decide +kernel
 
-attribute [local irreducible] Sol.Red128.Kernel.stgs P ldV
-
-/-- Element `c` of row `r` of `x` (row-major fp32 at byte 4096, rows of 1024): half `c % 2` of the
-64-bit cell at `4096 + 4096 r + 8 (c / 2)`. -/
-def xel (r c : Nat) : SymTerm :=
-  .app1 (if c % 2 = 0 then .lo .b64 else .hi .b64) (.app1 (.initCell .w64) (.const ((4096 + 4096 * r + 8 * (c / 2) : Nat) : ℤ)))
+attribute [local irreducible] Sol.Red128.Kernel.stgs P
 
 /-- Lane `l` of team `r` adds the squares of columns `4 l + k` and `512 + 4 l + k` into accumulator
 `k` (starting from +0.0, each step one `fma`), then combines `(acc3 + acc1) + (acc2 + acc0)`. -/
@@ -94,43 +69,11 @@ def specP2 (j : Nat) : SymTerm :=
   fadd (fadd (acc 3) (acc 1)) (fadd (acc 2) (acc 0))
 
 set_option maxHeartbeats 0 in
-theorem spec_free : (List.range 256).all (fun j => envFreeT (specP2 j) &&
-    !((specP2 j).mentions (inVars (K.stgs.map Stg.var)))) = true := by decide +kernel
+theorem spec_free : (List.range 256).all (K.closedAt specP2) = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
 theorem specP2_ok : (List.range 256).all (fun j => Sol.AddConc.teq (foldC3 (K.ceT j) P) (specP2 j)) = true := by
   decide +kernel
-
-theorem srcFin_congr {n : Nat} {src src' : Nat → Nat} {j : Fin n} (h : src j.val = src' j.val) :
-    srcFin src j = srcFin src' j := by
-  unfold srcFin; simp only [h]
-
-theorem pairHas_spec {x : Nat} {T : SymTerm} {sf : Nat → Nat} (h : pairHas x T sf = true) :
-    ∃ act src, Stg.own (.warpValue x 1 0) act T ∈ K.stgs ∧ Stg.pull (.warpValue x 0 0) src T ∈ K.stgs ∧
-      ∀ t < 256, src t = sf t := by
-  unfold pairHas at h
-  split at h
-  · rename_i act T₁ src T₂ ho hp
-    simp only [Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨h1, h2⟩, h3⟩ := h
-    rw [Sol.AddConc.eq_of_teq h1] at ho
-    rw [Sol.AddConc.eq_of_teq h2] at hp
-    exact ⟨act, src, findOwn_mem ho, findPull_mem hp, fun t ht => h3 t (List.mem_range.mpr ht)⟩
-  · cases h
-
-theorem specP2_env {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    (specP2 j.val).evalVal (K.envR2 L M₀ c j) M₀ = (specP2 j.val).evalVal (gridEnvV L E.ntid c j) M₀ := by
-  have h := List.all_eq_true.mp spec_free j.val (List.mem_range.mpr (lt256 j))
-  simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-  exact evalVal_congr_P (P := inVars (K.stgs.map Stg.var)) M₀
-    (fun v hv => stgEnvs_other M₀ K.stgs _ j v (by simpa [inVars] using hv)) _ h.1 h.2
-
-theorem P_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    P.evalVal (K.envR2 L M₀ c j) M₀ = (specP2 j.val).evalVal (gridEnvV L E.ntid c j) M₀ := by
-  obtain ⟨hwf, hv, hb, -⟩ := stgs_ok
-  have hce := ceT_sound2 hwf hv hb hF.toK M₀ c j
-  have h := List.all_eq_true.mp specP2_ok j.val (List.mem_range.mpr (lt256 j))
-  rw [← foldC3_eval hce P, Sol.AddConc.eq_of_teq h, specP2_env]
 
 /-- The warp tree: stage 0 is each lane's partial sum `specP2`, stage `s+1` adds the partner's stage-`s`
 value (lane `j xor 2^s` of the same warp) to lane `j`'s, partner first. -/
@@ -139,16 +82,9 @@ noncomputable def tv (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
   | s + 1, j => do faddF.evalVal (gridEnvV L E.ntid c j) M₀ (← tv L M₀ c s (srcFin (bflySrc (2 ^ s)) j)) (← tv L M₀ c s j)
 
 theorem Tk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) :
-    ∀ s, s ≤ 5 → ∀ j, (Tk s).evalVal (K.envR2 L M₀ c j) M₀ = tv L M₀ c s j
-  | 0, _, j => P_eval hF M₀ c j
-  | s + 1, hs, j => by
-    obtain ⟨hwf, -⟩ := stgs_ok
-    have ih := Tk_eval hF M₀ c s (by omega)
-    obtain ⟨act, src, _, hp, hsrc⟩ := pairHas_spec (List.all_eq_true.mp shape_ok.1 s (List.mem_range.mpr (by omega)))
-    have hpull := stgEnvs_pull M₀ hwf hp (gridEnvV L E.ntid c) j
-    simp only [Tk, SymTerm.evalVal, tv]
-    rw [show K.envR2 L M₀ c j (.warpValue (site s) 0 0) = _ from hpull, ← envR2, ih, ih,
-      srcFin_congr (hsrc j.val (lt256 j))]
+    ∀ s, s ≤ 5 → ∀ j, (Tk s).evalVal (K.envR2 L M₀ c j) M₀ = tv L M₀ c s j :=
+  chain_eval ok M₀ c shape_ok.1 (lane_eval ok hF.toK M₀ c specP2_ok spec_free) fun s j h h' => by
+    simp only [Tk, tv, SymTerm.evalVal, h, h']
     cases tv L M₀ c s (srcFin (bflySrc (2 ^ s)) j) <;> cases tv L M₀ c s j <;> try rfl
     exact fn2_evalVal_congr M₀ rfl _ _
 
@@ -159,32 +95,10 @@ noncomputable def uv (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
   | s + 1, j => do faddF.evalVal (gridEnvV L E.ntid c j) M₀ (← uv L M₀ c s j) (← uv L M₀ c s (srcFin (bflySrc (2 ^ s)) j))
 
 theorem Uk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) :
-    ∀ s, s ≤ 2 → ∀ j, (Uk s).evalVal (K.envR2 L M₀ c j) M₀ = uv L M₀ c s j
-  | 0, _, j => by
-    obtain ⟨hwf, -⟩ := stgs_ok
-    have hld := shape_ok.2.2.2.2.2.1
-    have hV := shape_ok.2.1
-    unfold ldHas at hld; unfold ldV at hV
-    split at hld
-    · rename_i src V hf
-      rw [hf] at hV; dsimp only at hV
-      simp only [List.all_eq_true, beq_iff_eq] at hld
-      simp only [Uk, SymTerm.evalVal, uv]
-      rw [envR2, stgEnvs_pull M₀ hwf (findPull_mem hf), ← envR2, Sol.AddConc.eq_of_teq hV,
-        Tk_eval hF M₀ c 5 le_rfl, srcFin_congr (hld j.val (List.mem_range.mpr (lt256 j)))]
-    · cases hld
-  | s + 1, hs, j => by
-    obtain ⟨hwf, -⟩ := stgs_ok
-    have ih := Uk_eval hF M₀ c s (by omega)
-    have hpair : pairHas (362 + 2 * s) (Uk s) (bflySrc (2 ^ s)) = true := by
-      rcases (show s = 0 ∨ s = 1 by omega) with rfl | rfl
-      · exact shape_ok.2.2.1
-      · exact shape_ok.2.2.2.1
-    obtain ⟨act, src, _, hp, hsrc⟩ := pairHas_spec hpair
-    have hpull := stgEnvs_pull M₀ hwf hp (gridEnvV L E.ntid c) j
-    simp only [Uk, SymTerm.evalVal, uv]
-    rw [show K.envR2 L M₀ c j (.warpValue (362 + 2 * s) 0 0) = _ from hpull, ← envR2, ih, ih,
-      srcFin_congr (hsrc j.val (lt256 j))]
+    ∀ s, s ≤ 2 → ∀ j, (Uk s).evalVal (K.envR2 L M₀ c j) M₀ = uv L M₀ c s j :=
+  chain_eval ok M₀ c shape_ok.2.2.1
+    (fun j => (pulls_eval ok M₀ c shape_ok.2.1 j).trans (Tk_eval hF M₀ c 5 le_rfl _)) fun s j h h' => by
+    simp only [Uk, uv, SymTerm.evalVal, h, h']
     cases uv L M₀ c s j <;> cases uv L M₀ c s (srcFin (bflySrc (2 ^ s)) j) <;> try rfl
     exact fn2_evalVal_congr M₀ rfl _ _
 
@@ -192,8 +106,6 @@ theorem Uk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fi
 noncomputable def W (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (m : Nat) (hm : m < 8) :
     Option (Val 𝕜) :=
   tv L M₀ c 5 ⟨32 * m, by show _ < 256; omega⟩
-
-theorem fin_eq {j : Fin E.ntid} {k : Nat} (hk : k < 256) (h : j.val = k) : j = ⟨k, hk⟩ := Fin.ext h
 
 /-- Team `r`'s value: `(W (4 r) + W (4 r + 1)) + (W (4 r + 2) + W (4 r + 3))`, each `+` the kernel's
 `add.f32`. -/
@@ -211,32 +123,11 @@ noncomputable def teamVal (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.
     faddF.evalVal e2 M₀ x y)
   faddF.evalVal e M₀ a b
 
-theorem srcFin_to {src : Nat → Nat} {j : Fin E.ntid} {k : Nat} (hk : k < 256) (h : src j.val = k) :
-    srcFin src j = ⟨k, hk⟩ := by
-  unfold srcFin; rw [dif_pos (by rw [h]; exact hk)]; exact Fin.ext h
-
-theorem ld_at (r a : Nat) (hr : r < 2) (ha : a < 4) :
-    srcFin ldSrc (⟨128 * r + a, by show _ < 256; omega⟩ : Fin E.ntid) =
-      ⟨32 * (4 * r + a), by show _ < 256; omega⟩ :=
-  srcFin_to _ (by simp only [ldSrc]; omega)
-
 theorem uv2_team {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (r : Nat) (hr : r < 2) :
     uv L M₀ c 2 ⟨128 * r, by show _ < 256; omega⟩ = teamVal L M₀ c r hr := by
-  have hb2 : srcFin (bflySrc (2 ^ 1)) (⟨128 * r, by show _ < 256; omega⟩ : Fin E.ntid) =
-      ⟨128 * r + 2, by show _ < 256; omega⟩ :=
-    srcFin_to _ (by simp only [bflySrc]; rw [show 128 * r % 32 = 0 by omega]; simp; omega)
-  have hb0 : srcFin (bflySrc (2 ^ 0)) (⟨128 * r, by show _ < 256; omega⟩ : Fin E.ntid) =
-      ⟨128 * r + 1, by show _ < 256; omega⟩ :=
-    srcFin_to _ (by simp only [bflySrc]; rw [show 128 * r % 32 = 0 by omega]; simp; omega)
-  have hb02 : srcFin (bflySrc (2 ^ 0)) (⟨128 * r + 2, by show _ < 256; omega⟩ : Fin E.ntid) =
-      ⟨128 * r + 3, by show _ < 256; omega⟩ :=
-    srcFin_to _ (by simp only [bflySrc]; rw [show (128 * r + 2) % 32 = 2 by omega,
-      show (128 * r + 2) / 32 * 32 = 128 * r by omega, show (2 : Nat) ^^^ 2 ^ 0 = 3 by decide])
-  have hl0 := ld_at r 0 hr (by omega)
-  simp only [Nat.add_zero] at hl0
-  simp only [uv, pow_one, pow_zero] at hb2 hb0 hb02 ⊢
-  rw [hb2, hb0, hb02, hl0, ld_at r 1 hr (by omega), ld_at r 2 hr (by omega), ld_at r 3 hr (by omega)]
-  rfl
+  obtain ⟨b1, b0, b2, l0, l1, l2, l3⟩ := team_src (K := K) r hr
+  simp only [uv]
+  rw [b1, b0, b2, l0, l1, l2, l3]; rfl
 
 theorem norm2_128_f32_tree (L : Launch 𝕜) (hF : FixedLaunch L) (M₀ : Mem 𝕜)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
@@ -252,7 +143,7 @@ theorem norm2_128_f32_tree (L : Launch 𝕜) (hF : FixedLaunch L) (M₀ : Mem �
   refine ⟨fun r hr => ?_, hfr⟩
   obtain ⟨v, hrd, hag⟩ := hv r hr
   refine ⟨v, hrd, fun u hu => hag u ?_⟩
-  rw [Sol.AddConc.eq_of_teq shape_ok.2.2.2.2.1]
+  rw [Sol.AddConc.eq_of_teq shape_ok.2.2.2.1]
   simp only [SymTerm.evalVal]
   rw [Uk_eval hF M₀ (c0 hF) 2 le_rfl, uv2_team M₀ (c0 hF) r hr]
   exact hu

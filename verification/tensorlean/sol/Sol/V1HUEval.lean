@@ -5,12 +5,12 @@ open PtxSem.Semantics PtxSem.Symbolic
 /-!
 # Values of the integer terms, for symbolic shapes
 
-`Facts` is what a thread with a window needs. Each line of the table gives one term's value: the rows' first
-bytes, the tests that choose the path, and every address that the thread reads or writes.
+`Facts` is what a thread with a window needs. `node_values` finds and proves the value of
+each recorded term: the rows' first bytes, the tests that choose the path, and the addresses.
 -/
 
 namespace Sol.V1HU
-open Sol.V1HU.N IntEval
+open IntEval
 
 variable {cx tid q r Q a o n W T p28 sa so : ℤ}
 
@@ -21,25 +21,10 @@ def Facts (cx tid q r Q a o n W T sa so : ℤ) : Prop :=
 local notation "ENV" => Params.env (params a o n W T p28 sa so) cx tid
 local notation "FACTS" => Facts cx tid q r Q a o n W T sa so
 
-theorem e4 (h : FACTS) : n4.eval ENV = some (256 * cx + tid) := (h.1.eval 20 rfl rfl rfl).1
-theorem e14 (h : FACTS) : n14.eval ENV = some r := (h.1.eval 20 rfl rfl rfl).2.1
-theorem e27 (h : FACTS) : n27.eval ENV = some q := (h.1.eval 20 rfl rfl rfl).2.2
+theorem eT (h : FACTS) : N.nT.eval ENV = some (256 * cx + tid) := (h.1.eval 20 rfl rfl rfl).1
+theorem eR (h : FACTS) : N.nR.eval ENV = some r := (h.1.eval 20 rfl rfl rfl).2.1
+theorem eQ (h : FACTS) : N.nQ.eval ENV = some q := (h.1.eval 20 rfl rfl rfl).2.2
 
 node_values (h : FACTS) in ENV
-  | n6 = if T ≤ 256 * cx + tid then 1 else 0
-  | n16 = 0
-  | n18 = if n ≤ r then 1 else 0
-  | n19 = if n ≤ r then 1 else 0
-  | n29 = q * so
-  | n30 = q * so
-  | n31 = r
-  | n32 = q * so + r
-  | n33 = 2 * (q * so) + 2 * r
-  | n34 = o + 2 * (q * so) + 2 * r
-  | n37 = q * sa
-  | n38 = q * sa
-  | n39 = q * sa + r
-  | n40 = 2 * (q * sa) + 2 * r
-  | n41 = a + 2 * (q * sa) + 2 * r
 
 end Sol.V1HU

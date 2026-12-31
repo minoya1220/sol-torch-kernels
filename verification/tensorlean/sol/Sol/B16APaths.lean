@@ -1,6 +1,5 @@
-import Sol.B16ANodes
-import Sol.PathCheck
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
+import Sol.Record
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
 /-! # The 16-bit kernel's paths, first input broadcast along the row
@@ -9,24 +8,30 @@ As for the two-input kernel (`AddSymPaths.lean`): each path is a run of `pathExe
 table for the branch guards it meets. -/
 
 namespace Sol.B16A
-open Sol.B16A.N
 
 /-- The launch parameters, by offset. -/
 def params (a b o n W T p36 sa sb so : ℤ) : Params :=
   [(0, .w64, b), (8, .w64, a), (16, .w64, o), (24, .w32, n), (28, .w32, W), (32, .w32, T),
    (36, .w32, p36), (40, .w32, sb), (44, .w32, sa), (48, .w32, so)]
 
-/-- What such a kernel does on each path. Guard `n6` says that the thread has no window, the next one that its
-window is not full; the vector path's other guards test the inputs' alignment. -/
-def kernel (ut : SymTerm → SymTerm → SymTerm) (vf : Nat → SymTerm → SymTerm → SymTerm) : Split where
+/-- The kernel that the paths are recorded from. -/
+def sample : Sample where
+  body := stmt_of% (include_str "add_bf16_bc01.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
   ps := (params 0 0 0 0 0 0 0 0 0 0).specs
   offW := 28
   offT := 32
   K := 8
-  vec := { tbl := [(n6, false), (n47, false), (n57, false)], W := vecW vf, R := vecR, B := vecB }
-  tail := { tbl := [(n6, false), (n47, true)], W := tailW ut, R := tailR, w := .w16 }
-  gs := [n76, n81, n86, n91, n96, n102, n108, n114]
-  rds := 2
+  w := .w16
+
+/-- What such a kernel does on each path. Recorded from `sample`. -/
+record_paths kernel
+    (ut : SymTerm → SymTerm → SymTerm := fun x y => .app2 (.fbin .add {} .bf16) y x)
+    (vf : Nat → SymTerm → SymTerm → SymTerm := fun
+    | 0 => fun x y => (.app2 (.pack .b32) (.app2 (.fbin .add {} .bf16) y (.app1 (.lo .b32) x)) (.app2 (.fbin .add {} .bf16) y (.app1 (.hi .b32) x)))
+    | 1 => fun x y => (.app2 (.pack .b32) (.app2 (.fbin .add {} .bf16) y (.app1 (.lo .b32) x)) (.app2 (.fbin .add {} .bf16) y (.app1 (.hi .b32) x)))
+    | 2 => fun x y => (.app2 (.pack .b32) (.app2 (.fbin .add {} .bf16) y (.app1 (.lo .b32) x)) (.app2 (.fbin .add {} .bf16) y (.app1 (.hi .b32) x)))
+    | _ => fun x y => (.app2 (.pack .b32) (.app2 (.fbin .add {} .bf16) y (.app1 (.lo .b32) x)) (.app2 (.fbin .add {} .bf16) y (.app1 (.hi .b32) x))))
+    full vf tail ut from sample
 
 /-- What the template needs from one kernel `bd`: every path does what `kernel` records. -/
 structure PathsOk (bd : Stmt) (ut : SymTerm → SymTerm → SymTerm) (vf : Nat → SymTerm → SymTerm → SymTerm) : Prop where

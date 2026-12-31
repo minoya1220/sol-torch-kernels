@@ -158,7 +158,7 @@ unsafe def evalSampleImpl (e : Expr) : MetaM Sample := evalExpr Sample (mkConst 
 @[implemented_by evalSampleImpl] opaque evalSample (e : Expr) : MetaM Sample
 
 syntax valueArg := " (" ident " : " term " := " term ")"
-syntax pathFns := " full " ident " tail " ident
+syntax pathFns := &" full " ident &" tail " ident
 
 /-- See the module's text. With two value functions, `full vt tail ut` names the one that each path stores. -/
 elab doc?:(docComment)? "record_paths " n:ident args:valueArg* sel:(pathFns)? " from " s:ident : command =>

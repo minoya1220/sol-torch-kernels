@@ -1001,8 +1001,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    words per full window, one element per tail element). clamp's vector path packs two `selp.b16`
    results per word, which runs only with item 27's pack. Each full window's four output words hold
    `vt` of the matching words of the three rows, and each tail element `ut` of its three elements
-   (`ternop16_symbolic`, `ternop16_every_element` in `Sol.T16`); `ut` and `vt` are read off the kernel by
-   `gen/gen_b16tern8.py`. The preconditions (`T16Launch` in `Sol/T16Sound.lean`) are `AddLaunch`'s with the
+   (`ternop16_symbolic`, `ternop16_every_element` in `Sol.T16`); `ut` and `vt` are read off the kernel. The preconditions (`T16Launch` in `Sol/T16Sound.lean`) are `AddLaunch`'s with the
    third input's pointer, row stride and separation from the output added. `Sol/T16Calib.lean` fails by
    design on four wrong builds: bf16 addcmul checked against clamp's values, bf16 clamp with the first
    output word's halves swapped, with the tail's second element stored one element too far, and with its
@@ -1011,34 +1010,26 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    fork change (`Sol/T16S*.lean`, `Sol/HexCongr.lean`, `Sol/S3ClampBF16.lean`, `Sol/S3AddcmulBF16.lean`,
    `Sol/S3ClampF16.lean`, `Sol/S3AddcmulF16.lean`). A template built from the two-input strided 16-bit
    template (`UsBB`) with a third strided input read at `e + 2 q se + 2 k sse`, eight 16-bit reads per
-   input per full window and one per input per tail element. `Sol/T16SEval.lean` is generated
-   (`gen/gen_t16seval.py`): each term is matched against a term of the strided one-input kernel (`UsB`)
-   with the parameters renamed for one of the three inputs, and its value follows by `rfl` from that
-   kernel's lemma. Each full window's four output words hold `ht` of the six elements behind them
+   input per full window and one per input per tail element. Each full window's four output words hold `ht` of the six elements behind them
    (elements `2 j` and `2 j + 1` of each row), and each tail element `ut` of its three elements
    (`ternss_b16_symbolic`, `ternss_b16_every_element` in `Sol.T16S`); `HexCongr` is the six-operand
    congruence `ht` needs. The preconditions (`T16SLaunch` in `Sol/T16SSound.lean`) are `UsBBLaunch`'s
    with the third input's pointer, row stride, element step and separation from the output added.
-   `gen/gen_b16ternss.py` reads `ut` and `ht` off each kernel. `Sol/T16SCalib.lean` fails by design on
+   `Sol/T16SCalib.lean` fails by design on
    item 32's four mutations, made on the strided bf16 clamp kernel.
 
 34. The fp32 clamp, addcmul, addcdiv and lerp kernels in the six builds where some inputs are contiguous
    along the row and the others strided (vector width 4), no fork change (`Sol/F32X*.lean` and the
    instances `Sol/X<Op>F32<MIX>.lean`, where `<MIX>` names each input `C` for contiguous or `S` for
-   strided, for example `Sol/XLerpF32CSS.lean`). One template per mix, each generated
-   (`gen/gen_f32x_base.py`, `gen/gen_f32x_eval.py`, `gen/gen_f32x_nodes.py`, `gen/gen_f32x_proof.py`).
+   strided, for example `Sol/XLerpF32CSS.lean`). One template per mix.
    A contiguous input is read as two 64-bit words per full window and a strided one as four 32-bit
-   reads at `p + 4 q rs + 4 k ss`. `Sol/F32XEval<MIX>.lean` is generated the same way as item 33's
-   eval file: each term is matched against a term of the contiguous fp32 kernel (`F32`) or of the
-   strided one-input kernel (`F32S`) with the parameters renamed, and its value follows by `rfl` from
-   that kernel's lemma. Each full-window element holds `vt` of its three input elements and each tail
+   reads at `p + 4 q rs + 4 k ss`. Each full-window element holds `vt` of its three input elements and each tail
    element `bt` of its three (`ternx_f32_symbolic`, `ternx_f32_every_element` in `Sol.F32X<MIX>`); the
    template takes the two value functions separately, which lerp needs (its full windows compute the
    multiply with the operands in the other order in some mixes). The preconditions (`F32XLaunch` in
    `Sol/F32XSound<MIX>.lean`) are the launch parameters (three input pointers, row strides and an
    element step for each strided input), the same 32-bit range bounds as the other fp32 templates, and
-   each input's separation from the output. `gen/gen_f32x_inst.py`
-   reads `bt` and `vt` off each kernel through `gen/F32XExtract.lean.tmpl`; `gen/dump_ptx.py` takes
+   each input's separation from the output. `gen/dump_ptx.py` takes
    `s` in `EW_STEPS` for a strided input. `Sol/F32XSpecs.lean` checks the values (table above).
    `Sol/F32XCalib.lean` fails by design on four wrong builds of the mix with the first input
    contiguous: addcmul checked against clamp's values, clamp with the first two elements of the
@@ -1048,10 +1039,9 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 35. The fp32 lerp kernel with all three inputs strided, no fork change (`Sol/F32S3LPaths.lean`,
    `Sol/F32S3LSound.lean`, `Sol/F32S3LTheorem.lean`, `Sol/S3LLerpF32.lean`). Its full windows compute
    `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`, so the all-strided template, which takes one value
-   function, could not take it. `F32S3L` is a copy of that template (`F32S3`, reusing its nodes and eval
-   files) in which full windows store `vt` and the tail `bt` (`ternss_f32_symbolic`,
+   function, could not take it. `F32S3L` is a copy of that template (`F32S3`) in which full windows store `vt` and the tail `bt` (`ternss_f32_symbolic`,
    `ternss_f32_every_element` in `Sol.F32S3L`), with the same preconditions (`F32S3Launch`).
-   `gen/gen_f32ternssl.py` reads `bt` and `vt` off the kernel. `Sol/S3LSpecs.lean` checks the values
+   `Sol/S3LSpecs.lean` checks the values
    (table above). `Sol/S3LCalib.lean` fails by design on four checks: the full windows checked against
    the tail's value function, the kernel with the first two elements of the full-window store swapped,
    with the tail's second element stored one element too far, and with the second input's second
@@ -1059,20 +1049,17 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 
 36. The bf16 and fp16 clamp and addcmul kernels (vector width 8) in the six builds where some inputs are
    contiguous along the row and the others strided, no fork change (`Sol/T16X*.lean` and the instances
-   `Sol/X<Op><DT><MIX>.lean`, for example `Sol/XClampBF16CSS.lean`). One template per mix, generated as in
-   item 34 (`gen/gen_t16x_base.py`, `gen/gen_t16x_nodes.py`, `gen/gen_t16x_eval.py`,
-   `gen/gen_t16x_proof.py`), from the bf16 clamp kernel; the fp16 kernels and both dtypes' addcmul take the
+   `Sol/X<Op><DT><MIX>.lean`, for example `Sol/XClampBF16CSS.lean`). One template per mix, recorded from the bf16
+   clamp kernel; the fp16 kernels and both dtypes' addcmul take the
    same templates. A contiguous input is read as four 32-bit cells per full window and a strided one as
-   eight 16-bit elements at `p + 2 q rs + 2 k ss`. `Sol/T16XEval<MIX>.lean` matches each term against the
-   contiguous 16-bit two-input kernel (`AddSym`) or the strided 16-bit one-input kernel (`UsB`). Each of a
+   eight 16-bit elements at `p + 2 q rs + 2 k ss`. Each of a
    full window's four output cells holds `ht` of six operands: each strided input's two elements behind it,
    and each contiguous input's 32-bit cell in both of its places, of which `ht` takes the low half in the
    first and the high half in the second, so the six-operand congruence of item 33 (`HexCongr`) applies
    unchanged. Each tail element holds `ut` of its three elements (`ternx_b16_symbolic`,
    `ternx_b16_every_element` in `Sol.T16X<MIX>`). The preconditions (`T16XLaunch` in
    `Sol/T16XSound<MIX>.lean`) are the launch parameters, the same 32-bit range bounds as the other 16-bit
-   templates, and each input's separation from the output. `gen/gen_t16x_inst.py` reads `ut` and `ht` off
-   each kernel through `gen/T16XExtract.lean.tmpl`. `Sol/T16XSpecs.lean` checks the values (table above).
+   templates, and each input's separation from the output. `Sol/T16XSpecs.lean` checks the values (table above).
    `Sol/T16XCalib.lean` fails by design on four wrong builds of the bf16 mix with the first input
    contiguous: addcmul checked against clamp's values, clamp with the first two 32-bit cells of the
    full-window store swapped, with the tail's second element stored one element too far, and with the second
@@ -1276,130 +1263,46 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    divisor of the form `max(x & (2^(w-1)-1), c)` with `1 ≤ c`, which is never zero or negative, and
    extends the soundness proofs to match (Lean re-checks them). `Sol/NzDiv.lean` rewrites the
    parameter `W` to that form, sound because `W ≥ 1`. The semantics are untouched.
-3. Each thread takes one of three paths: exit, full vector window, or a tail of `m < 8` guarded
-   stores. `Sol/AddSymNodes.lean` records the 10 runs' writes and reads with the stored values left
-   as the op's functions of the input cells; `PathsOk` in `Sol/AddSymPaths.lean` states that a kernel's runs match them.
-4. `Sol/AddSymEval.lean`, `Sol/AddSymSound.lean`: the symbolic addresses evaluate to the intended
-   row and window offsets for any shape; reads stay in the input rows; no two threads write
-   overlapping cells; store bases don't wrap.
-5. `Sol/AddSymTheorem.lean`: the grid obligations and the generic theorems, for any kernel body and
-   operation that satisfy `PathsOk`.
-6. `gen/gen_binop.py` runs the executor on an op's PTX, reads off its value functions `ut` (two
-   elements) and `vt` (two 32-bit pairs), and emits one instance file (`Sol/EwAdd.lean` and so on):
-   the kernel body, `ut`, `vt`, and `PathsOk` proved by `decide`. Nothing in the generator is trusted:
-   a wrong PTX or operation fails the build.
+3. Each thread takes one of three paths: exit, full vector window, or a tail of guarded one-element stores.
+   A template (one per kernel shape) covers every operation, dtype pair and launch shape of that shape. Its
+   `Paths` file runs the executor on one sample kernel and records what each path reads, writes and tests, with
+   the stored values left as functions of the input elements (`record_paths`, `Sol/Record.lean`; the record is a
+   `Split`, `Sol/PathCheck.lean`). `PathsOk` is one Boolean check, `Split.check`: a kernel's own runs match the
+   record.
+4. The template's `Eval` file gives the value of each recorded address and test for a symbolic shape. The
+   `node_values` command (`Sol/NodeEval.lean`) finds each value from its operands' values and proves it; what
+   needs a hand-written lemma is the row and window split (`Sol/GridCore.lean` and the first lines of the file).
+5. The template's `Sound` file states the launch assumptions and what a thread writes, and proves that reads stay
+   in the input rows, that no two threads write overlapping cells and that store bases don't wrap. Its `Theorem`
+   file has the grid theorem (`*_symbolic`) and the per-element theorem (`*_every_element`), for any kernel body
+   and value functions that satisfy `PathsOk`. The step from the threads' runs to the final memory is shared
+   (`Sol/GridCore.lean`).
+6. An instance (`Sol/EwAdd.lean` and so on) holds the kernel's PTX, its value functions and one line,
+   `instance_of` (`Sol/Instance.lean`), which decides `PathsOk` in the Lean kernel, proves that the value functions
+   depend only on their operands' values, applies the template, and fails on any axiom besides `propext`,
+   `Classical.choice` and `Quot.sound`. `gen/gen_instance.py` writes these files. Nothing in the generator or in
+   `record_paths` is trusted: a wrong PTX, record or operation fails the build.
 
-7. One-input kernels: `Sol/UnSymNodes.lean`, `UnSymPaths.lean`, `UnSymSound.lean`, `UnSymTheorem.lean`
-   follow the same plan. Their address terms are the add kernel's at other parameter offsets;
-   `UnSymEval.lean` pairs each with the add term for the same quantity, checked by `rfl`, so the add
-   kernel's address lemmas carry over. `gen/gen_unop.py` runs the executor on an op's PTX, reads off
-   `ut` and `vt`, and emits `Sol/Un<Op>.lean`.
+The templates. `ut`, `vt` and the like are the value functions an instance gives.
 
-8. fp32 kernels: `Sol/F32Nodes.lean`, `F32Paths.lean`, `F32Eval.lean`, `F32Sound.lean`, `F32Theorem.lean`
-   (two inputs) and `Sol/F32U*.lean` (one input) follow the same plan for 4-element windows, 64-bit
-   vector loads and 32-bit stores, with one value function `ut` for both paths. `F32Eval.lean` proves
-   the fp32 address arithmetic (element size 4, alignment masks −4 and −16, offset test against 12);
-   `F32UEval.lean` pairs the one-input terms with the two-input ones by `rfl`. `gen/gen_f32bin.py` and
-   `gen/gen_f32un.py` emit the instances.
+| Files | Kernels |
+|---|---|
+| `AddSym*`, `UnSym*`, `T16*` | bf16 and fp16, vector width 8, contiguous inputs: two, one and three inputs |
+| `F32*`, `F32U*`, `F32T*` | fp32, vector width 4, contiguous inputs: two, one and three |
+| `F32B*`, `F32A*`, `B16B*`, `B16A*` | the second or the first of two inputs broadcast along the row, fp32 and 16-bit. Vector lanes get one value function each, since the compiler orders commutative operands differently per lane |
+| `V1*`, `V1U*`, `V1T*`, `V1H*`, `V1HU*`, `V1HT*` | vector width 1, fp32 and 16-bit: two, one and three inputs. Three paths: no row, element in the row, element past the row's end |
+| `F32S*`, `F32SS*`, `F32S3*`, `F32S3L*`, `UsB*`, `UsBB*`, `T16S*` | every input with any row stride: one, two and three, fp32 and 16-bit. `F32S3L` has separate value functions for full windows and tails, for lerp |
+| `F32M*`, `F32N*`, `B16M*`, `B16N*` | one contiguous and one strided input, in either order. For `N` the launch's `a`, `sa` are the contiguous (second) input's |
+| `F32X*`, `T16X*` | three inputs, some contiguous and some strided, one template per mix (`CCS` means the third is strided) |
+| `F32O*`, `F32Q*` | fp32 with two outer dimensions, two inputs and one. The kernel also divides by the first outer size (parameter 36), so the executor runs with `nzRewrite2 28 36` (`Sol/NzDiv2.lean`). Row starts are in `Sol/NodeEval2.lean` |
+| `F32W*`, `T16W*` | `where`, fp32 and 16-bit, with a bool condition |
+| `Cmp*`, `Cmp16*` | comparisons with a bool output: the same builds as the two-input templates above |
 
-9. Three-input fp32 kernels: `Sol/F32T*.lean`. A three-input shape gives two two-input shapes, inputs
-   `(a, b)` and `(a, c)`, and `F32TEval.lean` pairs each three-input address term with the two-input
-   term under one of them, by `rfl`. `gen/gen_f32tern.py` emits the instances.
-
-10. Broadcast fp32 kernels: `Sol/F32B*.lean`. The first input's and the output's terms are the
-   two-input kernel's; under `dupA s`, the shape with `a` in `b`'s place, they evaluate like the
-   two-input terms (`rfl`), so those lemmas apply with `a`'s preconditions alone. The broadcast address
-   has its own lemma. Vector lanes get one value function each, since the compiler orders commutative
-   operands differently per lane. `gen/gen_f32bcast.py` emits the instances.
-
-11. First-input broadcast fp32 kernels: `Sol/F32A*.lean`. The kernel is the second-input broadcast
-   kernel with the input pointers and strides read from exchanged parameter offsets. `F32AEval.lean`
-   defines `envA s`, the environment with `s.a` at offset 8 and `s.b` at offset 0, and proves by
-   `rfl` that each of this kernel's address terms evaluates under `envA s` as the matching `F32B` term
-   does under the usual environment, so every `F32B` address lemma carries over. The per-thread and
-   whole-grid proofs are `F32B`'s with that environment and this kernel's read order.
-   `gen/gen_f32bcasta.py` emits the instances.
-
-12. bf16 and fp16 broadcast kernels: `Sol/B16B*.lean` and `Sol/B16A*.lean`, built from the 16-bit
-   two-input proof (`AddSym*`) the way items 10 and 11 are built from the fp32 one: `B16BEval.lean`
-   pairs each first-input and output term with the `AddSym` term under `dupA` (`rfl`), with its own
-   lemma for the broadcast address, and `B16AEval.lean` pairs each first-input-broadcast term with the
-   `B16B` term under `envA` (`rfl`). `gen/gen_b16bcast.py` and `gen/gen_b16bcasta.py` emit the
-   instances.
-
-13. Vector-width-1 kernels: `Sol/V1*.lean` (fp32), `Sol/V1H*.lean` (16-bit) and `Sol/V1U*.lean` (one fp32
-   input; its terms are `rfl` to the two-input `V1` terms, from which its address lemmas carry over) and
-   `Sol/V1HU*.lean` (one 16-bit input, `rfl` to `V1H` the same way), and `Sol/V1T*.lean` and `Sol/V1HT*.lean`
-   (three inputs: a shape gives two two-input views, inputs `a, b` and `a, c`, and every term is `rfl`
-   to a `V1` or `V1H` term under one of them, as in the width-4 three-input proof). Three paths (no row,
-   element in the row, element past the row's end). The row and window terms are the contiguous
-   kernels' (`rfl` to `F32` or `AddSym` terms); each address is `base + size (q stride + r)`, from a
-   sign-extended row offset plus the zero-extended window index, with its own lemma (`V1Eval.addr`).
-   `gen/gen_v1f32bin.py`, `gen/gen_v1b16bin.py`, `gen/gen_v1f32un.py`, `gen/gen_v1b16un.py`, `gen/gen_v1f32tern.py` and
-   `gen/gen_v1b16tern.py` emit the instances.
-
-14. One fp32 input with any row stride: `Sol/F32S*.lean`. The window, guard and output terms are the
-   contiguous one-input kernel's (`rfl` to `F32U` terms, with the output in every pointer field of the
-   shape so that only the output's alignment is assumed). Each read is new: `F32SEval.strAddr` gives
-   `base + 4 (k ss)` for the 64-bit multiply by the sign-extended step, and the vector path's later
-   reads step by `4 ss` (`stepNext`). `gen/gen_f32uns.py` emits the instances.
-
-15. One bf16 or fp16 input with any row stride: `Sol/UsB*.lean`, the same construction over the
-   contiguous 16-bit one-input kernel's terms (`UsBEval`, `rfl` to `UnSym` terms), with 8 strided reads
-   per window and 8 tail elements. The full-window value is a two-argument function `pt` on the input
-   cells (`AddSym.BCongr`), so ops that round a pair with one instruction fit the same proof.
-   `gen/gen_b16uns.py` emits the instances.
-
-16. Two fp32 inputs, both strided: `Sol/F32SS*.lean`. Every term is a term of the strided one-input
-   kernel with the parameters at other offsets, so `F32SSEval` is `rfl` transfers: the first input's
-   reads evaluate like that kernel's under `(a, sa, ssa)`, the second input's under `(b, sb, ssb)`.
-   A read lies in either input's row (`InRows`), each kept apart from the output. `gen/gen_f32binss.py`
-   emits the instances.
-
-17. Two bf16 or fp16 inputs, both strided: `Sol/UsBB*.lean`, the same transfers from the strided 16-bit
-   one-input kernel. A full-window store is a four-operand function `qt` of the input cells
-   (`QCongr`, `QuadCongr.lean`). `gen/gen_b16binss.py` emits the instances.
-
-18. Three fp32 inputs, all strided: `Sol/F32S3*.lean`, the same transfers with a third valuation
-   `(d, sd, ssd)`; a read lies in one of three input rows. `gen/gen_f32ternss.py` emits the instances.
-
-19. Two fp32 inputs, the first contiguous and the second strided: `Sol/F32M*.lean`. The first input's
-   terms are the contiguous two-input kernel's terms (`F32`) and the second input's are the strided
-   one-input kernel's (`F32S`) under `(b, sb, ssb)`, so `F32MEval` is again `rfl` transfers. A read lies
-   in the first input's window or the second input's row. `gen/gen_f32binm.py` emits the instances.
-
-20. Two fp32 inputs, the first strided and the second contiguous: `Sol/F32N*.lean`. The kernel is
-   item 19's with parameters 0 and 8, and 40 and 44, exchanged. `F32NNodes` is `F32MNodes` with those
-   parameters exchanged (the reads listed in this kernel's order), each `F32NEval` lemma is the `F32M`
-   one under the exchanged valuation `envIN` (definitional equality), and `F32NSound` and `F32NTheorem`
-   are item 19's proofs over these. `gen/gen_f32binn.py` emits the instances.
-
-21. Two bf16 or fp16 inputs, the first contiguous and the second strided: `Sol/B16M*.lean`. The first
-   input's and the output's terms are the contiguous 16-bit two-input kernel's (`AddSym`) and the second
-   input's are the strided 16-bit one-input kernel's (`UsB`) under `(b, sb, ssb)`, so `B16MEval` is `rfl`
-   transfers. A full-window store is a three-operand function `vt` of the first input's 32-bit cell and
-   the second input's two elements (`B16M.TCongr`, proved by the `tcongr` tactic). `gen/gen_b16binm.py`
-   emits the instances.
-
-22. Two bf16 or fp16 inputs, the first strided and the second contiguous: `Sol/B16N*.lean`, built from
-   item 21 the way item 20 is built from item 19 (parameters exchanged, terms renumbered to match,
-   lemmas carried by definitional equality). `gen/gen_b16binn.py` emits the instances.
-
-23. Two fp32 inputs with two outer dimensions: `Sol/F32O*.lean`. The kernel computes each row start
-   with `div.s32` and `rem` by the raw first outer size (parameter 36) as well as by the window count, so
-   the executor runs with `nzRewrite2 28 36` (`Sol/NzDiv2.lean`, proved sound like the one-parameter
-   rewrite). Each thread is given a virtual one-outer-dimension shape whose input row starts are its own
-   (`shapeO`: input pointers `a + 4 off S0 sa0 sa1 q`, input strides 0). `F32OEval` proves the three
-   row-start terms by hand and maps every other node to the contiguous kernel's node (`F32Eval`) by
-   congruence, so `F32OSound` and `F32OTheorem` are the contiguous proofs over per-thread shapes, with the
-   read and write separation taken from `off`'s bounds. `gen/gen_f32o.py` emits the instances.
-
-24. One fp32 input with two outer dimensions: `Sol/F32Q*.lean`. Every address and guard term of this
-   kernel, valued at its own parameter offsets (`envIQ`), evaluates exactly like the matching term of
-   item 23's kernel (`rfl`), so `F32QEval` carries item 23's lemmas, row starts included. Shapes copy the
-   input's row start into the second input's fields so that item 23's per-thread preconditions hold, and
-   `F32QSound` and `F32QTheorem` are the one-input proofs (`F32USound`, `F32UTheorem`) over these shapes.
-   `gen/gen_f32uno2.py` emits the instances.
+The 17 reductions with a 128-lane team per row are proved on one fixed launch from one design:
+`Sol/Red128Run.lean` (the run of each lane class and the checks), `Sol/Red128Sound.lean` (what the checks imply).
+Each reduction has a `Run` file (its kernel as a `Red128.Kernel` and the launch), `Check` files (the checks, decided
+in the Lean kernel), a `Final` file (the launch theorem) and a `Tree` file (the output as a function of the input
+cells).
 
 `Sol/AddTheorem.lean` is an earlier proof of add for one fixed launch (2 rows of 16, one CTA), kept
 because it is independent of the patch.
@@ -1473,18 +1376,9 @@ same build calibration (`Sol/AddCalib.lean`).
    `Sol.LoopRule` the loop rule, `Sol.NzShl` the grid-y divisor rewrite, and `Sol.PackGap` the proof that the
    loaded-word pack rule fails under TensorLean's current `Val.Agree` (item 3). `Sol.LoopProbe` proves nothing: it prints how far the executor gets
    into the window loop (see "Reduction attempt", items 1 and 2).
-4. To regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with
-   `CUTE_DSL_ARCH=sm_120a CUTE_DSL_KEEP=ptx` (and `EW_DTYPE=f16` or `EW_DTYPE=f32`), then
-   `gen/gen_binop.py OP <the .ptx> [bf16|f16]` (two inputs) or `gen/gen_unop.py OP <the .ptx> [bf16|f16]`
-   (one input); for fp32, `gen/gen_f32bin.py OP <the .ptx>`, `gen/gen_f32un.py OP <the .ptx>` or
-   `gen/gen_f32tern.py OP <the .ptx>` (three inputs); for a broadcast second input, dump with
-   `EW_DTYPE=f32 EW_STEPS=1,0` and run `gen/gen_f32bcast.py OP <the .ptx>`; for a broadcast first
-   input, `EW_STEPS=0,1` and `gen/gen_f32bcasta.py OP <the .ptx>`; for bf16 or fp16 broadcast,
-   `gen/gen_b16bcast.py OP <the .ptx> [bf16|f16]` (`EW_STEPS=1,0`) or `gen/gen_b16bcasta.py`
-   (`EW_STEPS=0,1`); for vector width 1, compile with `compile_kernel(f, dtypes, dt, (1, 1), 1, 1)` and
-   run `gen/gen_v1f32bin.py OP <the .ptx>`, `gen/gen_v1f32un.py OP <the .ptx>` or `gen/gen_v1b16un.py OP <the .ptx> [bf16|f16]` (one input, `(1,)`), `gen/gen_v1f32tern.py OP <the .ptx>` or `gen/gen_v1b16tern.py OP <the .ptx> [bf16|f16]` (three inputs, `(1, 1, 1)`); for bf16 or fp16 three-input ops at vector width 8, `compile_kernel(f, (dt, dt, dt, dt), dt, (1, 1, 1), 1, 8)` and `gen/gen_b16tern8.py OP <the .ptx> [bf16|f16]`, or with all three inputs strided `(None, None, None)` and `gen/gen_b16ternss.py OP <the .ptx> [bf16|f16]`; for a strided fp32 input, `compile_kernel(f, (f32, f32), f32, (None,), 1, 4)` and `gen/gen_f32uns.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt), dt, (None,), 1, 8)` and `gen/gen_b16uns.py OP <the .ptx> [bf16|f16]`); for two strided fp32 inputs, `compile_kernel(f, (f32, f32, f32), f32, (None, None), 1, 4)` and `gen/gen_f32binss.py OP <the .ptx>` (bf16 or fp16: `compile_kernel(f, (dt, dt, dt), dt, (None, None), 1, 8)` and `gen/gen_b16binss.py OP <the .ptx> [bf16|f16]`); for three strided fp32 inputs, `compile_kernel(f, (f32, f32, f32, f32), f32, (None, None, None), 1, 4)` and `gen/gen_f32ternss.py OP <the .ptx>`; for a contiguous first input and a strided second, `(1, None)` and `gen/gen_f32binm.py` (bf16 or fp16, vector width 8: `gen/gen_b16binm.py`), and for the reverse `(None, 1)` and `gen/gen_f32binn.py` or `gen/gen_b16binn.py`; for two outer dimensions, `compile_kernel(f, (f32, f32, f32), f32, (1, 1), 2, 4)` and `gen/gen_f32o.py OP <the .ptx>` (one input: `compile_kernel(f, (f32, f32), f32, (1,), 2, 4)` and `gen/gen_f32uno2.py OP <the .ptx>`); or `gen/gen_v1b16bin.py OP <the .ptx> [bf16|f16]`. `where` has no generator: dump it with `gen/dump_ptx.py where` (the condition goes in as `torch.bool`), and its node files come from the emitters `Sol/F32WSymX.lean` and `Sol/T16WSymX.lean`, its address lemmas from `gen/gen_f32w_eval.py` and `gen/gen_t16w_eval.py`.
-
-`Sol/AddSymNodes.lean`, `Sol/UnSymNodes.lean`, `Sol/F32Nodes.lean`, `Sol/F32UNodes.lean` and
-`Sol/F32TNodes.lean` (and `Sol/T16Nodes.lean` and `Sol/T16SNodes.lean`, from `Sol/T16SymX.lean` and `Sol/T16SSymX.lean`) were generated by the emitters in `Sol/AddSym.lean`, `Sol/UnSymX.lean`,
-`Sol/F32SymX.lean`, `Sol/F32USymX.lean` and `Sol/F32TSymX.lean` from the executor's output, then given
-the stored values as parameters.
+4. To add or regenerate an instance: `gen/dump_ptx.py OP` in an empty directory with `CUTE_DSL_ARCH=sm_120a
+   CUTE_DSL_KEEP=ptx` writes the PTX. `EW_DTYPE` is `f16` or `f32` (default bf16), `EW_STEPS` gives each input's row
+   step (`1,0` broadcasts the second input, `1,s` makes it strided) and `EW_VEC` the vector width; for two outer
+   dimensions call `compile_kernel(f, (f32, f32, f32), f32, (1, 1), 2, 4)`. Then
+   `gen/gen_instance.py LIKE NAME OP <the .ptx>` writes `Sol/NAME.lean` from an instance `LIKE` of the same template:
+   `gen/gen_instance.py EwAddF32 EwMaximumF32 maximum maximum_f32.ptx`.
