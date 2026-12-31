@@ -657,7 +657,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    - `Sol/WarpEnv2.lean`: valuations built from a list of exchange steps, each a lane's own value or
      one pulled from another lane. That covers shuffles, the broadcast and shared loads.
    - `Sol/PathGridSh.lean`: the grid assembly with `ofShared`, with executor settings per thread.
-   - `Sol/RowSum2Run.lean`, `Sol/RowSum2Theorem.lean`: three lane classes (`tid % 128 = 0` stores to
+   - `Sol/RowSum2Run.lean`, `Sol/Red128Run.lean`, `Sol/Red128Sound.lean`: three lane classes (`tid % 128 = 0` stores to
      shared memory and writes the output, the other `tid % 32 = 0` store to shared memory, the rest
      do neither). Each cell's designated value is what its storing lane stores.
    - `Sol/RowSum2Check0.lean`, `Sol/RowSum2Check1.lean`, `Sol/RowSum2Check2.lean`,
@@ -739,7 +739,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    correction as a seventh parameter (`Sol/VarTree.lean`, `var128_f32_tree`). The kernel keeps a
    Welford state (count, mean, sum of squared deviations) per lane, so it shuffles three values per
    butterfly and passes three values through three shared buffers. What it took:
-   - `Sol/VarTheorem.lean`: the shared-memory part of item 5 for any number of stores and loads.
+   - `Sol/Red128Sound.lean`: the shared-memory part of item 5 for any number of stores and loads.
      Every (store, storing lane) pair writes its own cell (kernel-decided), each load pulls one
      store's value, and a cell's designated value is what its pair stores.
    - `Sol/Fill.lean`: templates with holes. `fill_congr`: filling a closed template with arguments of
@@ -766,7 +766,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    stride 1, and the row length 1024.0 and the correction as fp32 parameters (`Sol/VMTree.lean`,
    `varmean128_f32_tree`). The kernel keeps a plain sum beside the Welford state, so each lane holds
    four values, each butterfly shuffles four, and four shared buffers carry them. What it took:
-   - `Sol/VMTheorem.lean` and `Sol/VMFinal.lean`: item 12's files with two output writes per team.
+   - `Sol/VMFinal.lean`: item 12's proof with two output writes per team.
      Each write is decided to run at its own base plus `4 (j / 128)`, and the one-writer, read and
      frame conditions are proved for both.
    - `Sol/VMTpl.lean`: the four-value templates, read off the kernel. The plain sum's operand order
@@ -862,7 +862,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    `setp.nan`, `setp.num`, `setp.gt`, `setp.eq`, `setp.lt.s32` and `selp`). Statement: output cell
    `65536 + 4 r` holds the value of `(team r).1`, and cell `69632 + 8 r` the int64 conversion of
    `(team r).2`, where `team` is that merge tree over the row's 1024 elements in the kernel's order;
-   `Sol/MXTreeChk.lean` checks every named value, shuffle, shared load and output term against it
+   `Sol/MXTree.lean` checks (`Sol/Red128Arg.lean`) every named value, shuffle, shared load and output term against it
    at all 256 lanes. The launch theorem handles a 4-byte and an 8-byte output (`writeOk` takes a
    width). `Sol/MXCalib.lean` fails by design: the index comparison reversed in the first
    butterfly, the value comparison reversed in slot 0's step, and the index `selp`'s operands
@@ -888,10 +888,10 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    step. The fork adds one (`step_prmt_val`) for operands whose terms are integer-valued
    (`SymTerm.intValued`: constants, and `selp` and `prmt` of such terms, `SymTerm.intValued_eval`), in both
    executors (`stepInstrVal`, `pureStepInstr`). With the fork as it stood after item 24, the eq kernel's
-   screen (`Sol/CmpScreen.lean`) got past the `selp` and stopped at the first `prmt`; with the new step
+   screen got past the `selp` and stopped at the first `prmt`; with the new step
    it runs end to end. `Sol/Cmp*.lean` is the fp32 two-input template (`Sol/F32*.lean`) adapted to
    a 1-byte output: the output row starts at `o + q so`, the full window's word at `o + q so + 4 r`
-   (the kernel's `(x + 3) & -4`, `CmpEval.e67`) and tail byte `j` at `o + q so + 4 r + j`; the
+   (the kernel's `(x + 3) & -4`, `Sol/CmpEval.lean`) and tail byte `j` at `o + q so + 4 r + j`; the
    preconditions ask the output pointer and row stride to be multiples of 4 (`CmpLaunch.o4`, `so4`).
    `cmp_f32_symbolic` and `cmp_f32_every_element` state that each full window's word holds the four
    comparisons of the window's inputs, element `j` in byte `j` (`vecSpec`), and each tail byte the
@@ -1088,7 +1088,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 
 38. `where` in fp32, bf16 and fp16 (3 kernels), by one frontend rewrite and two executor steps. The
    kernel's first input is a bool tensor (one byte per element). With the release and the fork before this
-   item, the executor stopped in both paths (`Sol/WhereScreen.lean`): the full window at a byte permute of
+   item, the executor stopped in both paths: the full window at a byte permute of
    the loaded condition word, and the tail at a load whose address a `selp` on the loaded condition byte
    chooses. The changes:
    - Frontend (`Frontend/Kernel.lean`, `KSt.expandSelpLoad`): a `selp.b64 a, y, x, p` followed at once by
@@ -1231,7 +1231,8 @@ module the parallel pass failed, built alone, then a final parallel pass. Every 
 `where` kernels pass; the 53 calibration modules built alone, `Sol.F32WCalib` and `Sol.T16WCalib` included,
 fail only on their own `decide`, and the other 11 (reduction calibrations the parallel pass skipped) fail
 in the final parallel pass; the only other failures are the 5 screens and probes that failed before
-(`Sol.AddSym`, `Sol.F32Screen`, `Sol.MaxSite`, `Sol.MaxSymX`, `Sol.UnSymX`).
+(`Sol.AddSym`, `Sol.F32Screen`, `Sol.MaxSite`, `Sol.MaxSymX`, `Sol.UnSymX`; nothing used them, and they are
+no longer in `sol/`).
 
 Re-check (after item 39): item 39 changes the fork's grid soundness theorem and its CTA proof
 interface, so every module of `sol/` was rebuilt against the fork again the same way: the fork itself
@@ -1363,7 +1364,7 @@ same build calibration (`Sol/AddCalib.lean`).
 2. Install Lean 4.34.1 and build `lean/` (Mathlib builds from source if its cache is unreachable).
 3. Copy `sol/` beside `lean/` and run `lake build Sol.EwAdd Sol.EwSub Sol.EwMul Sol.EwDiv Sol.UnNeg ...`
    (one module per proved op and dtype), `Sol.UnSpecs`, `Sol.EwSpecs`, `Sol.SpecsF16`, `Sol.F32Specs` and
-   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree`, `Sol.CmpOps`, `Sol.Cmp16Ops`, `Sol.CmpBOps`, `Sol.CmpAOps`, `Sol.Cmp16BOps`, `Sol.Cmp16AOps`, `Sol.CmpSSOps`, `Sol.CmpMxOps`, `Sol.CmpNxOps`, `Sol.Cmp16SSOps`, `Sol.Cmp16MxOps` and `Sol.Cmp16NxOps` for the comparisons, `Sol.TernClampBF16`, `Sol.TernAddcmulBF16`, `Sol.TernClampF16` and `Sol.TernAddcmulF16` for the 16-bit three-input ops at vector width 8, `Sol.S3ClampBF16`, `Sol.S3AddcmulBF16`, `Sol.S3ClampF16` and `Sol.S3AddcmulF16` for the same ops with all three inputs strided, `Sol.XClampF32CCS` and the other 23 `Sol.X<Op>F32<MIX>` modules for the fp32 three-input ops with mixed strides, `Sol.S3LLerpF32` for fp32 lerp with all three inputs strided, `Sol.XClampBF16CCS` and the other 23 `Sol.X<Op><DT><MIX>` modules for the 16-bit three-input ops with mixed strides, the bf16 and fp16 addcdiv and lerp modules of item 37, `Sol.F32WTheorem` and `Sol.T16WTheorem` for `where`, the 16-bit select instances (`Sol.EwMaximum`, `Sol.BcMaximum`, `Sol.BaMaximum`, `Sol.SsMaximum`, `Sol.MxMaximum`, `Sol.NxMaximum`, the same for `Minimum`, `Sol.UnRelu`, `Sol.UsRelu`, `Sol.UnLeakyRelu`, `Sol.UsLeakyRelu`, and each with `F16`), for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final`, `TreeChk` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
+   `Sol.AddTheorem`, `Sol.RowSumTree` and `Sol.RowSum2Tree` for the two row sums, `Sol.N2Tree`, `Sol.N1Tree`, `Sol.MeanTree`, `Sol.AMaxTree`, `Sol.AMinTree`, `Sol.NInfTree`, `Sol.VarTree`, `Sol.StdTree`, `Sol.VMTree`, `Sol.SMTree`, `Sol.ANTree`, `Sol.ALTree`, `Sol.MXTree`, `Sol.MNTree`, `Sol.AGTree` and `Sol.AITree`, `Sol.CmpOps`, `Sol.Cmp16Ops`, `Sol.CmpBOps`, `Sol.CmpAOps`, `Sol.Cmp16BOps`, `Sol.Cmp16AOps`, `Sol.CmpSSOps`, `Sol.CmpMxOps`, `Sol.CmpNxOps`, `Sol.Cmp16SSOps`, `Sol.Cmp16MxOps` and `Sol.Cmp16NxOps` for the comparisons, `Sol.TernClampBF16`, `Sol.TernAddcmulBF16`, `Sol.TernClampF16` and `Sol.TernAddcmulF16` for the 16-bit three-input ops at vector width 8, `Sol.S3ClampBF16`, `Sol.S3AddcmulBF16`, `Sol.S3ClampF16` and `Sol.S3AddcmulF16` for the same ops with all three inputs strided, `Sol.XClampF32CCS` and the other 23 `Sol.X<Op>F32<MIX>` modules for the fp32 three-input ops with mixed strides, `Sol.S3LLerpF32` for fp32 lerp with all three inputs strided, `Sol.XClampBF16CCS` and the other 23 `Sol.X<Op><DT><MIX>` modules for the 16-bit three-input ops with mixed strides, the bf16 and fp16 addcdiv and lerp modules of item 37, `Sol.F32WTheorem` and `Sol.T16WTheorem` for `where`, the 16-bit select instances (`Sol.EwMaximum`, `Sol.BcMaximum`, `Sol.BaMaximum`, `Sol.SsMaximum`, `Sol.MxMaximum`, `Sol.NxMaximum`, the same for `Minimum`, `Sol.UnRelu`, `Sol.UsRelu`, `Sol.UnLeakyRelu`, `Sol.UsLeakyRelu`, and each with `F16`), for the L2 norm, L1 norm, mean, maximum, minimum, infinity norm, variance, standard deviation, variance and standard deviation with mean, `any`, `all`, the maximum and minimum with their index, `argmax` and `argmin` (build each reduction's `Check0`, `Check1`, `Check2`, `CheckS`, `Final` and `Tree` modules one at a time: `lake build` runs four at once, and on a 15 GB machine the reduction checks then run out of memory; `Sol.AMaxCheck0` needs about 7.5 GB alone, and each `Sol.MXCheck*`, `Sol.MNCheck*`, `Sol.AGCheck*` and `Sol.AICheck*` about 13.5 GB).
    `Sol.AddSymCalib`, `Sol.UnSymCalib`, `Sol.F32Calib`, `Sol.F32UCalib`, `Sol.F32TCalib`, `Sol.F32BCalib`,
    `Sol.F32ACalib`, `Sol.B16BCalib`, `Sol.B16ACalib`, `Sol.W1Calib`, `Sol.W1UCalib`, `Sol.W1HUCalib`, `Sol.W1TCalib`, `Sol.UsCalib`, `Sol.UsBCalib`, `Sol.SsCalib`, `Sol.SsBCalib`, `Sol.S3Calib`, `Sol.MxCalib`, `Sol.NxCalib`, `Sol.MxBCalib`, `Sol.NxBCalib`, `Sol.O2Calib`, `Sol.Q2Calib`, `Sol.AddCalib`, `Sol.RowSumCalib`, `Sol.RowSum2Calib`, `Sol.N2Calib`, `Sol.N1Calib`, `Sol.MeanCalib`, `Sol.AMaxCalib`, `Sol.AMinCalib`, `Sol.NInfCalib`, `Sol.VarCalib`, `Sol.StdCalib`, `Sol.VMCalib`, `Sol.SMCalib`, `Sol.ANCalib`, `Sol.ALCalib`, `Sol.MXCalib`, `Sol.MNCalib`, `Sol.AGCalib`, `Sol.AICalib`, `Sol.CmpCalib`, `Sol.Cmp16Calib`, `Sol.CmpBCalib`, `Sol.CmpACalib`, `Sol.Cmp16BCalib`, `Sol.Cmp16ACalib`, `Sol.CmpSSCalib`, `Sol.CmpMxCalib`, `Sol.CmpNxCalib`, `Sol.Cmp16SSCalib`, `Sol.Cmp16MxCalib`, `Sol.Cmp16NxCalib`, `Sol.Sel16Calib`, `Sol.T16Calib`, `Sol.T16SCalib`, `Sol.F32XCalib`, `Sol.S3LCalib`, `Sol.T16XCalib`, `Sol.MixAddCalib`, `Sol.F32WCalib` and `Sol.T16WCalib` fail by design. `Sol.DefCheck` and `Sol.DefCalib` build (item 40).
    `Sol.UsSpecs`, `Sol.UsBSpecs`, `Sol.SsSpecs`, `Sol.SsBSpecs`, `Sol.S3Specs`, `Sol.F32XSpecs`, `Sol.S3LSpecs`, `Sol.T16XSpecs`, `Sol.T16XSpecsB`, `Sol.MxSpecs`, `Sol.NxSpecs`, `Sol.MxBSpecs` and `Sol.NxBSpecs` check the strided kernels' values, and `Sol.O2Specs` and `Sol.Q2Specs` the two-outer-dimension kernels' values. `Sol.W1Specs`, `Sol.W1USpecs` and `Sol.W1TSpecs` check the vector-width-1 values. `Sol.F32BSpecs`,

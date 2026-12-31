@@ -2,7 +2,10 @@ import Sol.IntEval
 import Mathlib.Tactic.IntervalCases
 
 /-!
-# One tactic for the value of a kernel's integer term
+# The values of a kernel's integer terms
+
+The command `node_values` (at the end of this file) finds the value of every address and test that
+`record_paths` named, and proves each one with the tactic `node`.
 
 `node [e₁, …]` proves `n.eval env = some v` for a node `n` whose operands' values are `e₁, …` (values of
 constants and variables are found without help). It unfolds the node once, applies the rule for its
