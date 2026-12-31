@@ -1,7 +1,8 @@
-import Sol.UnSymTheorem
+import PtxSem.Symbolic.ValueEval
 
-/-! Congruence lemmas and the `ucongr` tactic: an op's value function, built from instructions that
-read no launch variable, depends only on its operand's value (`UnSym.UCongr`). -/
+/-! Congruence lemmas and the `value_congr` tactic: a kernel's value function, built from instructions
+that read no launch variable, depends only on its operands' values. The templates state this as
+`UCongr`, `BCongr`, `TCongr`, `QCongr` or `HCongr` (one, two, three, four or six operands). -/
 
 open PtxSem.Semantics PtxSem.Symbolic
 
@@ -27,15 +28,31 @@ theorem selp_congr' {c c' a a' b b' : SymTerm}
 
 theorem const_congr' (z : ℤ) : (SymTerm.const z).evalVal env M = (SymTerm.const z).evalVal env' M := rfl
 
+theorem ffma_congr' {m : FMods} {t : FTy} {a b c a' b' c' : SymTerm}
+    (h1 : a.evalVal env M = a'.evalVal env' M) (h2 : b.evalVal env M = b'.evalVal env' M)
+    (h3 : c.evalVal env M = c'.evalVal env' M) :
+    (SymTerm.app3 (.ffma m t) a b c).evalVal env M = (SymTerm.app3 (.ffma m t) a' b' c').evalVal env' M := by
+  simp only [SymTerm.evalVal, h1, h2, h3]
+
+theorem ffmaMix_congr' {m : FMods} {t1 t2 : FTy} {a b c a' b' c' : SymTerm}
+    (h1 : a.evalVal env M = a'.evalVal env' M) (h2 : b.evalVal env M = b'.evalVal env' M)
+    (h3 : c.evalVal env M = c'.evalVal env' M) :
+    (SymTerm.app3 (.ffmaMix m t1 t2) a b c).evalVal env M =
+      (SymTerm.app3 (.ffmaMix m t1 t2) a' b' c').evalVal env' M := by
+  simp only [SymTerm.evalVal, h1, h2, h3]
+
 end Sol.UnSym
 
-/-- Proves `UCongr 𝕜 u` for a value function `u` built from `app1`, `app2` of operand-only functions
-and constants. -/
-macro "ucongr" : tactic => `(tactic| (
-  intro env env' M x y h
+/-- Proves `UCongr 𝕜 u` (or its form for more operands) for a value function `u` built from `app1`,
+`app2` and fused multiply-adds of operand-only functions, selects and constants. -/
+macro "value_congr" : tactic => `(tactic| (
+  intro env env' M
+  intros
   repeat (first
-    | exact h
+    | assumption
     | exact Sol.UnSym.const_congr' _
     | apply Sol.UnSym.app1_congr'
     | apply Sol.UnSym.selp_congr'
+    | apply Sol.UnSym.ffma_congr'
+    | apply Sol.UnSym.ffmaMix_congr'
     | (refine Sol.UnSym.app2_congr' (fun u v => ?_) ?_ ?_; cases u <;> cases v <;> rfl))))

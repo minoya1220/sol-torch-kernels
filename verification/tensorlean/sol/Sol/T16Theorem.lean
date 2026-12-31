@@ -1,5 +1,5 @@
 import Sol.T16Sound
-import Sol.TriCongr
+import Sol.ValueCongr
 
 /-!
 # A 16-bit three-input kernel is correct for every shape meeting the launch preconditions

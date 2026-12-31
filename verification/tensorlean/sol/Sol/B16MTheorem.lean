@@ -1,7 +1,7 @@
 import Sol.B16MSound
 import Sol.UsBTheorem
 import Sol.AddSymTheorem
-import Sol.TriCongr
+import Sol.ValueCongr
 
 /-!
 # 16-bit two-input elementwise kernels with a contiguous first input and a strided second input

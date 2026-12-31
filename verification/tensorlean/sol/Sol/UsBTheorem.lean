@@ -1,6 +1,6 @@
 import Sol.UsBSound
 import Sol.UnSymTheorem
-import Sol.UnCongr
+import Sol.ValueCongr
 
 /-!
 # 16-bit one-input elementwise kernels with a strided input are correct for every shape

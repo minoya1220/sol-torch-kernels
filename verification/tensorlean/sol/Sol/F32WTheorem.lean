@@ -1,6 +1,6 @@
 import Sol.F32WSound
 import Sol.F32TTheorem
-import Sol.TriCongr
+import Sol.ValueCongr
 
 /-!
 # The fp32 `where` kernel is correct for every shape meeting the launch preconditions
