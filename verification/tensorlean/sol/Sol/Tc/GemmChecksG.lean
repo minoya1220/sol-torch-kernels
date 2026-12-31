@@ -30,6 +30,7 @@ class Checks [GK] : Prop where
   cpa_range : ∀ q ∈ cpaPos, 351 ≤ q ∧ q < nEnd
   cpa_len : cpaPos.length = 8 * nT
   ldm_len : ldmPosL.length = 16 * nT + 4
+  mmaSites_len : mmaSites.length = 32
   epi_wrOK_ok : ∀ a < 8, Sol.Tc.GemmEpiTabG.wrOK a = true
   grid_ok : ∀ a < 4, Sol.Tc.GemmGridG.wrOK a = true ∧ Sol.Tc.GemmGridG.srcRangeOK a = true
   outPart_ok : ∀ a < 8, outPart a = true

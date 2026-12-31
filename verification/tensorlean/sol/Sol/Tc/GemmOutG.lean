@@ -1,5 +1,7 @@
 import Sol.Tc.GemmGridG
 import Sol.Tc.GemmFragG
+import Sol.Tc.GemmOutTabG
+import Sol.Tc.GemmCoverG
 
 /-! # The GEMM's function
 
@@ -137,7 +139,7 @@ theorem rowT_get {s n w : Nat} (hs : mmaSites.idxOf s < 32) (hn : n < nT) (hw : 
       RBf (mmaSites.getD (ki % 32) 0) (ki / 32) w, boF (mmaSites.getD (ki % 32) 0) (ki / 32)) := by
     simpa [rowTOK] using rowTOK_ok
   have hk : kIdx s n < (32 * nT) := by simp only [kIdx]; omega
-  have hlen : mmaSites.length = 32 := by decide
+  have hlen : mmaSites.length = 32 := mmaSites_len
   have hm : mmaSites[kIdx s n % 32]?.getD 0 = s := by
     have : kIdx s n % 32 = mmaSites.idxOf s := by simp only [kIdx]; omega
     rw [this, List.getElem?_eq_getElem (by omega)]
@@ -354,9 +356,11 @@ theorem aBase_eq (c : Fin Lg.nctaid.size) :
   have hx := cx_eq (Lg := Lg) c
   have hz := cz_eq (Lg := Lg) c
   simp only [aBase, baseAP, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_atom,
-    Sol.Tc.Poly.eval_mul, eval_mP hF c, hz]
+    Sol.Tc.Poly.eval_mul, eval_mP hF c, hz, hx]
+  have e : ∀ z : Int, ∀ n : Nat, z = n → z.toNat = n := by omega
+  apply e
   push_cast
-  omega
+  linear_combination h4
 
 theorem bBase_eq (c : Fin Lg.nctaid.size) :
     bBase (aOf Lg c) = pB + (8192 * nT) * (Lg.nctaid.y * (Lg.nctaid.pos c.val).z + (Lg.nctaid.pos c.val).y) := by
@@ -365,9 +369,11 @@ theorem bBase_eq (c : Fin Lg.nctaid.size) :
   have hy := cy_eq (Lg := Lg) c
   have hz := cz_eq (Lg := Lg) c
   simp only [bBase, baseBP, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_atom,
-    Sol.Tc.Poly.eval_mul, eval_nP hF c, hz]
+    Sol.Tc.Poly.eval_mul, eval_nP hF c, hz, hy]
+  have e : ∀ z : Int, ∀ n : Nat, z = n → z.toNat = n := by omega
+  apply e
   push_cast
-  omega
+  linear_combination h5
 
 /-- The CTA's product is C's element at its tile's row and column, in its batch: A's and B's batches
 are stacked, `64 m` and `64 n` rows each. -/
@@ -378,7 +384,7 @@ theorem CvalT_eq (c : Fin Lg.nctaid.size) (r cc : Nat) :
   congr 1
   apply List.map_congr_left
   intro k _
-  congr 2 <;> omega
+  congr 2 <;> ring
 
 /-- The C cell of CTA `c` at tile row `r`, column `cc`. -/
 abbrev cAddr (Lg : Launch 𝕜) (pC : Nat) (c : Fin Lg.nctaid.size) (r cc : Nat) : Nat :=
@@ -506,12 +512,24 @@ theorem hMb_of (hF : LaunchG Lg pA pB pC)
   have hev : (srcN (aOf Lg c) o q + 2 * cc) % 2 = 0 := by omega
   generalize srcN (aOf Lg c) o q + 2 * cc = x at hrg hev
   rcases hrg with ⟨h1, h2⟩ | ⟨h1, h2⟩
-  · have hx : x = pA + 2 * ((64 * nT) * ((x - pA) / 2 / (64 * nT)) + (x - pA) / 2 % (64 * nT)) := by omega
+  · have hx : x = pA + 2 * ((64 * nT) * ((x - pA) / 2 / (64 * nT)) + (x - pA) / 2 % (64 * nT)) := by
+      have := Nat.div_add_mod ((x - pA) / 2) (64 * nT); omega
     rw [hx]
-    exact hA _ _ (by omega) (Nat.mod_lt _ (by omega))
-  · have hx : x = pB + 2 * ((64 * nT) * ((x - pB) / 2 / (64 * nT)) + (x - pB) / 2 % (64 * nT)) := by omega
+    exact hA _ _ (Nat.div_lt_of_lt_mul (by
+      rw [show 64 * nT * (64 * (Lg.nctaid.x * Lg.nctaid.z)) = 4096 * (nT * (Lg.nctaid.x * Lg.nctaid.z)) by ring]
+      have h2n : x + 2 ≤ pA + 8192 * (nT * (Lg.nctaid.x * Lg.nctaid.z)) := by exact_mod_cast h2
+      have h1n : pA ≤ x := by exact_mod_cast h1
+      omega))
+      (Nat.mod_lt _ (by have := nT_ge; omega))
+  · have hx : x = pB + 2 * ((64 * nT) * ((x - pB) / 2 / (64 * nT)) + (x - pB) / 2 % (64 * nT)) := by
+      have := Nat.div_add_mod ((x - pB) / 2) (64 * nT); omega
     rw [hx]
-    exact hB _ _ (by omega) (Nat.mod_lt _ (by omega))
+    exact hB _ _ (Nat.div_lt_of_lt_mul (by
+      rw [show 64 * nT * (64 * (Lg.nctaid.y * Lg.nctaid.z)) = 4096 * (nT * (Lg.nctaid.y * Lg.nctaid.z)) by ring]
+      have h2n : x + 2 ≤ pB + 8192 * (nT * (Lg.nctaid.y * Lg.nctaid.z)) := by exact_mod_cast h2
+      have h1n : pB ≤ x := by exact_mod_cast h1
+      omega))
+      (Nat.mod_lt _ (by have := nT_ge; omega))
 
 omit hF in
 theorem split_eq {N A B R C : Nat} (hB : B < N) (hC : C < N) (h : N * A + B = N * R + C) : A = R ∧ B = C := by
