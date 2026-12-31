@@ -1,7 +1,8 @@
 import Sol.AddConc
 import Sol.PathExec
+import Sol.NodeEval
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
-open PtxSem.Symbolic.Reconstruct.StmtCert
+open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.Summary
 
 /-!
 # What a kernel does on each path, as data that Lean checks
@@ -74,20 +75,50 @@ structure Path where
 /-- The CTA shape of every kernel here. -/
 def block : Dim3 := ⟨256, 1, 1⟩
 
-/-- A kernel that splits each row into windows of `K` elements, one per thread. A thread takes the path
-`exit` when there are fewer windows than threads, `vec` for a full window, and for the row's last `m < K`
+/-- A launch's parameters: byte offset, width and integer value of each. -/
+abbrev Params := List (ℕ × Width × ℤ)
+
+/-- The parameters' offsets and widths, all of them integers. -/
+def Params.specs (p : Params) : List ParamSpec := p.map fun x => (x.1, x.2.1, true)
+
+/-- The integers that thread `tid` of CTA `cx` starts from. -/
+def Params.env (p : Params) (cx tid : ℤ) : Var → Option ℤ
+  | .tid => some tid
+  | .sreg .ctaidX => some cx
+  | .param off w => (p.find? fun x => decide (x.1 = off ∧ x.2.1 = w)).map (·.2.2)
+  | _ => none
+
+/-- The summary shared by all kernels here: 256 threads per CTA, and every parameter used as an integer. -/
+def elemSummary (ps : List ParamSpec) : KernelSummary :=
+  { ntid := 256, params := ps.map (fun p => (p.1, p.2.1)),
+    writes := [{ (default : WriteSummary) with
+      guard := ps.foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0) }] }
+
+
+/-- The first test of every kernel: thread `256 cta + tid` has no window, because the window count (the
+parameter at `off`) is not larger. -/
+def noWindow (off : ℕ) : SymTerm :=
+  .app2 (.setp .ge ⟨.s, .w32⟩) (.app2 (.ibin .or ⟨.b, .w32⟩) (.app2 (.shl ⟨.b, .w32⟩) (.var (.sreg .ctaidX)) (.const 8))
+    (.var .tid)) (.var (.param off .w32))
+
+/-- A kernel that splits each row into windows of `K` elements, one per thread. The parameters at `offW` and
+`offT` are the windows per row and in all; the kernel divides by the first without a zero test. A thread
+exits when it has no window, takes the path `vec` for a full window, and for the row's last `m < K`
 elements `tail.take m`: the first `m` writes of `tail`, whose element `j` is skipped by the guard `gs[j]`. -/
 structure Split where
   ps : List ParamSpec
-  rm : SymTerm → SymTerm
+  offW : ℕ
+  offT : ℕ
   K : ℕ
-  exit : List (SymTerm × Bool)
   vec : Path
   tail : Path
   gs : List SymTerm
   /-- Reads and leftover guards per tail element. -/
   rds : ℕ := 0
   grds : ℕ := 0
+
+def Split.rm (k : Split) : SymTerm → SymTerm := nzRewrite k.offW
+def Split.exit (k : Split) : Path := { tbl := [(noWindow k.offT, true)] }
 
 /-- The path for a tail of `m` elements. -/
 def Split.tailP (k : Split) (m : ℕ) : Path :=
@@ -97,7 +128,7 @@ def Split.tailP (k : Split) (m : ℕ) : Path :=
 
 /-- The path of thread `t` with window `r`, for `T` windows and rows of `n` elements. -/
 def Split.path (k : Split) (t r n T : ℤ) : Path :=
-  if T ≤ t then { tbl := k.exit } else if k.K * r + k.K ≤ n then k.vec else k.tailP (n - k.K * r).toNat
+  if T ≤ t then k.exit else if k.K * r + k.K ≤ n then k.vec else k.tailP (n - k.K * r).toNat
 
 /-- The executor's run of `body` on path `p` does what `p` records. -/
 def Split.runs (k : Split) (body : Stmt) (p : Path) : Bool :=
@@ -105,7 +136,7 @@ def Split.runs (k : Split) (body : Stmt) (p : Path) : Bool :=
 
 /-- Every path of `body` does what `k` records, and `body` has no cluster-collective or async instruction. -/
 def Split.check (k : Split) (body : Stmt) : Bool :=
-  PtxSem.Symbolic.Reconstruct.StepVal.stmtIsNoCollAsync body && k.runs body { tbl := k.exit } && k.runs body k.vec &&
+  paramSpecsCheck (elemSummary k.ps) k.ps && PtxSem.Symbolic.Reconstruct.StepVal.stmtIsNoCollAsync body && k.runs body k.exit && k.runs body k.vec &&
     (List.range k.K).all fun m => k.runs body (k.tailP m)
 
 theorem Split.runs_path {k : Split} {body : Stmt} (h : k.check body = true) (hK : 0 < k.K) {t r n T : ℤ} :

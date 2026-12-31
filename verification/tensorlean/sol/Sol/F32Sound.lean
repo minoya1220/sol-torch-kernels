@@ -16,9 +16,28 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 
 variable {ut : SymTerm → SymTerm → SymTerm}
 
-def E : KernelSummary := elemSummary ps
+/-- A thread and its launch: `t` is the thread's index, `r` its window, and `P`, `A`, `B` its rows' first bytes. -/
+structure Sh where
+  cx : ℤ
+  tid : ℤ
+  a : ℤ
+  b : ℤ
+  o : ℤ
+  n : ℤ
+  W : ℤ
+  T : ℤ
+  sa : ℤ
+  sb : ℤ
+  so : ℤ
 
-theorem hpsE : ParamSpecsValid E ps := paramSpecsValid_of_check (by decide)
+def Sh.t (s : Sh) : ℤ := 256 * s.cx + s.tid
+def Sh.q (s : Sh) : ℤ := s.t / s.W
+def Sh.r (s : Sh) : ℤ := s.t % s.W
+def Sh.P (s : Sh) : ℤ := s.o + 4 * (s.q * s.so)
+def Sh.A (s : Sh) : ℤ := s.a + 4 * (s.q * s.sa)
+def Sh.B (s : Sh) : ℤ := s.b + 4 * (s.q * s.sb)
+
+def E : KernelSummary := elemSummary (kernel fun x _ => x).ps
 
 /-- The launch: parameter values and preconditions. Shapes are variables. -/
 structure F32Launch (L : Launch 𝕜) (G : ℕ) (a b o n W T p36 sa sb so : ℤ) : Prop where
@@ -74,110 +93,33 @@ variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so : ℤ}
 
 def shape (a b o n W T sa sb so : ℤ) (c i : ℕ) : Sh := ⟨c, i, a, b, o, n, W, T, sa, sb, so⟩
 
-theorem cta_lt (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) : c.val < G := by
-  have h1 : L.nctaid.size = G := by rw [hL.nctaid]; simp [Dim3.size]
-  have := c.isLt; omega
-
-theorem envI_sound (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid) :
-    ∀ v z, envI (shape a b o n W T sa sb so c i) v = some z → gridEnvV L E.ntid c i v = some (.int z) := by
-  have hc := cta_lt hL c
-  intro v z h
-  unfold envI at h
-  split at h
-  all_goals first
-    | (cases h; done)
-    | (simp only [Option.some.injEq] at h; subst h
-       simp only [gridEnvV, threadEnv, shape] <;>
-       first
-        | rfl
-        | (simp [Dim3.pos, hL.nctaid, Nat.mod_eq_of_lt hc])
-        | assumption
-        | exact hL.pa | exact hL.pb | exact hL.po | exact hL.pn | exact hL.pW | exact hL.pT
-        | exact hL.psa | exact hL.psb | exact hL.pso)
-
-
-theorem preT (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid) :
-    PreT (shape a b o n W T sa sb so c i) := by
-  have hc := cta_lt hL c
-  have hi : i.val < 256 := i.isLt
-  have := hL.G1
-  refine ⟨by simp [shape], by simp [shape]; omega, by simp [shape], ?_, hL.T0, hL.T1, hL.W1, hL.W2⟩
-  simp only [Sh.t, shape]; omega
-
-theorem preW (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid)
-    (ht : (shape a b o n W T sa sb so c i).t < T) : PreW (shape a b o n W T sa sb so c i) := by
-  have hT := preT hL c i
-  set s := shape a b o n W T sa sb so c i with hs
-  have hq := qW hT
-  have hqle : s.q ≤ T / W := Int.ediv_le_ediv (by have := hL.W1; omega) (by omega)
-  have hTW : 0 ≤ T / W := Int.ediv_nonneg hL.T0 (by have := hL.W1; omega)
-  have ma := Int.mul_le_mul_of_nonneg_right hqle hL.sa0
-  have mb := Int.mul_le_mul_of_nonneg_right hqle hL.sb0
-  have mo := Int.mul_le_mul_of_nonneg_right hqle hL.so0
-  have := hL.qa; have := hL.qb; have := hL.qo; have := hL.aEnd; have := hL.bEnd; have := hL.oEnd
-  exact ⟨hT, ht, hL.n0, hL.n1, hL.sa0, hL.sb0, hL.so0, hL.sa4, hL.sb4, hL.so4, hL.a0, hL.b0, hL.o0,
-    hL.a16, hL.b16, hL.o16, hL.sa1, hL.sb1, hL.so1, (by show s.q * sa < 2 ^ 31; omega),
-    (by show s.q * sb < 2 ^ 31; omega), (by show s.q * so < 2 ^ 31; omega),
-    (by show a + 4 * (s.q * sa) + 16 * W + 64 < 2 ^ 62; omega),
-    (by show b + 4 * (s.q * sb) + 16 * W + 64 < 2 ^ 62; omega),
-    (by show o + 4 * (s.q * so) + 16 * W + 64 < 2 ^ 62; omega)⟩
-
-theorem regMap (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
-    (c : Fin L.nctaid.size) (i : Fin E.ntid) : RegMapSound (nzRewrite 28) (gridEnvV L E.ntid c i) M₀ :=
-  regMapSound_nzRewrite (z := W) (by simp only [gridEnvV, threadEnv]; exact hL.pW) hL.W1
-    (by have := hL.W2; omega)
-
-theorem launchFits (hL : F32Launch L G a b o n W T p36 sa sb so) : E.LaunchFits block L := by
-  have hTW : 0 ≤ T / W := Int.ediv_nonneg hL.T0 (by have := hL.W1; omega)
-  have := mul_nonneg hTW hL.sa0; have := mul_nonneg hTW hL.sb0; have := mul_nonneg hTW hL.so0
+theorem F32Launch.loaded (hL : F32Launch L G a b o n W T p36 sa sb so) : (params a b o n W T p36 sa sb so).Loaded L G := by
   obtain ⟨⟩ := hL
-  refine elem_launchFits ‹_› rfl ‹_› (by omega) ?_
-  simp only [ps, List.forall_mem_cons]
-  refine ⟨⟨a, ‹_›, ?_⟩, ⟨b, ‹_›, ?_⟩, ⟨o, ‹_›, ?_⟩, ⟨n, ‹_›, ?_⟩, ⟨W, ‹_›, ?_⟩, ⟨T, ‹_›, ?_⟩, ⟨p36, ‹_›, ?_⟩, ⟨sa, ‹_›, ?_⟩,
-    ⟨sb, ‹_›, ?_⟩, ⟨so, ‹_›, ?_⟩, nofun⟩ <;> simp only [Width.bits] <;> omega
+  have := qle ‹1 ≤ W› ‹0 ≤ T› ‹0 ≤ sa›; have := qle ‹1 ≤ W› ‹0 ≤ T› ‹0 ≤ sb›; have := qle ‹1 ≤ W› ‹0 ≤ T› ‹0 ≤ so›
+  params_loaded
 
-/-- Where a working thread's rows and window lie, for the launch-wide bounds. -/
-theorem rowFacts (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid)
-    (ht : (shape a b o n W T sa sb so c i).t < T) (s : Sh) (hs : s = shape a b o n W T sa sb so c i) :
-    s.P = o + 4 * (s.q * so) ∧ s.A = a + 4 * (s.q * sa) ∧ s.B = b + 4 * (s.q * sb) ∧ s.W = W ∧ s.n = n ∧ s.T = T ∧ s.t < T ∧
-      0 ≤ s.q * so ∧ s.q * so ≤ T / W * so ∧ 0 ≤ s.q * sa ∧ s.q * sa ≤ T / W * sa ∧ 0 ≤ s.q * sb ∧ s.q * sb ≤ T / W * sb := by
-  subst hs
-  have hq := qW (preT hL c i)
-  have hqle : (shape a b o n W T sa sb so c i).q ≤ T / W := Int.ediv_le_ediv (by have := hL.W1; omega) (by omega)
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, ht, Int.mul_nonneg hq.1 hL.so0, Int.mul_le_mul_of_nonneg_right hqle hL.so0,
-    Int.mul_nonneg hq.1 hL.sa0, Int.mul_le_mul_of_nonneg_right hqle hL.sa0, Int.mul_nonneg hq.1 hL.sb0,
-    Int.mul_le_mul_of_nonneg_right hqle hL.sb0⟩
-
-/-- A thread without a window exits. -/
-theorem exit_ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin E.ntid)
-    (s : Sh) (hs : s = shape a b o n W T sa sb so c i) (ht : T ≤ s.t) :
-    TblOk (gridEnvV L E.ntid c i) M₀ (kernel ut).exit := by
-  have hT : PreT s := hs ▸ preT hL c i
-  have hTT : s.T = T := by rw [hs]; rfl
-  path_tbl (hs ▸ envI_sound hL c i) (fun a w z h => by simp [envI] at h) hT
+theorem facts (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin 256)
+    (ht : 256 * (c.val : ℤ) + i.val < T) :
+    Facts c.val i.val ((256 * (c.val : ℤ) + i.val) / W) ((256 * (c.val : ℤ) + i.val) % W) (T / W) a b o n W T sa sb so := by
+  have h1 := hL.loaded.t_lt c i
+  have hi := i.isLt
+  obtain ⟨⟩ := hL
+  exact ⟨.of (by omega) (by omega) (by omega) h1 ht ‹_› ‹_› ‹_› ‹_› ‹_›,
+    .of ‹_› (by omega) ht ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› ‹so % 4 = 0› rfl, .of ‹_› (by omega) ht ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› ‹sa % 4 = 0› rfl,
+    .of ‹_› (by omega) ht ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› ‹sb % 4 = 0› rfl⟩
 
 /-- A thread that has a window does what `kernel` records. -/
-theorem ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin E.ntid)
-    (s : Sh) (hs : s = shape a b o n W T sa sb so c i) (ht : s.t < T) :
-    (kernel ut).Ok (envI s) (gridEnvV L E.ntid c i) M₀ s.P s.r n o (o + 4 * (T / W * so) + 16 * W) 16 := by
-  have henv : ∀ v z, envI s v = some z → gridEnvV L E.ntid c i v = some (.int z) := hs ▸ envI_sound hL c i
-  have hcell : ∀ a w z, envI s (.initCell a w) = some z → False := fun a w z h => by simp [envI] at h
-  have hW : PreW s := by subst hs; exact preW hL c i ht
-  have hf := facts hW
-  have hrow := rowFacts hL c i (hs ▸ ht) s hs
+theorem ok (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 256)
+    (ht : 256 * (c.val : ℤ) + i.val < T) :
+    (kernel ut).Ok ((params a b o n W T p36 sa sb so).env c.val i.val) (gridEnvV L 256 c i) M₀
+      (o + 4 * ((256 * (c.val : ℤ) + i.val) / W * so)) ((256 * (c.val : ℤ) + i.val) % W) n o (o + 4 * (T / W * so) + 16 * W) 16 := by
+  have h := facts hL c i ht
+  have henv := hL.loaded.env c i
+  have hf := h; simp only [Facts, ThreadOk, RowOk] at hf
   have := hL.sepA; have := hL.sepB
-  have e6 := fun h : PreW s => e6 h.toPreT
-  exact {
-    vtbl := fun (hn : 4 * s.r + 4 ≤ n) => by path_tbl henv hcell hW
-    ttbl := fun (hn : n < 4 * s.r + 4) => by path_tbl henv hcell hW
-    gs := fun j hj => by
-      replace hj : j < 4 := hj
-      interval_cases j <;> exact dec_of_val henv hcell (by value hW) (by simp only [kernel]; split_ifs <;> omega)
-    vW := by is_run hW 4
-    tW := by is_run hW 4
-    aligned := by simp only [kernel, Width.bytes]; omega
-    reads := by simp only [kernel, vecR, tailR, List.cons_append, List.nil_append]; path_reads hW
-    bases := by simp only [kernel, vecB, List.cons_append, List.nil_append]; path_reads hW }
+  generalize (256 * (c.val : ℤ) + i.val) / W = q at *
+  generalize (256 * (c.val : ℤ) + i.val) % W = r at *
+  split_ok 4 henv h
 
 end
 end Sol.F32

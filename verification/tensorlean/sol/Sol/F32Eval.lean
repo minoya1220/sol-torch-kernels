@@ -1,197 +1,89 @@
-import Sol.F32Nodes
+import Sol.F32Paths
 import Sol.NodeEval
 open PtxSem.Semantics PtxSem.Symbolic
 
 /-!
 # Values of the fp32 two-input kernel's integer terms, for symbolic shapes
 
-`envI s` is a thread's integer environment: CTA `cx`, thread `tid`, and the launch's parameters.
-Each lemma gives one term's value under the launch preconditions.
+`Facts` is what a thread with a window needs. Each line of the table gives one term's value: the row's first
+bytes, the tests that choose the path, and every address that the thread reads or writes.
 -/
 
 namespace Sol.F32
-open N
+open N IntEval
 
-structure Sh where
-  cx : ℤ
-  tid : ℤ
-  a : ℤ
-  b : ℤ
-  o : ℤ
-  n : ℤ
-  W : ℤ
-  T : ℤ
-  sa : ℤ
-  sb : ℤ
-  so : ℤ
+variable {cx tid q r Q a b o n W T p36 sa sb so : ℤ}
 
-def envI (s : Sh) : Var → Option ℤ
-  | .tid => some s.tid
-  | .sreg .ctaidX => some s.cx
-  | .param 0 .w64 => some s.a
-  | .param 8 .w64 => some s.b
-  | .param 16 .w64 => some s.o
-  | .param 24 .w32 => some s.n
-  | .param 28 .w32 => some s.W
-  | .param 32 .w32 => some s.T
-  | .param 40 .w32 => some s.sa
-  | .param 44 .w32 => some s.sb
-  | .param 48 .w32 => some s.so
-  | _ => none
+/-- Thread, output row and input rows; each row is 16-byte aligned. -/
+def Facts (cx tid q r Q a b o n W T sa sb so : ℤ) : Prop :=
+  ThreadOk cx tid q r n W T ∧ RowOk o 4 q Q so (16 * W) 16 ∧ RowOk a 4 q Q sa (16 * W) 16 ∧ RowOk b 4 q Q sb (16 * W) 16
 
-def Sh.t (s : Sh) : ℤ := 256 * s.cx + s.tid
-def Sh.q (s : Sh) : ℤ := s.t / s.W
-def Sh.r (s : Sh) : ℤ := s.t % s.W
+local notation "ENV" => Params.env (params a b o n W T p36 sa sb so) cx tid
+local notation "FACTS" => Facts cx tid q r Q a b o n W T sa sb so
 
-/-- What every thread needs: its index and the thread count fit, the window count is positive. -/
-structure PreT (s : Sh) : Prop where
-  tid0 : 0 ≤ s.tid
-  tid1 : s.tid < 256
-  cx0 : 0 ≤ s.cx
-  t1 : s.t < 2 ^ 31
-  T0 : 0 ≤ s.T
-  T1 : s.T < 2 ^ 31
-  W1 : 1 ≤ s.W
-  W2 : 8 * s.W < 2 ^ 31
+theorem e4 (h : FACTS) : n4.eval ENV = some (256 * cx + tid) := (h.1.eval 28 rfl rfl rfl).1
+theorem e14 (h : FACTS) : n14.eval ENV = some r := (h.1.eval 28 rfl rfl rfl).2.1
+theorem e26 (h : FACTS) : n26.eval ENV = some q := (h.1.eval 28 rfl rfl rfl).2.2
 
-open IntEval
-
-/-- What a thread with work needs: pointers and strides aligned, everything fits. -/
-structure PreW (s : Sh) : Prop extends PreT s where
-  tT : s.t < s.T
-  n0 : 0 ≤ s.n
-  n1 : s.n < 2 ^ 31
-  sa0 : 0 ≤ s.sa
-  sb0 : 0 ≤ s.sb
-  so0 : 0 ≤ s.so
-  sa4 : s.sa % 4 = 0
-  sb4 : s.sb % 4 = 0
-  so4 : s.so % 4 = 0
-  a0 : 0 ≤ s.a
-  b0 : 0 ≤ s.b
-  o0 : 0 ≤ s.o
-  a16 : s.a % 16 = 0
-  b16 : s.b % 16 = 0
-  o16 : s.o % 16 = 0
-  sa1 : s.sa < 2 ^ 31
-  sb1 : s.sb < 2 ^ 31
-  so1 : s.so < 2 ^ 31
-  qa : s.q * s.sa < 2 ^ 31
-  qb : s.q * s.sb < 2 ^ 31
-  qo : s.q * s.so < 2 ^ 31
-  aEnd : s.a + 4 * (s.q * s.sa) + 16 * s.W + 64 < 2 ^ 62
-  bEnd : s.b + 4 * (s.q * s.sb) + 16 * s.W + 64 < 2 ^ 62
-  oEnd : s.o + 4 * (s.q * s.so) + 16 * s.W + 64 < 2 ^ 62
-
-theorem qW {s : Sh} (h : PreT s) :
-    0 ≤ s.q ∧ s.q * s.W ≤ s.t ∧ s.t = s.q * s.W + s.r ∧ 0 ≤ s.r ∧ s.r < s.W ∧ s.q ≤ s.t ∧ 0 ≤ s.t ∧
-      0 ≤ s.q * s.W :=
-  divFacts (by have := h.cx0; have := h.tid0; unfold Sh.t; omega) h.W1
-
-/-! The thread's item `t`, its row `q` and its window `r`. -/
-
-theorem e4 {s : Sh} (h : PreT s) : n4.eval (envI s) = some s.t := tT_eval rfl rfl h.cx0 h.tid0 h.tid1 h.t1
-
-theorem row {s : Sh} (h : PreT s) : n12.eval (envI s) = some s.q ∧ n13.eval (envI s) = some (s.q * s.W) ∧
-    n14.eval (envI s) = some s.r ∧ n26.eval (envI s) = some s.q :=
-  have := h.W2
-  row_eval (off := 28) (e4 h) (wT_eval rfl h.W1 (by omega)) (qW h).2.2.2.2.2.2.1 h.t1 h.W1 (by omega)
-
-theorem e6 {s : Sh} (h : PreT s) : n6.eval (envI s) = some (if s.T ≤ s.t then 1 else 0) := by
-  have := h.t1; have := h.T0; have := h.T1; have := qW h; node h []
-
-/-! The rows' first bytes. -/
-
-def Sh.P (s : Sh) : ℤ := s.o + 4 * (s.q * s.so)
-def Sh.A (s : Sh) : ℤ := s.a + 4 * (s.q * s.sa)
-def Sh.B (s : Sh) : ℤ := s.b + 4 * (s.q * s.sb)
-
-/-- What the bounds below need: the rows' first bytes, the window, and the row length. -/
-theorem facts {s : Sh} (h : PreW s) :
-    0 ≤ s.P ∧ s.P + 16 * s.W + 64 < 2 ^ 62 ∧ s.P % 16 = 0 ∧
-    0 ≤ s.A ∧ s.A + 16 * s.W + 64 < 2 ^ 62 ∧ s.A % 16 = 0 ∧
-    0 ≤ s.B ∧ s.B + 16 * s.W + 64 < 2 ^ 62 ∧ s.B % 16 = 0 ∧
-    0 ≤ s.r ∧ s.r < s.W ∧ 1 ≤ s.W ∧ 8 * s.W < 2 ^ 31 ∧ 0 ≤ s.n ∧ s.n < 2 ^ 31 := by
-  have hq := qW h.toPreT
-  have := mul_nonneg hq.1 h.so0; have := mul_nonneg hq.1 h.sa0; have := mul_nonneg hq.1 h.sb0
-  have := mul_mod_zero s.q h.so4; have := mul_mod_zero s.q h.sa4; have := mul_mod_zero s.q h.sb4
-  obtain ⟨⟨⟩⟩ := h
-  unfold Sh.P Sh.A Sh.B; omega
-
-theorem e31 {s : Sh} (h : PreW s) : n31.eval (envI s) = some s.P :=
-  rowPtr_eval rfl (row h.toPreT).2.2.2 rfl rfl (qW h.toPreT).1 h.so0 h.so1 h.qo h.o0
-    (by have := h.oEnd; have := h.W1; omega) (by norm_num) (by have := h.t1; have := qW h.toPreT; omega)
-theorem e50 {s : Sh} (h : PreW s) : n50.eval (envI s) = some s.A :=
-  rowPtr_eval rfl (row h.toPreT).2.2.2 rfl rfl (qW h.toPreT).1 h.sa0 h.sa1 h.qa h.a0
-    (by have := h.aEnd; have := h.W1; omega) (by norm_num) (by have := h.t1; have := qW h.toPreT; omega)
-theorem e60 {s : Sh} (h : PreW s) : n60.eval (envI s) = some s.B :=
-  rowPtr_eval rfl (row h.toPreT).2.2.2 rfl rfl (qW h.toPreT).1 h.sb0 h.sb1 h.qb h.b0
-    (by have := h.bEnd; have := h.W1; omega) (by norm_num) (by have := h.t1; have := qW h.toPreT; omega)
-
-/-! The output pointer rounded down to its own alignment, so the correction `n38` is 0. -/
-
-theorem e14 {s : Sh} (h : PreW s) : n14.eval (envI s) = some s.r := (row h.toPreT).2.2.1
-node_values {s : Sh} (h : PreW s) in envI s using facts h
-  | n16 = 4 * s.r
-  | n17 = 4 * s.r
-  | n32 = s.P / 4
+node_values (h : FACTS) in ENV
+  | n6 = if T ≤ 256 * cx + tid then 1 else 0
+  | n16 = 4 * r
+  | n17 = 4 * r
+  | n28 = q * so
+  | n30 = 4 * (q * so)
+  | n31 = o + 4 * (q * so)
+  | n32 = (o + 4 * (q * so)) / 4
   | n34 = 0
-  | n35 = s.P / 4
-  | n37 = s.P / 4
+  | n35 = (o + 4 * (q * so)) / 4
+  | n37 = (o + 4 * (q * so)) / 4
   | n38 = 0
-
-/-! Window `r` holds elements `4 r` to `4 r + 3`; it is full when `4 r + 4 ≤ n`. -/
-
-node_values {s : Sh} (h : PreW s) in envI s using facts h
-  | n39 = 4 * s.r
-  | n43 = s.n
+  | n39 = 4 * r
   | n40 = 0
-  | n41 = 4 * s.r + 4
-  | n44 = if s.n < 4 * s.r + 4 then 1 else 0
-  | n45 = if s.n < 4 * s.r + 4 then 1 else 0
-
-/-! The window's addresses. -/
-
-node_values {s : Sh} (h : PreW s) in envI s using facts h
-  | n51 = 16 * s.r
-  | n52 = s.A + 16 * s.r
-  | n61 = s.B + 16 * s.r
-  | n64 = s.P + 16 * s.r
+  | n41 = 4 * r + 4
+  | n43 = n
+  | n44 = if n < 4 * r + 4 then 1 else 0
+  | n45 = if n < 4 * r + 4 then 1 else 0
+  | n48 = q * sa
+  | n49 = 4 * (q * sa)
+  | n50 = a + 4 * (q * sa)
+  | n51 = 16 * r
+  | n52 = a + 4 * (q * sa) + 16 * r
   | n54 = 0
   | n55 = 0
+  | n58 = q * sb
+  | n59 = 4 * (q * sb)
+  | n60 = b + 4 * (q * sb)
+  | n61 = b + 4 * (q * sb) + 16 * r
   | n62 = 0
   | n63 = 0
-  | n65 = s.P + 16 * s.r + 12
-  | n67 = s.P + 16 * s.r
-  | n68 = s.P + 16 * s.r + 4
-  | n69 = s.P + 16 * s.r + 8
-  | n70 = s.P + 16 * s.r + 12
-  | n71 = s.A + 16 * s.r + 8
-  | n72 = s.B + 16 * s.r + 8
-  | n91 = s.P + 16 * s.r + 4
-  | n92 = s.A + 16 * s.r + 4
-  | n93 = s.B + 16 * s.r + 4
-  | n94 = s.P + 16 * s.r + 8
-  | n95 = s.P + 16 * s.r + 12
-  | n96 = s.A + 16 * s.r + 12
-  | n97 = s.B + 16 * s.r + 12
-
-/-! The tail's tests: element `4 r + j` is past the row's end. -/
-
-node_values {s : Sh} (h : PreW s) in envI s using facts h
-  | n73 = if s.n ≤ 4 * s.r then 1 else 0
-  | n74 = if s.n ≤ 4 * s.r then 1 else 0
+  | n64 = o + 4 * (q * so) + 16 * r
+  | n65 = o + 4 * (q * so) + 16 * r + 12
+  | n67 = o + 4 * (q * so) + 16 * r
+  | n68 = o + 4 * (q * so) + 16 * r + 4
+  | n69 = o + 4 * (q * so) + 16 * r + 8
+  | n70 = o + 4 * (q * so) + 16 * r + 12
+  | n71 = a + 4 * (q * sa) + 16 * r + 8
+  | n72 = b + 4 * (q * sb) + 16 * r + 8
+  | n73 = if n ≤ 4 * r then 1 else 0
+  | n74 = if n ≤ 4 * r then 1 else 0
   | n76 = 0
-  | n77 = 4 * s.r + 1
-  | n78 = if s.n ≤ 4 * s.r + 1 then 1 else 0
-  | n79 = if s.n ≤ 4 * s.r + 1 then 1 else 0
+  | n77 = 4 * r + 1
+  | n78 = if n ≤ 4 * r + 1 then 1 else 0
+  | n79 = if n ≤ 4 * r + 1 then 1 else 0
   | n81 = 0
-  | n82 = 4 * s.r + 2
-  | n83 = if s.n ≤ 4 * s.r + 2 then 1 else 0
-  | n84 = if s.n ≤ 4 * s.r + 2 then 1 else 0
+  | n82 = 4 * r + 2
+  | n83 = if n ≤ 4 * r + 2 then 1 else 0
+  | n84 = if n ≤ 4 * r + 2 then 1 else 0
   | n86 = 0
-  | n88 = 4 * s.r + 3
-  | n89 = if s.n ≤ 4 * s.r + 3 then 1 else 0
-  | n90 = if s.n ≤ 4 * s.r + 3 then 1 else 0
+  | n88 = 4 * r + 3
+  | n89 = if n ≤ 4 * r + 3 then 1 else 0
+  | n90 = if n ≤ 4 * r + 3 then 1 else 0
+  | n91 = o + 4 * (q * so) + 16 * r + 4
+  | n92 = a + 4 * (q * sa) + 16 * r + 4
+  | n93 = b + 4 * (q * sb) + 16 * r + 4
+  | n94 = o + 4 * (q * so) + 16 * r + 8
+  | n95 = o + 4 * (q * so) + 16 * r + 12
+  | n96 = a + 4 * (q * sa) + 16 * r + 12
+  | n97 = b + 4 * (q * sb) + 16 * r + 12
 
 end Sol.F32

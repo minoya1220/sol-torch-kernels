@@ -18,6 +18,13 @@ theorem eval_selp0 {env : Var → Option ℤ} {a b c : SymTerm} {z : ℤ} (hc : 
     (hb : b.eval env = some z) : (SymTerm.app3 .selp c a b).eval env = some z := by
   simp [SymTerm.eval, hc, hb]
 
+theorem eval_var' {env : Var → Option ℤ} {z : ℤ} (v : Var) (h : env v = some z) :
+    (SymTerm.var v).eval env = some z := h
+
+/-- A product, in whatever form `z` states it. -/
+theorem ev_mulLo' {t : ITy} {x y z : ℤ} (hz : x * y = z) (hx : Half t.width x) (hy : Half t.width y) (h : Half t.width z) :
+    Fn2.eval (.ibin .mulLo t) x y = some z := by subst hz; exact ev_mulLo hx hy h
+
 theorem ev_shl' {t : ITy} {x c : ℤ} (hc : 0 ≤ c) (hk : c ≤ t.width.bits) (h : Half t.width (x * 2 ^ c.toNat)) :
     Fn2.eval (.shl t) x c = some (x * 2 ^ c.toNat) := by
   have := ev_shl (t := t) (x := x) c.toNat (by omega) h
@@ -170,28 +177,50 @@ theorem row_eval {t : ℤ} (e1 : tT.eval env = some t) (e2 : (wT off).eval env =
     exact (eval_app2 q s3).trans ((ev_add (hh hd.1 (by omega)) (hh le_rfl (by norm_num)) (hh (by omega) (by omega))).trans
       (congrArg some (by omega)))
 
-/-- A row's first byte, `base + e * (q * stride)`, from the row `q`: a 32-bit product, scaled to 64 bits. -/
-theorem rowPtr_eval {nQ nP : SymTerm} {q stride base e : ℤ} {sOff pOff : Nat}
-    (hP : nP = .app2 (.ibin .add ⟨.s, .w64⟩) (.var (.param pOff .w64)) (.app2 (.mulWide ⟨.s, .w32⟩)
-      (.app2 (.ibin .mulLo ⟨.s, .w32⟩) nQ (.var (.param sOff .w32))) (.const e)))
-    (hQ : nQ.eval env = some q) (hs : env (.param sOff .w32) = some stride) (hb : env (.param pOff .w64) = some base)
-    (q0 : 0 ≤ q) (s0 : 0 ≤ stride) (s1 : stride < 2 ^ 31) (hq : q * stride < 2 ^ 31) (b0 : 0 ≤ base)
-    (hend : base + e * (q * stride) < 2 ^ 62) (he : 0 ≤ e ∧ e < 2 ^ 31 := by norm_num)
-    (hq1 : q < 2 ^ 31) :
-    nP.eval env = some (base + e * (q * stride)) := by
-  have qs := mul_nonneg q0 s0
-  have eqs := mul_nonneg he.1 qs
-  subst hP
-  have m := (eval_app2 (f := .ibin .mulLo ⟨.s, .w32⟩) hQ ((eval_var _).trans hs)).trans
-    (ev_mulLo ⟨q0, by simp only [Width.bits]; omega⟩ ⟨s0, by simp only [Width.bits]; omega⟩ ⟨qs, by simp only [Width.bits]; omega⟩)
-  have w := (eval_app2 (f := .mulWide ⟨.s, .w32⟩) m (eval_const e)).trans
-    (ev_mulWide32 rfl ⟨qs, by simp only [Width.bits]; omega⟩ ⟨he.1, by simp only [Width.bits]; omega⟩
-      ⟨by rw [mul_comm]; exact eqs, by rw [mul_comm]; simp only [Width.bits]; omega⟩)
-  refine ((eval_app2 (f := .ibin .add ⟨.s, .w64⟩) ((eval_var _).trans hb) w).trans (ev_add ?_ ?_ ?_)).trans (congrArg some (by ring))
-  · exact ⟨b0, by simp only [Width.bits]; omega⟩
-  · exact ⟨by rw [mul_comm]; exact eqs, by rw [mul_comm]; simp only [Width.bits]; omega⟩
-  · exact ⟨by rw [mul_comm _ e]; omega, by rw [mul_comm _ e]; simp only [Width.bits]; omega⟩
 end
+
+/-- A thread with a window: thread `t = 256 cx + tid` handles window `r = t % W` of row `q = t / W`, there are
+`T` windows, and rows have `n` elements. -/
+def ThreadOk (cx tid q r n W T : ℤ) : Prop :=
+  0 ≤ cx ∧ 0 ≤ tid ∧ tid < 256 ∧ 256 * cx + tid < 2 ^ 31 ∧ 256 * cx + tid < T ∧ T < 2 ^ 31 ∧ 1 ≤ W ∧ 8 * W < 2 ^ 31 ∧
+    0 ≤ n ∧ n < 2 ^ 31 ∧ q = (256 * cx + tid) / W ∧ r = (256 * cx + tid) % W ∧ 0 ≤ q ∧ q ≤ 256 * cx + tid ∧
+    0 ≤ r ∧ r < W
+
+/-- Row `q` of an array at `x` with rows `s` elements of `e` bytes apart, for up to `Q` rows: the row's `span`
+bytes don't wrap, and it starts at a multiple of `al`. -/
+def RowOk (x e q Q s span al : ℤ) : Prop :=
+  0 ≤ x ∧ 0 ≤ s ∧ s < 2 ^ 31 ∧ 0 ≤ q * s ∧ q * s ≤ Q * s ∧ Q * s < 2 ^ 31 ∧ x + e * (Q * s) + span + 64 < 2 ^ 62 ∧
+    (x + e * (q * s)) % al = 0
+
+theorem ThreadOk.of {cx tid n W T : ℤ} (h0 : 0 ≤ cx) (h1 : 0 ≤ tid) (h2 : tid < 256) (h3 : 256 * cx + tid < 2 ^ 31)
+    (h4 : 256 * cx + tid < T) (h5 : T < 2 ^ 31) (h6 : 1 ≤ W) (h7 : 8 * W < 2 ^ 31) (h8 : 0 ≤ n) (h9 : n < 2 ^ 31) :
+    ThreadOk cx tid ((256 * cx + tid) / W) ((256 * cx + tid) % W) n W T :=
+  have hd := divFacts (by omega : 0 ≤ 256 * cx + tid) h6
+  ⟨h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, rfl, rfl, hd.1, hd.2.2.2.2.2.1, hd.2.2.2.1, hd.2.2.2.2.1⟩
+
+/-- Row offsets are nonnegative. -/
+theorem qle {T W s : ℤ} (hW : 1 ≤ W) (hT : 0 ≤ T) (hs : 0 ≤ s) : 0 ≤ T / W * s :=
+  mul_nonneg (Int.ediv_nonneg hT (by omega)) hs
+
+theorem RowOk.of {t x e T W s span al k : ℤ} (hW : 1 ≤ W) (ht : 0 ≤ t) (htT : t < T) (hx : 0 ≤ x) (hs : 0 ≤ s) (hs1 : s < 2 ^ 31)
+    (hq : T / W * s < 2 ^ 31) (hend : x + e * (T / W * s) + span + 64 < 2 ^ 62) (hx' : x % al = 0) (hs' : s % k = 0)
+    (h : (e * k) % al = 0) : RowOk x e (t / W) (T / W) s span al := by
+  refine ⟨hx, hs, hs1, mul_nonneg (Int.ediv_nonneg ht (by omega)) hs,
+    mul_le_mul_of_nonneg_right (Int.ediv_le_ediv (by omega) htT.le) hs, hq, hend, ?_⟩
+  obtain ⟨u, rfl⟩ := Int.dvd_of_emod_eq_zero hx'
+  obtain ⟨v, rfl⟩ := Int.dvd_of_emod_eq_zero hs'
+  obtain ⟨w, hw⟩ := Int.dvd_of_emod_eq_zero h
+  exact Int.emod_eq_zero_of_dvd ⟨u + w * (t / W * v), by linear_combination (t / W * v) * hw⟩
+
+/-- `t`, `r` and `q` as the kernel computes them. -/
+theorem ThreadOk.eval {env : Var → Option ℤ} {cx tid q r n W T : ℤ} (h : ThreadOk cx tid q r n W T) (off : ℕ)
+    (h1 : env (.sreg .ctaidX) = some cx) (h2 : env .tid = some tid) (h3 : env (.param off .w32) = some W) :
+    tT.eval env = some (256 * cx + tid) ∧ (rT off).eval env = some r ∧ (q'T off).eval env = some q := by
+  obtain ⟨a1, a2, a3, a4, -, -, a7, a8, -, -, rfl, rfl, -⟩ := h
+  have e := tT_eval h1 h2 a1 a2 a3 a4
+  have := row_eval e (wT_eval h3 a7 (by omega)) (by omega) a4 a7 (by omega)
+  exact ⟨e, this.2.2⟩
+
 
 macro "node_bnd" : tactic => `(tactic| first
   | exact ⟨by omega, by simp only [Width.bits]; omega⟩
@@ -221,7 +250,12 @@ elab "node " h:ident "[" es:term,* "]" : tactic => withMainContext do
   let val (a : Expr) : TacticM Term := do
     let hd := (← open_ a).getAppFn
     if hd.isConstOf ``SymTerm.const then return ← `(eval_const _)
-    if hd.isConstOf ``SymTerm.var then return ← `(eval_var _)
+    if hd.isConstOf ``SymTerm.var then
+      -- the variable's value, read off the environment
+      let x := (← whnf (mkApp l.appFn!.appArg! (← open_ a).appArg!)).appArg!
+      let x' ← whnf x
+      let x := if x'.isFVar then x' else x
+      return ← `(eval_var' (z := $(← Term.exprToSyntax x)) _ rfl)
     match vals.find? (·.1 == a), a.constName? with
     | some (_, e), _ => return ⟨e⟩
     | none, some (.str _ n) => `($(mkIdent (.mkSimple ("e" ++ n.drop 1))) $h)
@@ -249,6 +283,8 @@ elab "node " h:ident "[" es:term,* "]" : tactic => withMainContext do
     else
       let k := Syntax.mkNumLit (toString (2 ^ 64 - lit.toNat).log2)
       evalTactic (← `(tactic| exact (ev_round $k (by norm_num) (by norm_num) (by node_bnd)).trans (congrArg some (by norm_num; omega))))
+  else if ib == ``IBin.mulLo then
+    evalTactic (← `(tactic| exact ev_mulLo' (by ring) (by node_bnd) (by node_bnd) (by node_bnd)))
   else
     let rule ← if op == ``Fn2.shl then
         `(ev_shl' (by norm_num) (by simp only [Width.bits]; norm_num) (by (try simp only [Int.reduceToNat, Int.reducePow]) <;> node_bnd))
@@ -257,7 +293,6 @@ elab "node " h:ident "[" es:term,* "]" : tactic => withMainContext do
       else if op == ``Fn1.cvt then `(ev_cvt_s32_s64 (by node_bnd))
       else if ib == ``IBin.add then `(ev_add (by node_bnd) (by node_bnd) (by node_bnd))
       else if ib == ``IBin.sub then `(ev_sub (by node_bnd) (by node_bnd) (by node_bnd))
-      else if ib == ``IBin.mulLo then `(ev_mulLo (by node_bnd) (by node_bnd) (by node_bnd))
       else if ib == ``IBin.div then `(ev_div (by node_bnd) (by node_bnd) (by omega))
       else throwError "node: no rule for {f}"
     evalTactic (← `(tactic| exact ($rule).trans (congrArg some (by (try simp only [Int.reduceToNat, Int.reducePow]) <;> node_eq))))
@@ -276,20 +311,19 @@ elab "value " h:term:max : tactic => withMainContext do
   let e ← go l.appArg! 100
   evalTactic (← `(tactic| exact $(mkIdent e) $h))
 
-/-- `node_values {s : Sh} (h : Pre s) in envI s using facts h`, followed by lines `| n52 = v`, states and
-proves for each line `theorem e52 {s : Sh} (h : Pre s) : n52.eval (envI s) = some v`. `facts h` gives the
-bounds that the arithmetic needs. Operands come before the nodes that use them. -/
+/-- `node_values (h : Facts …) in env`, followed by lines `| n52 = v`, states and proves for each line
+`theorem e52 (h : Facts …) : n52.eval env = some v`. `Facts` is the file's own conjunction of `Thread`, `Row`
+and other bounds, which the arithmetic reads. Operands come before the nodes that use them. -/
 syntax nodeValue := "| " ident " = " term
-syntax "node_values " bracketedBinder* " in " term " using " term ppLine nodeValue* : command
+syntax "node_values " "(" ident " : " term ")" " in " term ppLine nodeValue* : command
 macro_rules
-  | `(node_values $bs* in $env using $facts $vs:nodeValue*) => do
-    let some h := bs.back?.bind fun b => (b.raw.find? (·.isIdent)) | Macro.throwError "node_values: no hypothesis"
-    let h : Ident := ⟨h⟩
+  | `(node_values ($h:ident : $facts) in $env $vs:nodeValue*) => do
     let cmds ← vs.mapM fun v => do
       let `(nodeValue| | $n:ident = $t:term) := v | Macro.throwUnsupported
       let e := mkIdentFrom n (.mkSimple ("e" ++ n.getId.toString.drop 1))
-      `(command| theorem $e $bs* : SymTerm.eval $env $n = some $t := by
-          have := $facts
+      `(command| theorem $e ($h : $facts) : SymTerm.eval $env $n = some $t := by
+          have bounds := $h
+          simp only [$(mkIdent `Facts):ident, ThreadOk, RowOk] at bounds
           node $h [])
     return mkNullNode cmds
 end

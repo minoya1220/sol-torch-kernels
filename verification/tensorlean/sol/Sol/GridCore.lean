@@ -279,12 +279,59 @@ theorem paramOk {L : Launch 𝕜} {off : Nat} {w : Width} {z : ℤ} (hl : MemRea
   · exact h0
   · exact h1
 
-/-- The common summary: 256 threads per CTA, and every parameter used as an integer. -/
-def elemSummary (ps : List ParamSpec) : KernelSummary :=
-  { ntid := 256, params := ps.map (fun p => (p.1, p.2.1)),
-    writes := [{ (default : WriteSummary) with
-      guard := ps.foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0) }] }
+/-- The launch that every template here assumes: 256 threads per CTA, `G` CTAs in a row, no clusters, fewer
+than `2^31` threads, and parameter memory that holds `p`, each value nonnegative and fitting its width. -/
+structure Params.Loaded (p : Params) (L : Launch 𝕜) (G : ℕ) : Prop where
+  ntid : L.ntid = some block
+  nctaid : L.nctaid = ⟨G, 1, 1⟩
+  cluster : L.cluster = ⟨1, 1, 1⟩
+  G1 : 256 * G ≤ 2 ^ 31
+  load : ∀ x ∈ p, MemRead.load L.param x.1 x.2.1 = some (.int x.2.2) ∧ 0 ≤ x.2.2 ∧ x.2.2 < 2 ^ x.2.1.bits
 
+section
+variable {p : Params} {L : Launch 𝕜} {G : ℕ}
+
+theorem Params.Loaded.fits (h : p.Loaded L G) : (elemSummary p.specs).LaunchFits block L := by
+  have := h.G1
+  refine ⟨h.ntid, rfl, by rw [h.nctaid]; show G < _; omega, by rw [h.nctaid]; norm_num, by rw [h.nctaid]; norm_num,
+    fun q hq => Or.inl ?_⟩
+  obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hq
+  obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hr
+  exact paramOk (h.load x hx).1 (h.load x hx).2.1 (h.load x hx).2.2
+
+theorem Params.Loaded.size (h : p.Loaded L G) : L.nctaid.size = G := by rw [h.nctaid]; simp [Dim3.size]
+
+/-- Thread `(c, i)`'s index `256 c + i` in the grid. -/
+theorem Params.Loaded.t_lt (h : p.Loaded L G) (c : Fin L.nctaid.size) (i : Fin 256) :
+    256 * (c.val : ℤ) + i.val < 2 ^ 31 := by
+  have := h.G1; have := h.size; have := c.isLt; have := i.isLt; omega
+
+/-- A thread starts from the values that `Params.env` lists. -/
+theorem Params.Loaded.env (h : p.Loaded L G) {n : ℕ} (c : Fin L.nctaid.size) (i : Fin n) :
+    ∀ v z, p.env c.val i.val v = some z → gridEnvV L n c i v = some (.int z) := by
+  have hc : c.val < G := h.size ▸ c.isLt
+  intro v z hv
+  unfold Params.env at hv
+  split at hv
+  · simp only [Option.some.injEq] at hv; subst hv; rfl
+  · simp only [Option.some.injEq] at hv; subst hv
+    simp [gridEnvV, threadEnv, Dim3.pos, h.nctaid, Nat.mod_eq_of_lt hc]
+  · obtain ⟨x, hx, rfl⟩ := Option.map_eq_some_iff.mp hv
+    have hm := List.mem_of_find?_eq_some hx
+    have he := List.find?_some hx
+    simp only [decide_eq_true_eq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    exact (h.load x hm).1
+  · cases hv
+
+theorem Params.env_cell {cx tid a z : ℤ} {w : Width} : p.env cx tid (.initCell a w) = some z → False := nofun
+
+/-- The compiler divides by the parameter at `off` without a zero test. That is sound because it is positive. -/
+theorem Params.Loaded.regMap (h : p.Loaded L G) (off : ℕ) {W : ℤ} (hp : (off, .w32, W) ∈ p) (h1 : 1 ≤ W)
+    (h2 : W < 2 ^ 31) (M₀ : Mem 𝕜) {n : ℕ} (c : Fin L.nctaid.size) (i : Fin n) :
+    RegMapSound (nzRewrite off) (gridEnvV L n c i) M₀ :=
+  regMapSound_nzRewrite (z := W) (by simp only [gridEnvV, threadEnv]; exact (h.load _ hp).1) h1 h2
+end
 
 /-- The values that a branch table needs. -/
 def TblOk (envV : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜) (tbl : List (SymTerm × Bool)) : Prop :=
@@ -306,6 +353,35 @@ structure Split.Ok (k : Split) (env : Var → Option ℤ) (envV : Var → Option
   bases : ∀ bb ∈ k.vec.B ++ k.tail.B, ∃ x, bb.addr.eval env = some x ∧ x + bb.len * bb.width.bytes < 2 ^ 64
   guards : ∀ g ∈ k.vec.G ++ k.tail.G, ∃ b : Bool, g.evalVal envV M₀ = some (.int (if b then 1 else 0)) := by nofun
 
+/-- A thread without a window exits. -/
+theorem Params.Loaded.exit_ok {p : Params} {L : Launch 𝕜} {G : ℕ} (hp : p.Loaded L G) {off : ℕ} {T : ℤ}
+    (hT : (off, .w32, T) ∈ p) (hT2 : T < 2 ^ 31) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 256)
+    (ht : T ≤ 256 * (c.val : ℤ) + i.val) : TblOk (gridEnvV L 256 c i) M₀ [(noWindow off, true)] := by
+  have h1 := hp.t_lt c i
+  obtain ⟨hl, h0, -⟩ := hp.load _ hT
+  have hc : c.val < G := hp.size ▸ c.isLt
+  let env : Var → Option ℤ := fun
+    | .tid => some i.val
+    | .sreg .ctaidX => some c.val
+    | .param o .w32 => if o = off then some T else none
+    | _ => none
+  have he : (noWindow off).eval env = some 1 := by
+    have e4 := IntEval.tT_eval (env := env) (cx := c.val) (tid := i.val) rfl rfl (by omega) (by omega) (by omega) (by omega)
+    refine (IntEval.eval_app2 e4 (IntEval.eval_var' (z := T) _ (by simp [env]))).trans ?_
+    refine (IntEval.ev_setp ⟨by omega, by simp only [Width.bits]; omega⟩ ⟨h0, by simp only [Width.bits]; omega⟩).trans ?_
+    simp [Cmp.eval, ht]
+  intro x hx
+  simp only [List.mem_singleton] at hx
+  subst hx
+  refine SymTerm.evalVal_of_eval M₀ (fun v z h => ?_) (fun a w z h => ?_) _ he
+  · simp only [env] at h
+    split at h
+    · cases h; rfl
+    · cases h; simp [gridEnvV, threadEnv, Dim3.pos, hp.nctaid, Nat.mod_eq_of_lt hc]
+    · split_ifs at h with h2; cases h; subst h2; exact hl
+    · cases h
+  · cases h
+
 /-- The sizes that fit together: a full window's cells fill its `wb` bytes, which hold `K` elements, as wide
 as the tail's cells. -/
 def Split.sizes (k : Split) (wb : ℤ) : Prop :=
@@ -319,16 +395,11 @@ handles window `r = t % W` of row `q = t / W`; the output row starts at `P = o +
 2. In a tail window, element `K r + j < n` ends at `P + wb r + es j` with the tail path's value.
 3. Memory at least 8 bytes away from `[o, o + es (T / W) so + wb W)` is unchanged. -/
 theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜} {o so n T W wb : ℤ}
-    {envI : Fin L.nctaid.size → Fin 256 → Var → Option ℤ}
-    (hchk : k.check body = true) (hsz : k.sizes wb)
-    (hps : ParamSpecsValid (elemSummary k.ps) k.ps) (hL : (elemSummary k.ps).LaunchFits block L)
-    (hcluster : L.cluster = ⟨1, 1, 1⟩) (hW1 : 1 ≤ W) (hso : 0 ≤ so) (ho : 0 ≤ o) (hrows : n ≤ so ∨ T ≤ W)
-    (henv : ∀ c i v z, envI c i v = some z → gridEnvV L 256 c i v = some (.int z))
-    (hcell : ∀ c i a w z, envI c i (.initCell a w) = some z → False)
-    (hrm : ∀ c i, RegMapSound k.rm (gridEnvV L 256 c i) M₀)
-    (hexit : ∀ (c : Fin L.nctaid.size) (i : Fin 256), T ≤ 256 * (c.val : ℤ) + i.val → TblOk (gridEnvV L 256 c i) M₀ k.exit)
+    {p : Params} {G : ℕ} (hchk : k.check body = true) (hsz : k.sizes wb) (hp : p.Loaded L G) (hps : p.specs = k.ps)
+    (hW : (k.offW, .w32, W) ∈ p) (hW1 : 1 ≤ W) (hW2 : W < 2 ^ 31) (hT : (k.offT, .w32, T) ∈ p) (hT2 : T < 2 ^ 31)
+    (hso : 0 ≤ so) (ho : 0 ≤ o) (hrows : n ≤ so ∨ T ≤ W)
     (hok : ∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
-      k.Ok (envI c i) (gridEnvV L 256 c i) M₀ (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so))
+      k.Ok (p.env c.val i.val) (gridEnvV L 256 c i) M₀ (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so))
         ((256 * (c.val : ℤ) + i.val) % W) n o (o + k.tail.w.bytes * (T / W * so) + wb * W) wb)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
@@ -354,7 +425,7 @@ theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜
   set P : Fin L.nctaid.size → Fin 256 → Path :=
     fun c i => k.path (256 * (c.val : ℤ) + i.val) ((256 * (c.val : ℤ) + i.val) % W) n T with hP
   -- a thread exits, or its path is `vec` or a tail, and the facts of `Split.Ok` apply
-  have cases : ∀ c i, (T ≤ 256 * (c.val : ℤ) + i.val ∧ P c i = { tbl := k.exit }) ∨
+  have cases : ∀ c i, (T ≤ 256 * (c.val : ℤ) + i.val ∧ P c i = k.exit) ∨
       (256 * (c.val : ℤ) + i.val < T ∧ k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K ≤ n ∧ P c i = k.vec) ∨
       (256 * (c.val : ℤ) + i.val < T ∧ n < k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K ∧
         ∃ m : ℕ, (m : ℤ) = max (n - k.K * ((256 * (c.val : ℤ) + i.val) % W)) 0 ∧ P c i = k.tailP m) := by
@@ -382,16 +453,18 @@ theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜
       have h2 := mul_le_mul_of_nonneg_left (hl.trans (show (m : ℤ) ≤ n - k.K * ((256 * (c.val : ℤ) + i.val) % W) by omega)) hes.le
       exact ⟨ht, by rw [hwb]; exact h1, by rw [hwb]; rw [mul_sub] at h2; show _ + (k.tail.w.bytes : ℤ) * _ ≤ _; linarith,
         (hok c i ht).aligned.2⟩
-  obtain ⟨hcells, hframe⟩ := grid_cells (E := elemSummary k.ps) (block := block) (ps := k.ps) (body := body) (rm := k.rm) (envI := envI)
+  obtain ⟨hcells, hframe⟩ := grid_cells (E := elemSummary k.ps) (block := block) (ps := k.ps) (body := body) (rm := k.rm) (envI := fun c i => p.env c.val i.val)
     (tbl := fun c i => (P c i).tbl) (W := fun c i => (P c i).W) (R := fun c i => (P c i).R) (B := fun c i => (P c i).B)
     (G := fun c i => (P c i).G) (w := fun c i => (P c i).w)
     (base := fun c i => o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W))
     (outLo := o) (outHi := o + k.tail.w.bytes * (T / W * so) + wb * W)
-    hps hL hcluster (by decide) (by simp only [check, Bool.and_eq_true] at hchk; exact hchk.1.1.1) henv hcell hrm
+    (paramSpecsValid_of_check (by simp only [check, Bool.and_eq_true] at hchk; exact hchk.1.1.1.1)) (hps ▸ hp.fits) hp.cluster (by decide)
+    (by simp only [check, Bool.and_eq_true] at hchk; exact hchk.1.1.1.2) (fun c i => hp.env c i) (fun _ _ _ _ _ => Params.env_cell)
+    (hp.regMap k.offW hW hW1 hW2 M₀)
     (fun c i => runs_path hchk hK)
     (fun c i => by
       rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> rw [h]
-      · exact hexit c i ht
+      · exact hp.exit_ok hT hT2 M₀ c i ht
       · exact (hok c i ht).vtbl hn
       · intro x hx
         rcases List.mem_append.mp hx with hx | hx
@@ -445,7 +518,7 @@ theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜
       · exact fun bb hbb => (hok c i ht).bases bb (List.mem_append_right _ hbb))
     (fun c i => by
       rcases cases c i with ⟨ht, h⟩ | ⟨ht, hn, h⟩ | ⟨ht, hn, m, hm, h⟩ <;> simp only [h]
-      exacts [by decide, hv8, ht8])
+      exacts [Nat.le_of_ble_eq_true rfl, hv8, ht8])
     hdisj hle8 hfit regs hsteps hfin
   refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj hjn => ?_, hframe⟩
   · have h : P c i = k.vec := by simp only [hP, path]; rw [ite_eq_right (by omega), ite_eq_left hn]
@@ -459,20 +532,28 @@ theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜
     simp only [h, tailP, List.getElem_take] at this
     exact this
 
-/-- `is_run h m` proves `IsRun env W base w` for a list of `m` writes whose addresses are nodes with known
+theorem IsRun.nil {env : Var → Option ℤ} {base : ℤ} {w : Width} : IsRun env [] base w := nofun
+
+theorem IsRun.cons {env : Var → Option ℤ} {x : SymGlobalWrite} {W : List SymGlobalWrite} {base : ℤ} {w : Width}
+    (h : x.guard = .const 1 ∧ x.width = w ∧ x.addr.eval env = some base) (hW : IsRun env W (base + w.bytes) w) : IsRun env (x :: W) base w := by
+  rintro (_ | j) hj
+  · simpa using h
+  · obtain ⟨h1, h2, h3⟩ := hW j (by simpa using hj)
+    exact ⟨h1, h2, h3.trans (by congr 1; push_cast; ring)⟩
+
+/-- `is_run h` proves `IsRun env W base w` for a list of writes whose addresses are nodes with known
 values (`value h`). -/
-macro "is_run " h:term:max m:num : tactic =>
-  `(tactic| (intro j hj
-             replace hj : j < $m := hj
-             interval_cases j <;> exact ⟨rfl, rfl, Eq.trans (by value $h) (by congr 1 <;> simp only [Width.bytes] <;> (push_cast; ring))⟩))
+macro "is_run " h:term:max : tactic => `(tactic|
+  repeat' first
+    | exact IsRun.nil
+    | refine IsRun.cons ⟨rfl, rfl, Eq.trans (by value $h) (by congr 1 <;> simp only [Width.bytes] <;> (push_cast; ring))⟩ ?_)
 
 /-! Tactics for `Split.Ok`. In each, `h` is the hypothesis that the value theorems (`e52 h`) take, and the
 bounds come from the context by `omega`. -/
 
-theorem dec_of_val {env : Var → Option ℤ} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜} {x : SymTerm} {z z' : ℤ}
-    (henv : ∀ v z, env v = some z → envV v = some (.int z)) (hcell : ∀ a w z, env (.initCell a w) = some z → False)
-    (h : x.eval env = some z) (hz : z = z') : x.evalVal envV M₀ = some (.int z') := by
-  subst hz; exact SymTerm.evalVal_of_eval M₀ henv (fun a w z h => (hcell a w z h).elim) x h
+theorem dec_of_val {p : Params} {cx tid : ℤ} {envV : Var → Option (Val 𝕜)} {M₀ : Mem 𝕜} {x : SymTerm} {z z' : ℤ}
+    (henv : ∀ v z, p.env cx tid v = some z → envV v = some (.int z)) (h : x.eval (p.env cx tid) = some z) (hz : z = z') : x.evalVal envV M₀ = some (.int z') := by
+  subst hz; exact SymTerm.evalVal_of_eval M₀ henv (fun a w z h => (Params.env_cell h).elim) x h
 
 /-- `Split.sizes` for a concrete kernel. -/
 macro "split_sizes" : tactic => `(tactic| exact ⟨rfl, rfl, Nat.le_of_ble_eq_true rfl, Nat.le_of_ble_eq_true rfl,
@@ -480,32 +561,73 @@ macro "split_sizes" : tactic => `(tactic| exact ⟨rfl, rfl, Nat.le_of_ble_eq_tr
 
 /-- Splits a goal or goals `∀ x ∈ [a, b, …], P x` into `P a`, `P b`, …. -/
 macro "each_mem" : tactic => `(tactic| (
-  simp only [List.forall_mem_cons, List.forall_mem_nil, and_true, List.not_mem_nil, false_imp_iff, implies_true]
+  try simp only [List.forall_mem_cons, List.forall_mem_nil, and_true, List.not_mem_nil, false_imp_iff, implies_true]
   try repeat' apply And.intro))
 
-/-- `TblOk` for a literal table, from the guards' values. -/
-macro "path_tbl " env:term:max cell:term:max h:term:max : tactic => `(tactic| (
+/-- `TblOk` for a literal table, from the guards' values. `env` is `Params.Loaded.env` for the thread. -/
+macro "path_tbl " env:term:max h:term:max : tactic => `(tactic| (
   unfold TblOk
   try dsimp only [$(Lean.mkIdent `kernel):ident]
   each_mem
-  all_goals exact dec_of_val $env $cell (by value $h) (by
+  all_goals exact dec_of_val $env (by value $h) (by
     (try simp only [decide_eq_true_eq, Bool.false_eq_true, ↓reduceIte]) <;>
       first | rfl | omega | (split_ifs <;> first | rfl | omega))))
 
-/-- A path's reads or store bases, from their addresses' values. -/
-macro "path_reads " h:term:max : tactic => `(tactic| (
-  each_mem
-  all_goals exact ⟨_, by value $h, by simp only [Width.bytes]; push_cast; omega⟩))
+theorem all_nil {α : Type} {P : α → Prop} : ∀ x ∈ ([] : List α), P x := nofun
+theorem all_cons {α : Type} {P : α → Prop} {a : α} {l : List α} (h : P a) (hl : ∀ x ∈ l, P x) : ∀ x ∈ a :: l, P x :=
+  List.forall_mem_cons.2 ⟨h, hl⟩
 
-/-- A launch of `G` CTAs in a row, whose parameters hold integers that fit their widths, fits the common
-summary. -/
-theorem elem_launchFits {ps : List ParamSpec} {L : Launch 𝕜} {G : ℕ} {block : Dim3} (hb : L.ntid = some block)
-    (hbs : block.size = 256) (hG : L.nctaid = ⟨G, 1, 1⟩) (hG1 : G < 2 ^ 31)
-    (hp : ∀ p ∈ ps, ∃ z : ℤ, MemRead.load L.param p.1 p.2.1 = some (.int z) ∧ 0 ≤ z ∧ z < 2 ^ p.2.1.bits) :
-    (elemSummary ps).LaunchFits block L := by
-  refine ⟨hb, hbs, by rw [hG]; exact hG1, by rw [hG]; norm_num, by rw [hG]; norm_num, fun p h => Or.inl ?_⟩
-  obtain ⟨q, hq, rfl⟩ := List.mem_map.mp h
-  obtain ⟨z, h1, h2, h3⟩ := hp q hq
-  exact paramOk h1 h2 h3
+/-- Two paths' reads or store bases, from their addresses' values. -/
+macro "path_reads " h:term:max : tactic => `(tactic| (
+  refine List.forall_mem_append.2 ⟨?_, ?_⟩
+  all_goals repeat' first
+    | exact all_nil
+    | refine all_cons ⟨_, by value $h, by simp only [Width.bytes]; push_cast; omega⟩ ?_))
+
+/-- `Params.Loaded` for the file's `params`, from the launch's hypotheses in the context. -/
+macro "params_loaded" : tactic => `(tactic| (
+  refine ⟨‹_›, ‹_›, ‹_›, ‹_›, ?_⟩
+  dsimp only [$(Lean.mkIdent `params):ident]
+  each_mem
+  all_goals first | assumption | ((try simp only [Width.bits]) <;> omega)))
+
+/-- `Split.Ok` for the file's `kernel`, whose windows have `K` elements. `env` is `Params.Loaded.env` for the thread. -/
+macro "split_ok " K:num env:term:max h:term:max : tactic => `(tactic| exact {
+  vtbl := fun hn => by replace hn : (($K : ℕ) : ℤ) * _ + (($K : ℕ) : ℤ) ≤ _ := hn; push_cast at hn; path_tbl $env $h
+  ttbl := fun hn => by replace hn : _ < (($K : ℕ) : ℤ) * _ + (($K : ℕ) : ℤ) := hn; push_cast at hn; path_tbl $env $h
+  gs := fun j hj => by
+    replace hj : j < $K := hj
+    interval_cases j <;> exact dec_of_val $env (by value $h)
+      (by simp only [$(Lean.mkIdent `kernel):ident]; push_cast; split_ifs <;> first | rfl | omega)
+  vW := by dsimp only [$(Lean.mkIdent `kernel):ident]; is_run $h
+  tW := by dsimp only [$(Lean.mkIdent `kernel):ident]; is_run $h
+  aligned := by simp only [$(Lean.mkIdent `kernel):ident, Width.bytes]; push_cast; omega
+  reads := by dsimp only [$(Lean.mkIdent `kernel):ident]; path_reads $h
+  bases := by dsimp only [$(Lean.mkIdent `kernel):ident]; path_reads $h })
+
+/-! Equal operands give equal values. -/
+
+section
+variable {env env' : Var → Option (Val 𝕜)} {M : Mem 𝕜} {x y z x' y' z' : SymTerm}
+
+theorem app1_congr {f : Fn1} (h : x.evalVal env M = x'.evalVal env' M) :
+    (SymTerm.app1 f x).evalVal env M = (SymTerm.app1 f x').evalVal env' M := by simp only [SymTerm.evalVal, h]
+
+theorem val_congr {p : Params} {cx tid a b : ℤ} (henv : ∀ v z, p.env cx tid v = some z → env v = some (.int z))
+    (h : x.eval (p.env cx tid) = some a) (hz : a = b) : x.evalVal env M = (SymTerm.const b).evalVal env' M :=
+  dec_of_val henv h hz
+
+theorem const_congr {a b : ℤ} (h : a = b) : (SymTerm.const a).evalVal env M = (SymTerm.const b).evalVal env' M := by
+  subst h; rfl
+end
+
+/-- `same_val henv h` proves that a stored value equals its spec, `x.evalVal env M = y.evalVal env' M`: both apply
+the same functions, for which the context has `BCongr`-like hypotheses, to loads from equal addresses. -/
+macro "same_val " env:term:max h:term:max : tactic => `(tactic|
+  repeat' first
+    | exact val_congr $env (by value $h) (by first | omega | (push_cast; ring))
+    | assumption
+    | exact const_congr (by first | omega | (push_cast; ring))
+    | refine app1_congr ?_)
 
 end Sol
