@@ -1,0 +1,207 @@
+diff --git a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
+index 139ca73..38aa982 100644
+--- a/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
++++ b/lean/PtxSem/Symbolic/MetaTheory/GridSoundVal.lean
+@@ -1848,16 +1848,18 @@ structure CTAAuxSound {n : Nat} (L : Launch 𝕜) (envV : Fin n → Var → Opti
+   /-- Extra CTA-local invariant (e.g. `sh.inflight = []`, or tracked shared/barrier state). -/
+   localInv : CTALocal 𝕜 → Prop
+   init_local : localInv { shared := Mem.empty, mbar := fun _ => none }
+-  /-- CTA-wide invariant over its threads (for example that the lanes of each warp have passed the
+-  same number of shuffles, which no per-thread invariant can state); `True` unless a kernel needs one.
+-  Its obligations (`init_cta` to `warp_cta`) default to `trivial`. -/
+-  ctaInv : (Fin n → SThread 𝕜) → Prop := fun _ => True
++  /-- CTA-wide invariant over its threads and its CTA-local state (for example that the lanes of each
++  warp have passed the same number of shuffles, which no per-thread invariant can state, or what a
++  shared buffer holds at the threads' current positions, which `localInv` alone cannot state);
++  `True` unless a kernel needs one. Its obligations (`init_cta` to `clc_cta`) default to `trivial`.
++  (Fork addition: the CTA-local argument, for multi-stage shared-memory pipelines.) -/
++  ctaInv : (Fin n → SThread 𝕜) → CTALocal 𝕜 → Prop := fun _ _ => True
+   thread_local : ∀ (s : SCTAConfig 𝕜 n) (i : Fin n) (σ : (sim i).State) (t' : SThread 𝕜) (sh' : CTAShared 𝕜),
+-    (sim i).inv σ (s.threads i) → ctaInv s.threads →
++    (sim i).inv σ (s.threads i) → ctaInv s.threads s.sh.toCTALocal →
+     localInv s.sh.toCTALocal → s.step? L i = some (.next t' sh') → localInv sh'.toCTALocal
+   /-- Shared-memory loads read what the thread's simulation expects (fork addition). -/
+   thread_sh : ∀ (s : SCTAConfig 𝕜 n) (σ : ∀ i : Fin n, (sim i).State) (i : Fin n),
+-    (∀ j, (sim j).inv (σ j) (s.threads j)) → ctaInv s.threads → localInv s.sh.toCTALocal →
++    (∀ j, (sim j).inv (σ j) (s.threads j)) → ctaInv s.threads s.sh.toCTALocal → localInv s.sh.toCTALocal →
+     (s.threads i).th.status = .running →
+     ∀ gi k, (s.threads i).cont = .instr gi :: k → ShLoadAt L i.val (envV i) gi (s.threads i).th s.sh
+   bar_local : ∀ (s : SCTAConfig 𝕜 n) (key : Nat × BarId),
+@@ -1868,7 +1870,7 @@ structure CTAAuxSound {n : Nat} (L : Launch 𝕜) (envV : Fin n → Var → Opti
+     (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ths : List (Nat × Thread 𝕜)) (sh' : CTAShared 𝕜),
+     localInv s.sh.toCTALocal →
+     (∀ i, (sim i).inv (σ i) (s.threads i)) →
+-    ctaInv s.threads →
++    ctaInv s.threads s.sh.toCTALocal →
+     group s.laneState t₀ = .ok (some ws) →
+     s.early L ws = false →
+     execWarp L ws s.sh = .ok (ths, sh') →
+@@ -1882,7 +1884,7 @@ structure CTAAuxSound {n : Nat} (L : Launch 𝕜) (envV : Fin n → Var → Opti
+     (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (sh' : CTAShared 𝕜),
+     localInv s.sh.toCTALocal →
+     (∀ i, (sim i).inv (σ i) (s.threads i)) →
+-    ctaInv s.threads →
++    ctaInv s.threads s.sh.toCTALocal →
+     group s.laneState t₀ = .ok (some ws) →
+     Semantics.pairEarly L ws s.sh = some sh' →
+     localInv sh'.toCTALocal ∧
+@@ -1912,26 +1914,44 @@ structure CTAAuxSound {n : Nat} (L : Launch 𝕜) (envV : Fin n → Var → Opti
+     performClc z targets { s.sh with inflight := s.sh.inflight.eraseIdx j } = .ok sh' →
+     localInv sh'.toCTALocal
+   init_cta : ∀ ths : Fin n → SThread 𝕜, (∀ i, (ths i).cont = [body] ∧ (ths i).th.status = .running) →
+-    ctaInv ths := by intros; trivial
++    ctaInv ths { shared := Mem.empty, mbar := fun _ => none } := by intros; trivial
+   thread_cta : ∀ (s : SCTAConfig 𝕜 n) (i : Fin n) (σ : (sim i).State) (t' : SThread 𝕜) (sh' : CTAShared 𝕜),
+-    (sim i).inv σ (s.threads i) → ctaInv s.threads → s.step? L i = some (.next t' sh') →
+-    ctaInv (upd s.threads i t') := by intros; trivial
++    (sim i).inv σ (s.threads i) → ctaInv s.threads s.sh.toCTALocal → s.step? L i = some (.next t' sh') →
++    ctaInv (upd s.threads i t') sh'.toCTALocal := by intros; trivial
+   bar_cta : ∀ (s : SCTAConfig 𝕜 n) (key : Nat × BarId),
+-    ctaInv s.threads → s.barDone L key → ctaInv (s.releaseBar L key).threads := by intros; trivial
+-  async_cta : ∀ (s : SCTAConfig 𝕜 n) (rs : List (Nat × RegFile 𝕜)),
+-    ctaInv s.threads → ctaInv (s.setRegs rs) := by intros; trivial
++    ctaInv s.threads s.sh.toCTALocal → s.barDone L key →
++    ctaInv (s.releaseBar L key).threads (s.releaseBar L key).sh.toCTALocal := by intros; trivial
++  cluster_cta : ∀ (s : SCTAConfig 𝕜 n),
++    ctaInv s.threads s.sh.toCTALocal → s.clusterDone → ctaInv s.threads s.releaseCluster.sh.toCTALocal := by
++    intros; trivial
++  async_cta : ∀ (s : SCTAConfig 𝕜 n) (σ : ∀ i : Fin n, (sim i).State)
++    (j : Nat) (op : AsyncOp) (rs : List (Nat × RegFile 𝕜)) (sh' : CTAShared 𝕜),
++    localInv s.sh.toCTALocal →
++    (∀ i, (sim i).inv (σ i) (s.threads i)) →
++    ctaInv s.threads s.sh.toCTALocal →
++    (∀ i a_r w_r, R_env i a_r w_r → s.sh.global.load a_r w_r = M₀.load a_r w_r) →
++    s.sh.inflight[j]? = some op →
++    op.ready s.sh.inflight →
++    performAsync op s.regs? { s.sh with inflight := s.sh.inflight.eraseIdx j } = .ok (rs, sh') →
++    ctaInv (s.setRegs rs) sh'.toCTALocal := by intros; trivial
+   pair_cta : ∀ (s : SCTAConfig 𝕜 n) (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (sh' : CTAShared 𝕜),
+-    ctaInv s.threads → group s.laneState t₀ = .ok (some ws) → Semantics.pairEarly L ws s.sh = some sh' →
++    ctaInv s.threads s.sh.toCTALocal → group s.laneState t₀ = .ok (some ws) → Semantics.pairEarly L ws s.sh = some sh' →
+     ctaInv (fun i => if ws.any (·.1 = i.val) then
+-      { th := (s.threads i).th.next, cont := (s.threads i).cont.tail } else s.threads i) := by
++      { th := (s.threads i).th.next, cont := (s.threads i).cont.tail } else s.threads i) sh'.toCTALocal := by
+     intros; trivial
+   warp_cta : ∀ (s : SCTAConfig 𝕜 n) (σ : ∀ i : Fin n, (sim i).State)
+     (t₀ : Nat) (ws : List (Nat × Waiting 𝕜)) (ths : List (Nat × Thread 𝕜)) (sh' : CTAShared 𝕜),
+-    (∀ i, (sim i).inv (σ i) (s.threads i)) → ctaInv s.threads →
++    (∀ i, (sim i).inv (σ i) (s.threads i)) → ctaInv s.threads s.sh.toCTALocal →
+     group s.laneState t₀ = .ok (some ws) → s.early L ws = false → execWarp L ws s.sh = .ok (ths, sh') →
+     ctaInv (fun i => match ths.lookup i.val with
+       | some th => { th := th, cont := (s.threads i).cont.tail }
+-      | none => s.threads i) := by intros; trivial
++      | none => s.threads i) sh'.toCTALocal := by intros; trivial
++  clc_cta : ∀ (s : SCTAConfig 𝕜 n) (j rank : Nat) (targets : List (Addr × Addr))
++    (multicast : Bool) (z : Nat) (sh' : CTAShared 𝕜),
++    ctaInv s.threads s.sh.toCTALocal →
++    s.sh.inflight[j]? = some (.clcCancel rank targets multicast) →
++    performClc z targets { s.sh with inflight := s.sh.inflight.eraseIdx j } = .ok sh' →
++    ctaInv s.threads sh'.toCTALocal := by intros; trivial
+ 
+ /-- Default `CTAAuxSound` for collective-free, async-free kernels (such as elementwise / pointwise
+ Triton kernels like SwiGLU): `inflight = []` and no thread ever waits at a collective instruction! -/
+@@ -2024,7 +2044,7 @@ def GridInv {m n : Nat} (L : Launch 𝕜) (M₀ : Mem 𝕜)
+     (∀ c i, (sim c i).inv (σ c i) ((g.cta c).threads i)) ∧
+     (∀ c, (aux c).localInv (g.ctas c).sh) ∧
+     GridMemInv M₀ envV allW allR (fun c i sw => (sim c i).execd (σ c i) sw) g.global ∧
+-    (∀ c, (aux c).ctaInv (g.ctas c).threads)
++    (∀ c, (aux c).ctaInv (g.ctas c).threads (g.ctas c).sh)
+ 
+ /-- `GridInv` holds at `SGridConfig.init body L regs M₀`. Note `L.sharedBase` depends only on
+ `L.clustered` and `L.ctaThreads`, which are invariant under `L.cta c`. -/
+@@ -2061,9 +2081,10 @@ theorem GridInv.init {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
+     rw [hfalse]
+     exact GridMemInv.init hdisj hM0_le8 hrsi
+   · intro c
+-    apply (aux c).init_cta
+-    intro i
+-    simp [SGridConfig.init, SCTAConfig.init, CTAConfig.init]
++    have h := (aux c).init_cta ((SGridConfig.init body L regs M₀).ctas c).threads (by
++      intro i
++      simp [SGridConfig.init, SCTAConfig.init, CTAConfig.init])
++    simpa [SGridConfig.init, SCTAConfig.init, CTAConfig.init] using h
+ 
+ /-- Updating a CTA's launch phase leaves `GridInv` unchanged. -/
+ theorem GridInv.setPhase {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
+@@ -2209,7 +2230,9 @@ theorem GridInv.step {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
+         · simpa [SGridConfig.set, upd, hc] using hloc c'
+       · intro c'
+         by_cases hc : c' = c
+-        · subst hc; simpa [SGridConfig.set, SGridConfig.cta, upd, SCTAConfig.releaseCluster] using hcI c'
++        · subst hc
++          simpa [SGridConfig.set, SGridConfig.cta, upd, SCTAConfig.releaseCluster] using
++            (aux c').cluster_cta (g.cta c') (hcI c') hcl
+         · simpa [SGridConfig.set, SGridConfig.cta, upd, hc] using hcI c'
+     | asyncComplete hin hready hperf =>
+       rename_i j op rs sh'
+@@ -2237,7 +2260,10 @@ theorem GridInv.step {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
+         exact hmem
+       · intro c'
+         by_cases hc : c' = c
+-        · subst hc; simpa [SGridConfig.set, SGridConfig.cta, upd] using (aux c').async_cta (g.cta c') rs (hcI c')
++        · subst hc
++          simpa [SGridConfig.set, SGridConfig.cta, upd] using
++            (aux c').async_cta (g.cta c') (σ c') j op rs sh' (hloc c') (hth c') (hcI c')
++              (fun i a_r w_r hr => hmem.readsEq c' i a_r w_r hr) hin hready hperf
+         · simpa [SGridConfig.set, SGridConfig.cta, upd, hc] using hcI c'
+     | warp hgrp hearly hwarp =>
+       rename_i t₀ ws ths sh'
+@@ -2319,7 +2345,9 @@ theorem GridInv.step {m n : Nat} {L : Launch 𝕜} {M₀ : Mem 𝕜}
+       · simpa [SGridConfig.set, upd, hc] using hloc c'
+     · simpa [SGridConfig.set, hglob'] using hmem
+     · by_cases hc : c' = c
+-      · subst hc; simpa [SGridConfig.set, upd] using hcI c'
++      · subst hc
++        simpa [SGridConfig.set, SGridConfig.cta, upd] using
++          (aux c').clc_cta (g.cta c') j rank targets multicast _ sh' (hcI c') hin hperf
+       · simpa [SGridConfig.set, upd, hc] using hcI c'
+ 
+ /-- Multi-step `SGridStep*` preservation theorem over arbitrary finite interleavings. -/
+diff --git a/lean/Reconstruct/WarpBfly2.lean b/lean/Reconstruct/WarpBfly2.lean
+index ba93583..bda69d9 100644
+--- a/lean/Reconstruct/WarpBfly2.lean
++++ b/lean/Reconstruct/WarpBfly2.lean
+@@ -476,7 +476,7 @@ def CTAAuxSound.ofBflyShfl {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var →
+     simp [collOK, hgi, StepVal.instrIsNoCollAsync, isBflyFull] at hcoll
+   bar_local := fun _ _ hloc _ => hloc
+   cluster_local := fun _ hloc _ => hloc
+-  ctaInv := WarpInv body
++  ctaInv := fun ths _ => WarpInv body ths
+   warp_sound := fun s σ t₀ ws ths sh' hloc hinv hcta hgrp _ hexec => by
+     obtain ⟨g, d, a, k, z, hgi, hk0, hk, hgmem, hsh, hin, hout⟩ := warp_step_bfly hcta hgrp hexec
+     subst hsh
+@@ -547,7 +547,9 @@ def CTAAuxSound.ofBflyShfl {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var →
+     split at hex
+     · simp [SCTAConfig.setStatus] at hex
+     · exact (hall j).2.2.2 hex
+-  async_cta := fun s rs hcta => by
++  cluster_cta := fun _ hcta _ => hcta
++  clc_cta := fun _ _ _ _ _ _ _ hcta _ _ => hcta
++  async_cta := fun s _ _ _ rs _ _ _ hcta _ _ _ _ => by
+     obtain ⟨hall, heq⟩ := hcta
+     have hc : ∀ j, (s.setRegs rs j).cont = (s.threads j).cont ∧
+         (s.setRegs rs j).th.status = (s.threads j).th.status := by
+diff --git a/lean/Reconstruct/WarpShared.lean b/lean/Reconstruct/WarpShared.lean
+index adb4027..6c259b0 100644
+--- a/lean/Reconstruct/WarpShared.lean
++++ b/lean/Reconstruct/WarpShared.lean
+@@ -1074,7 +1074,7 @@ def CTAAuxSound.ofShared {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var → O
+       (fun t d a p q hgi h1 h2 => hld i gi t d a p q hgi h1 h2) hloc.2
+   bar_local := fun _ _ hloc _ => hloc
+   cluster_local := fun _ hloc _ => hloc
+-  ctaInv := WarpInv2 body
++  ctaInv := fun ths _ => WarpInv2 body ths
+   warp_sound := fun s σ t₀ ws ths sh' hloc hinv hcta hgrp _ hexec => by
+     obtain ⟨g, hgmem, hout, hstate, hk⟩ := warp_step2 hcta hgrp hexec
+     have hkeep : ∀ i : Fin n, i.val / 32 ≠ t₀ / 32 →
+@@ -1190,7 +1190,9 @@ def CTAAuxSound.ofShared {n : Nat} {L : Launch 𝕜} {envV : Fin n → Var → O
+     split at hex
+     · simp [SCTAConfig.setStatus] at hex
+     · exact (hall j).2.2.2 hex
+-  async_cta := fun s rs hcta => by
++  cluster_cta := fun _ hcta _ => hcta
++  clc_cta := fun _ _ _ _ _ _ _ hcta _ _ => hcta
++  async_cta := fun s _ _ _ rs _ _ _ hcta _ _ _ _ => by
+     obtain ⟨hall, heq⟩ := hcta
+     have hc : ∀ j, (s.setRegs rs j).cont = (s.threads j).cont ∧
+         (s.setRegs rs j).th.status = (s.threads j).th.status := by

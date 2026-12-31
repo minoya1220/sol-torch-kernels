@@ -1,0 +1,105 @@
+import Sol.Tc.Lit
+import Sol.Tc.GemmRunG
+import Sol.Tc.CodedTrace
+
+/-! # The GEMM's trace with literal tables, symbolic launch (as `Sol.Tc.GemmLit`)
+
+The checker's tables (`TL`, `DL`) as literal values recorded from one run, the per-instruction
+executor `iex` that uses them, and the trace's start `s0`. -/
+
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
+
+namespace Sol.Tc.GemmRunG
+open Sol.Tc.GemmRun (K block ps Rec)
+
+set_option maxHeartbeats 0
+
+-- The tables of one recording run, as one literal.
+#lit recLG : List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
+    List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) ×
+    List ((Nat × Nat) × SymTerm × SymTerm × Int) × List (Nat × SymTerm) × List (Nat × SymTerm × SymTerm) :=
+  (recG.shfls, recG.T.ldm, recG.T.mma, recG.T.cpa, recG.T.ldv, recG.T.stw)
+
+def shflsL := recLG.1
+def ldmL := recLG.2.1
+def mmaL := recLG.2.2.1
+def cpaL := recLG.2.2.2.1
+def ldvL := recLG.2.2.2.2.1
+def stwL := recLG.2.2.2.2.2
+
+/-- The recorded tables. -/
+def TL : TcCfg := { K := K, ldm := ldmL, mma := mmaL, cpa := cpaL, ldv := ldvL, stw := stwL }
+/-- The recorded shuffle table. -/
+def DL : ExecCfg := { packD := true, shfls := shflsL }
+
+/-- One instruction of the trace: the proved executor with the recorded tables. -/
+def iex (pr : PureRegs) (gi : GInstr) : Option PureExecResult :=
+  pathExecT 0 DL TL block ps rmG decAllG pr (.instr gi)
+
+/-- The trace's start: the body, the initial registers. -/
+def s0 : TSt := ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩
+
+/-- `f` steps of the trace from `s` (`none` if it ends sooner). -/
+def stepN : Nat → TSt → Option TSt
+  | 0, s => some s
+  | f + 1, s => match tstep iex decAllG s with
+    | some (s', _) => stepN f s'
+    | none => none
+
+
+deriving instance Lean.ToExpr for Sol.Tc.SymTc.CSt
+
+/-- The coded trace's start: the whole body, the initial registers. -/
+def cs0 : CSt := ⟨[.sub []], initPureRegs0, false⟩
+
+/-- The length of a stretch the kernel checks at once. -/
+def stretch : Nat := 200
+
+/-- States every `stretch` steps from `s`, `m` of them. -/
+def ckFrom : Nat → CSt → List CSt
+  | 0, _ => []
+  | m + 1, s => s :: ckFrom m ((cstepN Sol.Tc.Gemm.body iex decAllG stretch s).getD s)
+
+set_option maxRecDepth 100000 in
+-- The trace's states at steps 0, 200, ..., 3200, recorded from one run.
+#lit cksG : List CSt := ckFrom 17 cs0
+
+/-- The recorded state at step `200 j`. -/
+def ck (j : Nat) : CSt := cksG.getD j cs0
+
+/-- A register's term, if it is a constant. -/
+def cstOf (t : SymTerm) : Option Int :=
+  match t with
+  | .const z => some z
+  | _ => none
+
+/-- What the invariant needs of a place in the trace: its instruction's site plus one (`0` if the
+head is not an instruction) and the instruction's occurrence (by the loop's key register); its
+continuation by places; and the constant values, where they are constants, of the loop's key
+register `%r668` and of `%r664`, which starts it. -/
+def ginfo (c : CSt) : (Nat × Nat) × List Frame × Option Int × Option Int :=
+  (match c.fr with
+    | f :: _ => match f.dec Sol.Tc.Gemm.body with
+      | some (.instr gi) => (gi.site + 1, (occOf K c.regs gi.site).getD 0)
+      | _ => (0, 0)
+    | [] => (0, 0),
+   c.fr, cstOf (c.regs.get B32 668), cstOf (c.regs.get B32 664))
+
+/-- The infos of `m` states from `s`. -/
+def tabFrom : Nat → CSt → List ((Nat × Nat) × List Frame × Option Int × Option Int)
+  | 0, _ => []
+  | m + 1, s => ginfo s :: match ctstep Sol.Tc.Gemm.body iex decAllG s with
+    | some (s', _) => tabFrom m s'
+    | none => []
+
+set_option maxRecDepth 100000 in
+-- The trace's end state and the per-stretch tables, recorded from one run.
+#lit cEndLG : CSt := (cstepN Sol.Tc.Gemm.body iex decAllG 76 (ck 16)).getD cs0
+
+set_option maxRecDepth 100000 in
+#lit tabsG : List (List ((Nat × Nat) × List Frame × Option Int × Option Int)) := (List.range 17).map fun j => tabFrom (if j = 16 then 76 else 200) (ck j)
+
+/-- The table of stretch `j`. -/
+def tab (j : Nat) : List ((Nat × Nat) × List Frame × Option Int × Option Int) := tabsG.getD j []
+
+end Sol.Tc.GemmRunG
