@@ -282,32 +282,44 @@ variable {Lg M₀}
 variable {pA pB pC : Nat}
 open Sol.Tc.GemmLaunchG Sol.Tc.GemmInstrG PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.GridBridge
 
-theorem wrAt_writes {j : Nat} (hj : j ≤ 964) {l : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} (h : wrAt' j = some l) :
-    writesAt iex decAllG gemmS (578 * nT + j) = l := by
-  unfold wrAt' at h
-  unfold writesAt
-  rw [gemmS_late hj]
+theorem wrList_writes {j : Nat} (hj : j ≤ 964) {l : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
+    (h : wrList j = some l) : writesAt iex decAllG gemmS (578 * nT + j) = l := by
+  unfold wrList at h
+  have hS := gemmS_late hj
   rcases hcs : cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with _ | c'
   · simp only [hcs] at h; cases h
   simp only [hcs] at h
-  simp only [Option.bind_some]
+  rw [hcs, Option.bind_some] at hS
   rcases hd : cdecode Sol.Tc.Gemm.body c' with _ | s
   · simp only [hd] at h; cases h
-  simp only [hd, Option.bind_some] at h ⊢
-  rcases ht : tstep iex decAllG s with _ | ⟨s', r⟩
-  · rw [ht] at h; cases h
-  rw [ht] at h
-  simp only [Option.map_some, Option.some.injEq] at h
-  exact h
+  simp only [hd] at h
+  rw [hd] at hS
+  split at h
+  next gi rest hc =>
+    obtain ⟨r, hr, rfl⟩ := Option.map_eq_some_iff.mp h
+    rcases ht : tstep iex decAllG s with _ | ⟨s', r'⟩
+    · have := (codedS_stop gemm_run.1 gemm_run.2 hS ht).2
+      rw [hc] at this; cases this
+    have hw : r'.writes = r.writes := by
+      unfold tstep at ht
+      split_ifs at ht
+      simp only [hc] at ht
+      split at ht
+      · cases ht
+      unfold tinstr at ht
+      simp only [hr] at ht
+      split_ifs at ht <;> (cases ht; rfl)
+    simp only [writesAt, hS, ht, hw]
+  next => cases h
 
 set_option maxRecDepth 100000 in
 /-- Each of `wrLitG` is a write some step of the trace records. -/
 theorem of_wrLit {p : SymTerm × SymTerm} (hp : p ∈ wrLitG) :
     ∃ k sw, sw ∈ writesAt iex decAllG gemmS k ∧ k < (578 * nT + 965) ∧ sw.addr = p.1 ∧ sw.val = p.2 := by
-  have hok := wrAtOK_ok
-  unfold wrAtOK at hok
-  rcases h1 : wrAt' 896 with _ | l1 <;> rcases h2 : wrAt' 919 with _ | l2 <;>
-    rcases h3 : wrAt' 942 with _ | l3 <;> rcases h4 : wrAt' 962 with _ | l4 <;>
+  have hok := wrLitOK_ok
+  unfold wrLitOK at hok
+  rcases h1 : wrList 896 with _ | l1 <;> rcases h2 : wrList 919 with _ | l2 <;>
+    rcases h3 : wrList 942 with _ | l3 <;> rcases h4 : wrList 962 with _ | l4 <;>
     simp only [h1, h2, h3, h4, Bool.false_eq_true] at hok
   rw [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok
   obtain ⟨hlen, hall⟩ := hok
@@ -319,10 +331,10 @@ theorem of_wrLit {p : SymTerm × SymTerm} (hp : p ∈ wrLitG) :
   generalize (l1 ++ l2 ++ l3 ++ l4)[q]'(by omega) = sw at hm this
   simp only [List.mem_append] at hm
   rcases hm with ((hm | hm) | hm) | hm
-  · rw [← wrAt_writes (by decide) h1] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
-  · rw [← wrAt_writes (by decide) h2] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
-  · rw [← wrAt_writes (by decide) h3] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
-  · rw [← wrAt_writes (by decide) h4] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrList_writes (by decide) h1] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrList_writes (by decide) h2] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrList_writes (by decide) h3] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrList_writes (by decide) h4] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
 
 /-- C's element at global row `R`, column `Cc`: row `R` of A against row `Cc` of B over the (64 * nT)
 columns, exactly. A is row-major `M × (64 * nT)` at `pA`, B row-major `N × (64 * nT)` at `pB`. -/

@@ -498,7 +498,7 @@ barriers, `nT + 2` commits, `8 nT` copies, `16 nT + 4` `ldmatrix`. Each output i
 products. So the proofs are written once:
 
 - `Tc/GemmRunG`: the class `GK`, what the proofs are given for one K: `nT`, K, and tables recorded from one run.
-- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 59
+- `Tc/GemmDefsG`: what the kernel checks, as definitions. `Tc/GemmChecksG`: the class `Checks`, the list of the 58
   checked facts. The other `Tc/Gemm*G` prove everything from `[GK] [Checks]` and contain no trace check, so a change
   in a proof re-runs none.
 - `Tc/GemmRunE`, `GemmDefsE`, `GemmChecksE`, `Gemm*E`: the same for edge tiles, with `GKE` and `ChecksE`.
@@ -510,7 +510,7 @@ products. So the proofs are written once:
   full-tile versions of the steps under it (`gemmCtaFull` and the thread, warp and CTA files) are gone.
 - `Tc/GemmRecG`, `GemmRecE`: how each table is recorded. `Tc/GemmKernelG`, `GemmKernelE`: the checks as tactics,
   and the checks about every place of the trace are evaluated together, 200 places at a time.
-  The check of the output writes (`grid_ok`) replays the four storing steps once and writes the result out (`eval_some`).
+  The four storing steps are replayed once and their writes written out (`eval_some`), and two checks read those.
 - `TcK192/`, `TcK256/`, `TcK512/`: the tables (`GemmLit`, `GemmLitE`), the trace stretches (`GemmTr*`, `GemmTrE*`), the
   checks (`GemmChk`, `GemmChkE`) and the four theorems with this K's numbers (`GemmMain`). The names are
   `Sol.TcK192.GemmOutG.gemm_correct` and so on; those of K = 256 are `Sol.Tc.GemmOutG.gemm_correct` and so on.

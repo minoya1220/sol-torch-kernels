@@ -104,6 +104,15 @@ theorem wrOK_of [GK] {l1 l2 l3 l4 : List SymGlobalWrite} (h1 : wrList 896 = some
   simp only [h1, h2, h3, h4]
   exact h a ha
 
+/-- `wrLitOK`, from the same writes. -/
+theorem wrLitOK_of [GK] {l1 l2 l3 l4 : List SymGlobalWrite} (h1 : wrList 896 = some l1) (h2 : wrList 919 = some l2)
+    (h3 : wrList 942 = some l3) (h4 : wrList 962 = some l4) (h : (wrLitG.length == (l1 ++ l2 ++ l3 ++ l4).length &&
+      (List.zip wrLitG (l1 ++ l2 ++ l3 ++ l4)).all fun (p, w) => symTermEq p.1 w.addr && symTermEq p.2 w.val) = true) :
+    wrLitOK = true := by
+  unfold wrLitOK
+  simp only [h1, h2, h3, h4]
+  exact h
+
 /-- The checks about every place, evaluated together. -/
 macro "gemm_places" : term => `(
     fused 200 (578 * GK.nT + 965)
@@ -114,6 +123,10 @@ macro "gemm_places" : term => `(
 /-- The proof of `Checks`, from the checked stretches of the trace. -/
 macro "gemm_checks " s:term:max l:term:max : term => `(
     have h := gemm_places
+    have hw1 : wrList 896 = some _ := by eval_some
+    have hw2 : wrList 919 = some _ := by eval_some
+    have hw3 : wrList 942 = some _ := by eval_some
+    have hw4 : wrList 962 = some _ := by eval_some
     {
     stretch_ok := $s
     stretch_last := $l
@@ -131,7 +144,7 @@ macro "gemm_checks " s:term:max l:term:max : term => `(
     mmaSites_len := by decide +kernel
     epi_wrOK_ok := by keach
     grid_ok := fun a ha =>
-      ⟨wrOK_of (by eval_some) (by eval_some) (by eval_some) (by eval_some) (by keach) a ha, by revert a; keach⟩
+      ⟨wrOK_of hw1 hw2 hw3 hw4 (by keach) a ha, by revert a; keach⟩
     outPart_ok := by keach
     placesOK_ok := h.1
     ph7OK_ok := h.2.1
@@ -167,8 +180,7 @@ macro "gemm_checks " s:term:max l:term:max : term => `(
     opOK_ok := by decide +kernel
     rowTOK_ok := by decide +kernel
     wrT2OK_ok := by decide +kernel
-    wrLitOK_ok := by decide +kernel
-    wrAtOK_ok := by decide +kernel
+    wrLitOK_ok := wrLitOK_of hw1 hw2 hw3 hw4 (by decide +kernel)
     coverOK_ok := by decide +kernel
     stwTreesOK_ok := by decide +kernel
     range256 := by decide +kernel
