@@ -5,7 +5,7 @@ import Sol.Tc.GemmOutE
 
 As `GemmErrG`, on the edge launch: each output write that runs, taken as the hardware computes it
 (`SymTerm.hwVal`: each `mma` by `MmaBf16`, each `add.f32` and the `cvt` to bf16 rounded to nearest),
-holds a bf16 pair within `tolT` of the exact elements of C (`gemm_tolE`). Elements past the matrix
+holds a bf16 pair within `tolT` of the exact elements of C (`gemm_tolE_all`). Elements past the matrix
 are zero, so they add nothing to the sums or to the bound. -/
 
 namespace Sol.Tc.GemmErrE
@@ -620,7 +620,7 @@ where `SE b R Cc = Σ_k |A_b[R][k] · B_b[Cc][k]|` and `tolT ≈ 2^-8 |C| + 1.6�
 follows `MmaBf16` (MMA-Sim's tensor-core accumulation or the sm_120 variant measured on an RTX 5060 Ti;
 an assumption about the GPU beyond the PTX ISA), each `add.f32` and the `cvt` to bf16 round to
 nearest. Hypotheses: every element of A and B at most `amax ≤ 2^40` in magnitude. -/
-theorem gemm_tolE (hF : LaunchE L M N pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
+theorem gemm_tolE_all (hF : LaunchE L M N pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
     (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAg : ∀ R k, R < M * L.nctaid.z → k < (64 * nT) → |bfR M₀ (pA + 2 * ((64 * nT) * R + k))| ≤ amax)
     (hBg : ∀ R k, R < N * L.nctaid.z → k < (64 * nT) → |bfR M₀ (pB + 2 * ((64 * nT) * R + k))| ≤ amax)

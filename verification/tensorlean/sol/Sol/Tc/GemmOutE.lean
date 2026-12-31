@@ -5,7 +5,7 @@ import Sol.Tc.GemmCoverE
 
 Each output write that runs stores, at C's cell of row `64 cx + r < M`, columns `64 cy + cc`,
 `64 cy + cc + 1 < N`, the bf16 of those two elements' exact sums (`out_val`); every such cell is
-written (`cover`); with the grid theorem, the final memory holds those values (`gemm_correctE`). -/
+written (`cover`); with the grid theorem, the final memory holds those values (`gemm_correctE_all`). -/
 
 namespace Sol.Tc.GemmOutE
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmEnvE Sol.Tc.GemmFragE Sol.Tc.GemmGridE
@@ -322,7 +322,7 @@ the (64 * nT) columns in the exact arithmetic of TensorLean's semantics (`CvalE`
 skip their stores past `M` and `N`, and their copies past the matrix read nothing and fill zeros.
 Hypotheses on global memory at launch: 16-bit loads fit 16 bits, A and B hold finite bf16 values,
 cells are disjoint and at most 8 bytes, A and B lie outside C, and no cell straddles C's bounds. -/
-theorem gemm_correctE (hF : LaunchE L M N pA pB pC)
+theorem gemm_correctE_all (hF : LaunchE L M N pA pB pC)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
     (hA : ∀ R k, R < M * L.nctaid.z → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pA + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
     (hB : ∀ R k, R < N * L.nctaid.z → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pB + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))

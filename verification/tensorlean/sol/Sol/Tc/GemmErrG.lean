@@ -3,11 +3,11 @@ import Sol.Tc.GemmOutG
 
 /-! # The GEMM within a float tolerance
 
-`Sol.Tc.GemmOutG.gemm_correct` gives C exactly in TensorLean's semantics, where every float
+`Sol.Tc.GemmOutG.gemm_correct_all` gives C exactly in TensorLean's semantics, where every float
 operation is exact. Here each output write's value is taken as the hardware computes it
 (`SymTerm.hwVal`, TensorLean's error analysis): each `mma` by MMA-Sim's model of the tensor core
 (`MmaBf16`: MMA-Sim's model or the sm_120 one), each `add.f32` and the `cvt` to bf16 rounded to nearest. The
-written bf16 pair is within `tolC` of the exact elements of C (`gemm_tol`). -/
+written bf16 pair is within `tolC` of the exact elements of C (`gemm_tol_all`). -/
 
 namespace Sol.Tc.GemmErrG
 open PtxSem.Semantics PtxSem.Symbolic Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
@@ -699,7 +699,7 @@ the stacked batches) holds bf16 values `h0`, `h1` with
 `|h0 - CvalG R Cc| ≤ tolT amax (SG R Cc) (CvalG R Cc)`, where `SG R Cc = Σ_k |A[R][k] · B[Cc][k]|`
 and `tolT ≈ 2^-8 |C| + 1.6·10^-6 · SG` (`2^-8` the bf16 output's half ulp). Hypotheses: every element
 of A and B at most `amax ≤ 2^40` in magnitude. -/
-theorem gemm_tol (hF : LaunchG Lg pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
+theorem gemm_tol_all (hF : LaunchG Lg pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
     (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAg : ∀ R k, R < 64 * (Lg.nctaid.x * Lg.nctaid.z) → k < (64 * nT) → |bfR M₀ (pA + 2 * ((64 * nT) * R + k))| ≤ amax)
     (hBg : ∀ R k, R < 64 * (Lg.nctaid.y * Lg.nctaid.z) → k < (64 * nT) → |bfR M₀ (pB + 2 * ((64 * nT) * R + k))| ≤ amax)
