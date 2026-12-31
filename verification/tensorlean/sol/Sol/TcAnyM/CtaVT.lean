@@ -150,7 +150,7 @@ section Issue
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
   {R_env : Fin 128 → Nat → Width → Prop}
-  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 
 set_option maxRecDepth 20000 in
@@ -245,7 +245,7 @@ section CtaV
 variable {L Lg : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin Lg.nctaid.size}
   {R_env : Fin 128 → Nat → Width → Prop}
   {W_all : Fin 128 → List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
-  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
   (hinit : ∀ (i : Fin 128) (rf : RegFile 𝕜),
     (gemmST M T T0 m 0).isSome ∧ (∀ s, gemmST M T T0 m 0 = some s → s.cont = [body] ∧ s.exited = false ∧

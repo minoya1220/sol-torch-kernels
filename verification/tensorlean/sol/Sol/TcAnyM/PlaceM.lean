@@ -130,7 +130,7 @@ theorem place_steady {T T0 m i j : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hi1 : 1 ≤ i) (hi : i ≤ m) (hj : j ≤ 1734) :
     ∃ c c', rec16 (2400 + j) = some c ∧ runT M T T0 m (2400 + 1734 * i + j) = some c' ∧
       CRel (TripRel i) c c' := by
-  obtain ⟨b, hb, hr⟩ := steadyC (stwExt m (stwOf T0)) (T := T) (by omega) (by omega) hM i hi1 (by omega)
+  obtain ⟨b, hb, hr⟩ := steadyC (stwExt m (stwOf T0)) (T := T) (by omega) (by omega) hM i (Nat.zero_le i) (by omega)
   obtain ⟨c, hc1, hc2⟩ := walkOKM_at (M := M) (T := T) (by omega) (by omega) walkM_trips j hj
   obtain ⟨c', hc', hrr⟩ := tripsC_at (m := i) (stwExt m (stwOf T0)) (T := T) (by omega) (by omega) hM
     (by unfold Mmax; omega) (by omega) walkM_trips hr hj hc2
@@ -141,7 +141,7 @@ theorem place_steady {T T0 m i j : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10
   · unfold runT; rw [cstepN_add, hb]; exact hc'
 
 /-- The drain: the `T0` drain's step `j`, with `TripRel m`. -/
-theorem place_drain {T T0 m j : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem place_drain {T T0 m j : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hj : j ≤ nOf T0) :
     ∃ c c', recD T0 j = some c ∧ runT M T T0 m (4134 + 1734 * m + j) = some c' ∧ CRel (TripRel m) c c' := by
   have h9 : 9 ≤ T0 := by omega

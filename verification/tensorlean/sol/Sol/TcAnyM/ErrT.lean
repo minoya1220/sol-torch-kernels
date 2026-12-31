@@ -4,7 +4,7 @@ import Sol.TcAnyM.WR.WR9
 import Sol.TcAnyM.WR.WR10
 import Sol.TcAnyM.WR.WR11
 
-/-! # The GEMM within a float tolerance, for `K = 64 T`, `12 ≤ T ≤ 1000`
+/-! # The GEMM within a float tolerance, for `K = 64 T`, `9 ≤ T ≤ 1000`
 
 `gemm_correctT` gives C exactly in TensorLean's semantics. Here each output write's value is taken as
 the hardware computes it (`SymTerm.hwVal`): each `mma` by MMA-Sim's model of the tensor core
@@ -54,7 +54,7 @@ theorem wr_of {T0 : Nat} (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) {j : Nat} (hj : 
     have hj' : j - 3100 < 88 := by simp [nOf] at hj; omega
     exact walkR_sound wr11 _ hj' c hc
 
-theorem rn_okT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem rn_okT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {k : Nat} {sw : SymGlobalWrite}
     (h : sw ∈ writesAt (iexT M T0 m) (decS T) (gemmST M T T0 m) k) : valRn sw.val = true := by
   obtain ⟨s, gi, rest, r, hs, hc, hie, hsw⟩ := writes_memT h
@@ -155,7 +155,7 @@ theorem EchT_le {amax S : 𝕜} {T : Nat} (ham0 : 0 ≤ amax) (ham : amax ≤ 2 
 section Launch
 variable {L : Launch 𝕜} {T pA pB pC Z B9 : Nat} (hF : LaunchT L T pA pB pC) (hz : L.nctaid.z ≤ Z)
   (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true) (hsok : srcOK Z B9 = true)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hF hz h9 hok hsok hM hT0 hm hT h4
 
@@ -375,7 +375,7 @@ theorem SrowT_eq (c : Fin L.nctaid.size) (r cc : Nat) :
 
 end Grid
 
-/-- **The GEMM within a float tolerance, for any `K = 64 T`, `12 ≤ T ≤ 1000`.** For every batched
+/-- **The GEMM within a float tolerance, for any `K = 64 T`, `9 ≤ T ≤ 1000`.** For every batched
 launch of full 64×64 tiles within the batch limits (`CovT`), every output write of every thread of
 every CTA, taken as the hardware computes it, is within `tolTT` of the exact elements of C. Each `mma`
 follows `MmaBf16` (MMA-Sim's tensor-core accumulation or the sm_120 variant; an assumption about the
@@ -386,7 +386,7 @@ and `tolTT ≈ 2^-8 |C| + (1.3·10^-6 + 4.8·10^-7 T) · SGT` (`2^-8` the bf16 o
 term is the chain of `4 T` f32 additions). Hypotheses: every element of A and B at most
 `amax ≤ 2^40` in magnitude. -/
 theorem gemm_tolT {L : Launch 𝕜} {M₀ : Mem 𝕜} {T pA pB pC : Nat} (hF : LaunchT L T pA pB pC)
-    (h12 : 12 ≤ T) (h4 : T ≤ 1000) (hcov : CovT L.nctaid.z T)
+    (hT9 : 9 ≤ T) (h4 : T ≤ 1000) (hcov : CovT L.nctaid.z T)
     (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
     (hAg : ∀ R k, R < 64 * (L.nctaid.x * L.nctaid.z) → k < 64 * T → |bfT M₀ (pA + 2 * (64 * T * R + k))| ≤ amax)
     (hBg : ∀ R k, R < 64 * (L.nctaid.y * L.nctaid.z) → k < 64 * T → |bfT M₀ (pB + 2 * (64 * T * R + k))| ≤ amax)
@@ -401,7 +401,7 @@ theorem gemm_tolT {L : Launch 𝕜} {M₀ : Mem 𝕜} {T pA pB pC : Nat} (hF : L
         |h1 - CvalGT M₀ pA pB T R (Cc + 1)| ≤ tolTT amax (SGT M₀ pA pB T R (Cc + 1)) (CvalGT M₀ pA pB T R (Cc + 1)) T := by
   obtain ⟨Z, B9, hok, hsok, hz, h9⟩ := box_ofS hcov
   have hT0 := T0_cases T
-  obtain ⟨hT, hm⟩ := T_split h12
+  obtain ⟨hT, hm⟩ := T_split hT9
   have hM := MT_room
   obtain ⟨hx, hy, hzc⟩ := dim3_pos_lt c.isLt
   have hAel : ∀ r k, r < 64 → k < 64 * T → |AvT M₀ (eval (aOfT L T c) baseAT) T r k| ≤ amax := by

@@ -23,7 +23,7 @@ open PtxSem.Symbolic.GridSoundVal
 
 set_option maxRecDepth 4000 in
 /-- A global store of the `T`-tile run stands for the `T0` drain's step `j`, in its last checked stretch. -/
-theorem stvg_drainT {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem stvg_drainT {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} {gi : GInstr} {rest : List Stmt}
     (hs : gemmST M T T0 m k = some s) (hc : s.cont = .instr gi :: rest)
     {t : ITy} {w : Width} {x : Address (.bits .w64)} {vs : List (Operand (.bits w))}
@@ -176,7 +176,7 @@ theorem iex_wT {M T0 m : Nat} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
     exact this
 
 /-- Every write of the `T`-tile run: 32-bit, unguarded, each address a polynomial in C. -/
-theorem out_factsT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem out_factsT {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {k : Nat} {sw : SymGlobalWrite}
     (h : sw ∈ writesAt (iexT M T0 m) (decS T) (gemmST M T T0 m) k) :
     sw.width = .w32 ∧ sw.guard = .const 1 ∧ ∀ t < 128, ∃ p, pev (CT t) sw.addr = some p ∧ inCT p = true := by

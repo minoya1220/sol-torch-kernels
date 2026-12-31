@@ -87,7 +87,7 @@ theorem valVarsT_eq {v : SymTerm} {s1 m1 s2 m2 : Nat} (h : valVarsT v = some ((s
 section Launch
 variable {L : Launch 𝕜} {T pA pB pC Z B9 : Nat} (hF : LaunchT L T pA pB pC) (hz : L.nctaid.z ≤ Z)
   (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true) (hsok : srcOK Z B9 = true)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
   (hcell : ∀ {site : Nat} {A V0 : SymTerm} {q : PackTy} {p1 p2 : CP}, (stwOf T0).lookup site = some (A, V0) →
     readV V0 = some (q, p1, p2) → cpCellOK p1 = true ∧ cpCellOK p2 = true)

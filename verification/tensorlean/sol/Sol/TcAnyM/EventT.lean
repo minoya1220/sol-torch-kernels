@@ -49,7 +49,7 @@ def srcOf (m k : Nat) : Bool × Nat :=
 def evSrc (T0 : Nat) (b : Bool) : List (Nat × Kd) := if b then ev16 else evDOf T0
 
 /-- Every step of the T-tile run: its kind is notable exactly where the recorded event list says. -/
-theorem eventT {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem eventT {T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) (hk : k < 4134 + 1734 * m + nOf T0) :
     ∃ c, runT M T T0 m k = some c ∧ ∀ kd,
       ((srcOf m k).2, kd) ∈ evSrc T0 (srcOf m k).1 ↔ notable (headKd c) = true ∧ kd = headKd c := by

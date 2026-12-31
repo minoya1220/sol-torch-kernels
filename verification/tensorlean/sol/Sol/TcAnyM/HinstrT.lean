@@ -106,7 +106,7 @@ theorem keyF_occ {T k : Nat} (h4 : T ≤ 1000) {kd : Kd} {s n : Nat}
     split at hn <;> omega
 
 section Steps
-variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+variable {M T T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hM hT0 hm hT h4
 
@@ -151,7 +151,7 @@ def R_envT (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (M T : Na
 section Launch
 variable {L : Launch 𝕜} {M₀ : Mem 𝕜} {c : Fin L.nctaid.size} {T pA pB pC Z B9 : Nat}
   (hF : LaunchT L T pA pB pC) (hz : L.nctaid.z ≤ Z) (h9 : T - 3 ≤ B9) (hok : cpaCellOK Z B9 = true)
-  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m) (hT : T = T0 + 3 * m)
+  {M T0 m : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m) (hT : T = T0 + 3 * m)
   (h4 : T ≤ 1000)
 include hF hz h9 hok hM hT0 hm hT h4
 

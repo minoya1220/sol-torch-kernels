@@ -1,4 +1,5 @@
 import Sol.TcAnyM.BaseM
+import Sol.TcAnyM.ZeroM
 import Sol.TcAnyM.W.W12
 import Sol.TcAnyM.W.W13
 import Sol.TcAnyM.W.W14
@@ -31,10 +32,10 @@ theorem walkM_trips : walkOKM 1734 (ck 12) s4134 = true := by
   exact h
 
 theorem steady {T M : Nat} (h9 : 9 ≤ T) (h4 : T ≤ 1003) (hM : Mroom M) :
-    ∀ m, 1 ≤ m → 3 * m + 5 ≤ T →
+    ∀ m, 0 ≤ m → 3 * m + 5 ≤ T →
       ∃ b, cstepN Sol.Tc.Gemm.body (iexX M) (decS T) (2400 + 1734 * m) cs0 = some b ∧
         CRel (TripRel m) (ck 12) b
-  | 0, h1, _ => absurd h1 (by omega)
+  | 0, _, _ => ⟨ck 12, (trip_from_start_X M h9 h4).1, cRel_zero⟩
   | 1, _, _ => ⟨s4134, (trip_from_start_X M h9 h4).2.1, base_relM⟩
   | m + 2, _, hT => by
     obtain ⟨b, hb, hr⟩ := steady h9 h4 hM (m + 1) (by omega) (by omega)

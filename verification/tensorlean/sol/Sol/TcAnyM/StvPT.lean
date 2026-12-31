@@ -115,7 +115,7 @@ theorem stv_addr_eq {m : Nat} {a b : PureRegs} {gi : GInstr} (hok : stvOKM a gi 
 set_option maxRecDepth 4000 in
 /-- At a global store of the `T`-tile run, the address reads as a polynomial below `2^60` in every lane,
 and the stored range is at most 64 bytes. -/
-theorem stvg_addrT {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 1 ≤ m)
+theorem stvg_addrT {M T T0 m k : Nat} (hM : Mroom M) (hT0 : T0 = 9 ∨ T0 = 10 ∨ T0 = 11) (hm : 0 ≤ m)
     (hT : T = T0 + 3 * m) (h4 : T ≤ 1000) {s : TSt} {gi : GInstr} {rest : List Stmt}
     (hs : gemmST M T T0 m k = some s) (hc : s.cont = .instr gi :: rest)
     {t : ITy} {w : Width} {x : Address (.bits .w64)} {vs : List (Operand (.bits w))}

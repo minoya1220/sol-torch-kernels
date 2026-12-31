@@ -1,7 +1,7 @@
 import Sol.TcAnyM.CoverT
 import Sol.TcAnyM.SrcBoxT
 
-/-! # The GEMM kernel computes `C_b = A_b·B_bᵀ` for any `K = 64 T`, `12 ≤ T ≤ 1000`
+/-! # The GEMM kernel computes `C_b = A_b·B_bᵀ` for any `K = 64 T`, `9 ≤ T ≤ 1000`
 
 `gemm_correctT`: for every batched launch within the batch limits (`CovT`), once every thread has
 finished, every C cell pair holds the bf16 values of the exact row-times-row sums over all `K`
@@ -84,10 +84,10 @@ def T0of (T : Nat) : Nat := 9 + T % 3
 def mOf (T : Nat) : Nat := (T - T0of T) / 3
 
 theorem T0_cases (T : Nat) : T0of T = 9 ∨ T0of T = 10 ∨ T0of T = 11 := by unfold T0of; omega
-theorem T_split {T : Nat} (h : 12 ≤ T) : T = T0of T + 3 * mOf T ∧ 1 ≤ mOf T := by unfold mOf T0of; omega
+theorem T_split {T : Nat} (h : 9 ≤ T) : T = T0of T + 3 * mOf T ∧ 0 ≤ mOf T := by unfold mOf T0of; omega
 
 /-- **The GEMM kernel computes `C_b = A_b·B_bᵀ` for every batched launch of full 64×64 tiles with
-`K = 64 T`, `12 ≤ T ≤ 1000`, within the batch limits** (`CovT`: up to 2 batches with `T ≤ 1003`, down
+`K = 64 T`, `9 ≤ T ≤ 1000`, within the batch limits** (`CovT`: up to 2 batches with `T ≤ 1003`, down
 to 128 batches with `T ≤ 16`; set by the wrapper's 32-bit A and B batch offsets). A is row-major
 `64m × K` per batch at `pA`, B row-major `64n × K` per batch at `pB`, C row-major `64m × 64n` per
 batch at `pC`, the batches stored one after another. Once every thread of every CTA has finished,
@@ -97,7 +97,7 @@ columns in the exact arithmetic of TensorLean's semantics (`CvalGT` on the stack
 Hypotheses on global memory at launch: 16-bit loads fit 16 bits, A and B hold finite bf16 values,
 cells are disjoint and at most 8 bytes, A and B lie outside C, and no cell straddles C's bounds. -/
 theorem gemm_correctT {L : Launch 𝕜} {M₀ : Mem 𝕜} {T pA pB pC : Nat} (hF : LaunchT L T pA pB pC)
-    (h12 : 12 ≤ T) (h4 : T ≤ 1000) (hcov : CovT L.nctaid.z T)
+    (hT9 : 9 ≤ T) (h4 : T ≤ 1000) (hcov : CovT L.nctaid.z T)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
     (hA : ∀ R k, R < 64 * (L.nctaid.x * L.nctaid.z) → k < 64 * T →
       ∃ v : 𝕜, M₀.load (pA + 2 * (64 * T * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
@@ -120,7 +120,7 @@ theorem gemm_correctT {L : Launch 𝕜} {M₀ : Mem 𝕜} {T pA pB pC : Nat} (hF
             ExtReal 𝕜))⟩ := by
   obtain ⟨Z, B9, hok, hsok, hz, h9⟩ := box_ofS hcov
   have hT0 := T0_cases T
-  obtain ⟨hT, hm⟩ := T_split h12
+  obtain ⟨hT, hm⟩ := T_split hT9
   have hM := MT_room
   have h9T : 9 ≤ T := by omega
   -- The copies' sources hold finite bf16 values.
