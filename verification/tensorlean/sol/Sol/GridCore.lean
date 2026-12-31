@@ -10,8 +10,8 @@ the runs of two threads don't meet, and every read stays 8 bytes away from the o
 each cell a thread writes holds that thread's value at the end, and memory away from the output
 region is unchanged (`grid_cells`).
 
-`window_disjoint` and `thread_of_element` are the arithmetic the templates share: thread `t` handles
-window `t % W` of row `t / W`.
+`window_cells` specializes it to thread `t` handling window `t % W` of row `t / W`, and
+`thread_of_element` finds the thread for an element.
 -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
@@ -283,5 +283,88 @@ theorem paramOk {L : Launch 𝕜} {off : Nat} {w : Width} {z : ℤ} (hl : MemRea
   refine ⟨by simp [ParamFits, hi], ?_, ?_⟩ <;> simp only [paramInt, hi, Option.getD_some]
   · exact h0
   · exact h1
+
+/-- **`grid_cells` for kernels that split each row into windows.** Thread `t = 256 c + i` handles window
+`t % W` of row `t / W`: its cells start `wb (t % W)` bytes into the output row, which starts at
+`o + es (t / W) so`. `n` is the row length in elements of `es` bytes. The output region is
+`[o, o + es (T / W) so + wb W)`. -/
+theorem window_cells
+    {block : Dim3} {E : KernelSummary} {ps : List ParamSpec} {L : Launch 𝕜} {M₀ : Mem 𝕜} {body : Stmt}
+    {rm : SymTerm → SymTerm} {envI : Fin L.nctaid.size → Fin E.ntid → Var → Option ℤ}
+    {tbl : Fin L.nctaid.size → Fin E.ntid → List (SymTerm × Bool)}
+    {W : Fin L.nctaid.size → Fin E.ntid → List SymGlobalWrite}
+    {R : Fin L.nctaid.size → Fin E.ntid → List SymGlobalRead}
+    {B : Fin L.nctaid.size → Fin E.ntid → List SymStvBase}
+    {G : Fin L.nctaid.size → Fin E.ntid → List SymTerm}
+    {w : Fin L.nctaid.size → Fin E.ntid → Width}
+    {vals : Fin L.nctaid.size → Fin E.ntid → List SymTerm} {o so n T Wn : ℤ} (es wb : ℤ)
+    (hE : E.ntid ≤ 256) (hW1 : 1 ≤ Wn) (hso : 0 ≤ so) (ho : 0 ≤ o) (hes : 0 ≤ es) (hwb : 0 ≤ wb)
+    (hrows : es * n ≤ es * so ∨ T ≤ Wn)
+    (hps : ParamSpecsValid E ps) (hL : E.LaunchFits block L) (hcluster : L.cluster = ⟨1, 1, 1⟩)
+    (hblock : block.x < 2 ^ 32 ∧ block.y < 2 ^ 32 ∧ block.z < 2 ^ 32 ∧ block.size < 2 ^ 32)
+    (hnc : stmtIsNoCollAsync body = true)
+    (henv : ∀ c i v z, envI c i v = some z → gridEnvV L E.ntid c i v = some (.int z))
+    (hcell : ∀ c i a w z, envI c i (.initCell a w) = some z → False)
+    (hrm : ∀ c i, RegMapSound rm (gridEnvV L E.ntid c i) M₀)
+    (hrun : ∀ c i, F32.checkRun (pathExec block ps rm (F32.mkDec (tbl c i)) initPureRegs0 body)
+      (W c i) (R c i) (B c i) (G c i) = true)
+    (htbl : ∀ c i, ∀ p ∈ tbl c i, p.1.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int (if p.2 then 1 else 0)))
+    (hG : ∀ c i, ∀ g ∈ G c i, ∃ b : Bool, g.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int (if b then 1 else 0)))
+    (hW : ∀ c i, IsRun (envI c i) (W c i)
+      (o + es * ((256 * (c.val : ℤ) + i.val) / Wn * so) + wb * ((256 * (c.val : ℤ) + i.val) % Wn)) (w c i) (vals c i))
+    (hvals : ∀ c i, vals c i ≠ [] → 256 * (c.val : ℤ) + i.val < T ∧ ((w c i).bytes : ℤ) * (vals c i).length ≤ wb ∧
+      wb * ((256 * (c.val : ℤ) + i.val) % Wn) + (w c i).bytes * (vals c i).length ≤ es * n ∧
+      (o + es * ((256 * (c.val : ℤ) + i.val) / Wn * so) + wb * ((256 * (c.val : ℤ) + i.val) % Wn)) % (w c i).bytes = 0)
+    (hR : ∀ c i, ∀ rd ∈ R c i, ∃ x, rd.addr.eval (envI c i) = some x ∧
+      (x + rd.width.bytes + 8 ≤ o ∨ o + es * (T / Wn * so) + wb * Wn + 8 ≤ x))
+    (hB : ∀ c i, ∀ bb ∈ B c i, ∃ x, bb.addr.eval (envI c i) = some x ∧ x + bb.len * bb.width.bytes < 2 ^ 64)
+    (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
+    (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
+    (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
+    {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
+    (hsteps : Relation.ReflTransGen (SGridStep L) (SGridConfig.init body L regs M₀) g_f)
+    (hfin : g_f.Finished) :
+    (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (j : ℕ) (hj : j < (vals c i).length), ∃ v,
+      g_f.global.rd (o + es * ((256 * (c.val : ℤ) + i.val) / Wn * so) + wb * ((256 * (c.val : ℤ) + i.val) % Wn) +
+        (w c i).bytes * (j : ℤ)).toNat = some ⟨w c i, v⟩ ∧
+      ∀ u, (vals c i)[j].evalVal (gridEnvV L E.ntid c i) M₀ = some u → Val.Agree (w c i) u v) ∧
+    (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + es * (T / Wn * so) + wb * Wn + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
+  refine grid_cells hps hL hcluster hblock hnc henv hcell hrm hrun htbl hG hW ?_ ?_ hR hB hdisj hle8 hfit regs hsteps hfin
+  · intro c i hne
+    obtain ⟨ht, h1, h2, h3⟩ := hvals c i hne
+    have ht0 : 0 ≤ 256 * (c.val : ℤ) + i.val := by positivity
+    generalize 256 * (c.val : ℤ) + i.val = t at *
+    have hq : 0 ≤ t / Wn := Int.ediv_nonneg ht0 (by omega)
+    have hr : 0 ≤ t % Wn := Int.emod_nonneg _ (by omega)
+    have hr1 : t % Wn + 1 ≤ Wn := Int.emod_lt_of_pos _ (by omega)
+    have a1 := mul_nonneg hes (mul_nonneg hq hso)
+    have a2 := mul_nonneg hwb hr
+    have a3 := mul_le_mul_of_nonneg_left
+      (mul_le_mul_of_nonneg_right (Int.ediv_le_ediv (by omega) ht.le : t / Wn ≤ T / Wn) hso) hes
+    have a4 := mul_le_mul_of_nonneg_left hr1 hwb
+    rw [mul_add, mul_one] at a4
+    exact ⟨by linarith, by linarith, by linarith, h3⟩
+  · intro c i c' i' hne hne' hcc
+    obtain ⟨ht, h1, h2, -⟩ := hvals c i hne
+    obtain ⟨ht', h1', h2', -⟩ := hvals c' i' hne'
+    have hne : 256 * (c.val : ℤ) + i.val ≠ 256 * (c'.val : ℤ) + i'.val := fun h => hcc (by
+      have := i.isLt; have := i'.isLt
+      exact ⟨Fin.ext (by omega), Fin.ext (by omega)⟩)
+    exact windows_apart hW1 hwb hne (fun h => by rw [h])
+      (rows_apart hW1 hso hes (by positivity) (by positivity) ht ht' hrows) h1 h1' h2 h2'
+
+/-- Proves `IsRun env W base w vals` for literal lists from the address of each write. -/
+macro "is_run " "[" ts:term,* "]" : tactic => do
+  let alts ← ts.getElems.mapM fun t => `(tactic| exact ⟨rfl, rfl, ($t).trans (by congr 1; simp only [Width.bytes]; push_cast; ring), rfl⟩)
+  `(tactic| (refine ⟨rfl, fun j hj hv => ?_⟩
+             simp only [List.length_cons, List.length_nil] at hj
+             interval_cases j
+             $[· $alts:tactic]*))
+
+/-- The common summary: 256 threads per CTA, and every parameter used as an integer. -/
+def elemSummary (ps : List ParamSpec) : KernelSummary :=
+  { ntid := 256, params := ps.map (fun p => (p.1, p.2.1)),
+    writes := [{ (default : WriteSummary) with
+      guard := ps.foldr (fun p t => .app2 (.ibin .add ⟨.b, .w64⟩) (.var (.param p.1 p.2.1)) t) (.const 0) }] }
 
 end Sol

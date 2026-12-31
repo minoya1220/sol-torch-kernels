@@ -32,14 +32,6 @@ def BCongr (𝕜 : Type) [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing �
 section
 variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so : ℤ}
 
-theorem paramOk {off : Nat} {w : Width} {z : ℤ} (hl : MemRead.load L.param off w = some (.int z))
-    (h0 : 0 ≤ z) (h1 : z < 2 ^ w.bits) :
-    ParamFits L off w ∧ 0 ≤ paramInt L off w ∧ paramInt L off w < 2 ^ w.bits := by
-  have hi : MemRead.intAt? L.param off w = some z := by simp [MemRead.intAt?, hl]
-  refine ⟨by simp [ParamFits, hi], ?_, ?_⟩ <;> simp only [paramInt, hi, Option.getD_some]
-  · exact h0
-  · exact h1
-
 theorem launchFits (hL : F32Launch L G a b o n W T p36 sa sb so) : E.LaunchFits block L := by
   have := hL.G1; have := hL.aEnd; have := hL.bEnd; have := hL.oEnd
   have := hL.a0; have := hL.b0; have := hL.o0; have := hL.T0; have := hL.T1; have := hL.W1; have := hL.W2
@@ -67,37 +59,7 @@ theorem launchFits (hL : F32Launch L G a b o n W T p36 sa sb so) : E.LaunchFits 
   · exact paramOk hL.pso (by omega) (by simp only [Width.bits]; omega)
 
 
-theorem thW_width {s : Sh} {sw : SymGlobalWrite} (h : sw ∈ thW ut s) : sw.width.bytes ≤ 4 := by
-  unfold thW at h
-  split_ifs at h
-  · cases h
-  · simp only [vecW, List.mem_cons, List.not_mem_nil, or_false] at h
-    rcases h with rfl | rfl | rfl | rfl <;> simp [Width.bytes]
-  · have h' := List.mem_of_mem_take h
-    simp only [tailW, List.mem_cons, List.not_mem_nil, or_false] at h'
-    rcases h' with rfl | rfl | rfl | rfl <;> simp [Width.bytes]
-
 local notation "SH" c:max i:max => (shape a b o n W T sa sb so c i)
-
-theorem hstvAll (hP : PathsOk bd ut) (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜)
-    (c : Fin L.nctaid.size) (i : Fin E.ntid) :
-    ∀ bb ∈ (thRes bd (SH c i)).stvBases, ∀ p : Nat,
-      bb.addr.evalVal (gridEnvV L E.ntid c i) M₀ = some (.int p) →
-      p < 2 ^ 64 → ∀ j < bb.len, p + j * bb.width.bytes < 2 ^ 64 := by
-  intro bb hb p hp _ j hj
-  rw [(thRes_spec hP (preT hL c i)).2.2.2.1] at hb
-  unfold thB at hb
-  split_ifs at hb with h1 h2
-  · cases hb
-  · have hW := preW hL c i (by have : (SH c i).T = T := rfl; omega)
-    simp only [vecB, List.mem_cons, List.not_mem_nil, or_false] at hb
-    subst hb
-    rw [evalV hL M₀ c i (e67 hW), Option.some.injEq, Val.int.injEq] at hp
-    have hpf := ptrFacts hW; have hr := rFacts hW
-    simp only [Width.bytes] at hj ⊢
-    have : (p : ℤ) + j * 4 < 2 ^ 64 := by omega
-    exact_mod_cast this
-  · cases hb
 
 /-- A work thread's row quantities are within the launch-wide bounds. -/
 theorem rowBounds (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid)
@@ -110,58 +72,44 @@ theorem rowBounds (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctai
     Int.mul_le_mul_of_nonneg_right hqle hL.sb0, Int.mul_nonneg hq.1 hL.so0, Int.mul_nonneg hq.1 hL.sa0,
     Int.mul_nonneg hq.1 hL.sb0⟩
 
-theorem hrsiAll (hP : PathsOk bd ut) (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) (hle8 : M₀.CellsLe8) :
-    GridReadsSeeInitial M₀ (gridEnvV L E.ntid) (fun c i => (thRes bd (SH c i)).writes)
-      (fun c i => readsFootprint (gridEnvV L E.ntid c i) M₀ (thRes bd (SH c i)).reads) := by
-  intro c₁ i₁ sw a_w hsw hrun c₂ i₂ a_r w_r hR
-  dsimp only at hsw hR
-  rw [(thRes_spec hP (preT hL c₁ i₁)).2.1] at hsw
-  obtain ⟨ht₁, l₁, u₁, _, wb⟩ := write_range hL M₀ c₁ i₁ hsw hrun
-  have rb₁ := rowBounds hL c₁ i₁ ht₁
-  have hr₁ := rFacts (preW hL c₁ i₁ ht₁)
-  obtain ⟨sr, hsr, _, hra, hrw, _⟩ := hR
-  rw [(thRes_spec hP (preT hL c₂ i₂)).2.2.1] at hsr
-  -- the read lies in a row of `a` or `b`
-  have hin : ∃ x, sr.addr.eval (envI (SH c₂ i₂)) = some x ∧ InRows (SH c₂ i₂) x sr.width ∧
-      (SH c₂ i₂).t < T := by
-    unfold thR at hsr
-    split_ifs at hsr with h1 h2
-    · cases hsr
-    · have hW := preW hL c₂ i₂ (by have : (SH c₂ i₂).T = T := rfl; omega)
-      obtain ⟨_, x, hx, hi⟩ := vecR_mem hW hsr
-      exact ⟨x, hx, hi, by have : (SH c₂ i₂).T = T := rfl; omega⟩
-    · have hW := preW hL c₂ i₂ (by have : (SH c₂ i₂).T = T := rfl; omega)
-      obtain ⟨_, x, hx, hi⟩ := tailR_mem hW hsr
-      exact ⟨x, hx, hi, by have : (SH c₂ i₂).T = T := rfl; omega⟩
-  obtain ⟨x, hx, hi, ht₂⟩ := hin
-  rw [evalV hL M₀ c₂ i₂ hx, Option.some.injEq, Val.int.injEq] at hra
-  subst hrw
-  have rb₂ := rowBounds hL c₂ i₂ ht₂
-  have hr₂ := rFacts (preW hL c₂ i₂ ht₂)
-  have hA : (SH c₂ i₂).A = a + 4 * ((SH c₂ i₂).q * sa) := rfl
-  have hB : (SH c₂ i₂).B = b + 4 * ((SH c₂ i₂).q * sb) := rfl
-  have hWW : (SH c₂ i₂).W = W := rfl
-  have hW1 : (SH c₁ i₁).W = W := rfl
-  have hsepA := hL.sepA; have hsepB := hL.sepB
-  unfold InRows at hi
-  rw [hA, hB] at hi
-  have key : ((a_r : ℤ) + sr.width.bytes + 8 ≤ a_w) ∨ ((a_w : ℤ) + sw.width.bytes + 8 ≤ a_r) := by
-    rcases hi with hi | hi <;> omega
-  refine ⟨by omega, fun y cl hy hov => ?_⟩
-  have h8 := hle8 y cl hy
-  rw [Mem.overlaps_iff, Mem.overlaps_iff] at hov
-  omega
+/-- Every read lies in a row of `a` or `b`, 8 bytes away from the output. -/
+theorem thR_far (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid) :
+    ∀ rd ∈ thR (SH c i), ∃ x, rd.addr.eval (envI (SH c i)) = some x ∧
+      (x + rd.width.bytes + 8 ≤ o ∨ o + 4 * (T / W * so) + 16 * W + 8 ≤ x) := by
+  intro rd hrd
+  have hTT : (SH c i).T = T := rfl
+  have fin : (SH c i).t < T → (∃ x, rd.addr.eval (envI (SH c i)) = some x ∧ InRows (SH c i) x rd.width) →
+      ∃ x, rd.addr.eval (envI (SH c i)) = some x ∧
+        (x + rd.width.bytes + 8 ≤ o ∨ o + 4 * (T / W * so) + 16 * W + 8 ≤ x) := by
+    rintro ht ⟨x, hx, hi⟩
+    have rb := rowBounds hL c i ht
+    have hr : (SH c i).r < W := (rFacts (preW hL c i ht)).2
+    have hr0 := (rFacts (preW hL c i ht)).1
+    have hA : (SH c i).A = a + 4 * ((SH c i).q * sa) := rfl
+    have hB : (SH c i).B = b + 4 * ((SH c i).q * sb) := rfl
+    have := hL.sepA; have := hL.sepB
+    unfold InRows at hi
+    rw [hA, hB] at hi
+    exact ⟨x, hx, by rcases hi with hi | hi <;> omega⟩
+  unfold thR at hrd
+  split_ifs at hrd with h1 h2
+  · cases hrd
+  · exact fin (by omega) (vecR_mem (preW hL c i (by omega)) hrd).2
+  · exact fin (by omega) (tailR_mem (preW hL c i (by omega)) hrd).2
 
-
-theorem honeAll (hP : PathsOk bd ut) (hL : F32Launch L G a b o n W T p36 sa sb so) (M₀ : Mem 𝕜) :
-    GridOneWriter M₀ (gridEnvV L E.ntid) (fun c i => (thRes bd (SH c i)).writes) := by
-  intro c₁ i₁ sw₁ a₁ h₁ hr₁ c₂ i₂ sw₂ a₂ h₂ hr₂ hov
-  dsimp only at h₁ h₂
-  rw [(thRes_spec hP (preT hL c₁ i₁)).2.1] at h₁
-  rw [(thRes_spec hP (preT hL c₂ i₂)).2.1] at h₂
-  obtain ⟨_, _, h, hw, _⟩ := write_overlap hL M₀ c₁ i₁ h₁ hr₁ c₂ i₂ h₂ hr₂ hov
-  exact ⟨h, hw⟩
-
+theorem thB_fits (hL : F32Launch L G a b o n W T p36 sa sb so) (c : Fin L.nctaid.size) (i : Fin E.ntid) :
+    ∀ bb ∈ thB (SH c i), ∃ x, bb.addr.eval (envI (SH c i)) = some x ∧ x + bb.len * bb.width.bytes < 2 ^ 64 := by
+  intro bb hb
+  have hTT : (SH c i).T = T := rfl
+  unfold thB at hb
+  split_ifs at hb with h1 h2
+  · cases hb
+  · have hW := preW hL c i (by omega)
+    simp only [vecB, List.mem_cons, List.not_mem_nil, or_false] at hb
+    subst hb
+    have := ptrFacts hW; have := rFacts hW
+    exact ⟨_, e67 hW, by simp only [Width.bytes]; push_cast; omega⟩
+  · cases hb
 
 /-- The fp32 element at byte address `X` as the vector path reads it: a half of the 8-byte-aligned
 64-bit word that holds it (low half if `X` is 8-byte aligned, else high half). -/
@@ -235,30 +183,6 @@ theorem tailVal_spec (hu : BCongr 𝕜 ut) (hL : F32Launch L G a b o n W T p36 s
     · rw [evalV hL M₀ c i (e96 hW), const_ev]; congr 2; try (push_cast; ring)
     · rw [evalV hL M₀ c i (e97 hW), const_ev]; congr 2; try (push_cast; ring)
 
-theorem vecW_get {s : Sh} (h : PreW s) {j : ℕ} (hj : j < 4) : ∃ sw ∈ vecW ut, sw.guard = .const 1 ∧
-    sw.width = .w32 ∧ sw.addr.eval (envI s) = some (s.P + 16 * s.r + 4 * (j : ℤ)) ∧ sw.val = (vecVals ut).getD j n10 := by
-  have hmem : (vecW ut)[j]'(by simp [vecW]; omega) ∈ vecW ut := List.getElem_mem _
-  refine ⟨_, hmem, ?_⟩
-  interval_cases j
-  · exact ⟨rfl, rfl, by show n67.eval _ = _; rw [e67 h]; ring_nf, rfl⟩
-  · exact ⟨rfl, rfl, by show n68.eval _ = _; rw [e68 h]; ring_nf, rfl⟩
-  · exact ⟨rfl, rfl, by show n69.eval _ = _; rw [e69 h]; ring_nf, rfl⟩
-  · exact ⟨rfl, rfl, by show n70.eval _ = _; rw [e70 h]; ring_nf, rfl⟩
-
-theorem tailW_get {s : Sh} (h : PreW s) {m j : ℕ} (hj : j < m) (hj7 : j < 4) : ∃ sw ∈ (tailW ut).take m,
-    sw.guard = .const 1 ∧ sw.width = .w32 ∧ sw.addr.eval (envI s) = some (s.P + 16 * s.r + 4 * (j : ℤ)) ∧
-      sw.val = (tailVals ut).getD j n10 := by
-  have hmem : (tailW ut)[j]'(by simp [tailW]; omega) ∈ (tailW ut).take m :=
-    List.mem_take_iff_getElem.mpr ⟨j, by simp [tailW]; omega, rfl⟩
-  refine ⟨_, hmem, ?_⟩
-  interval_cases j
-  · exact ⟨rfl, rfl, by show n64.eval _ = _; rw [e64 h]; ring_nf, rfl⟩
-  · exact ⟨rfl, rfl, by show n91.eval _ = _; rw [e91 h]; ring_nf, rfl⟩
-  · exact ⟨rfl, rfl, by show n94.eval _ = _; rw [e94 h]; ring_nf, rfl⟩
-  · exact ⟨rfl, rfl, by show n95.eval _ = _; rw [e95 h]; ring_nf, rfl⟩
-
-theorem width_pos (w : Width) : 0 < w.bytes := by cases w <;> simp [Width.bytes]
-
 /-- **An fp32 two-input elementwise kernel for every launch satisfying `F32Launch`.** Thread `(c, i)`
 has global index `t = 256 c + i`, row `q = t / W` and window `r = t % W`; its output row starts at
 byte `P = o + 4 q so`, its input rows at `A = a + 4 q sa` and `B = b + 4 q sb`.
@@ -291,79 +215,44 @@ theorem binop_f32_symbolic (hP : PathsOk bd ut) (hU : BCongr 𝕜 ut)
         ∀ u, (tailSpec ut ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ))
             ((SH c i).B + 16 * (SH c i).r + 4 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w32 u v) ∧
     (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
-  have main := Sol.pathExec_grid_finalMem (block := block) (ps := ps) (body := bd)
-    (fun _ _ => nzRewrite 28) (fun c i => mkDec (thTbl (SH c i))) (fun c i => thRes bd (SH c i))
-    hpsE (launchFits hL) hL.cluster
-    (by decide) (by decide) (by decide) (by decide) hP.nc
-    (fun c i => regMap hL M₀ c i)
-    (fun c i => mkDec_sound (thTbl_sound hL M₀ c i))
-    (fun c i => (thRes_spec hP (preT hL c i)).1)
-    (fun c i a w _ v hv => hfit a w v hv)
-    (hstvAll hP hL M₀)
-    (fun c i g hg => by rw [(thRes_spec hP (preT hL c i)).2.2.2.2] at hg; cases hg)
-    regs hdisj hle8 (hrsiAll hP hL M₀ hle8) (honeAll hP hL M₀)
-    (fun c i sw hsw => by
-      rw [(thRes_spec hP (preT hL c i)).2.1] at hsw
-      have := thW_width hsw; omega)
-    hrun hfin
-  obtain ⟨_, hvals, hframe⟩ := main
-  -- a write of thread `(c, i)` that runs at `x` leaves its own value there
-  have cell : ∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (sw : SymGlobalWrite), sw ∈ thW ut (SH c i) →
-      ∀ x : ℕ, sw.RunsAt (gridEnvV L E.ntid c i) M₀ x → ∃ v, g_f.global.rd x = some ⟨sw.width, v⟩ ∧
-        ∀ u, sw.val.evalVal (gridEnvV L E.ntid c i) M₀ = some u → Val.Agree sw.width u v := by
-    intro c i sw hsw x hx
-    obtain ⟨c', i', sw', v, hsw', hw', hr', hrd, hag⟩ :=
-      hvals c i sw x (by show sw ∈ (thRes bd (SH c i)).writes; rw [(thRes_spec hP (preT hL c i)).2.1]; exact hsw) hx
-    have hsw'' : sw' ∈ thW ut (SH c' i') := by
-      have := hsw'; rwa [(thRes_spec hP (preT hL c' i')).2.1] at this
-    have hp := width_pos sw'.width
-    have hp' := width_pos sw.width
-    obtain ⟨rfl, rfl, -, -, hv⟩ := write_overlap hL M₀ c i hsw hx c' i' hsw'' hr' ⟨by omega, by omega⟩
-    exact ⟨v, hrd, fun u hu => by exact hag u (by rw [← hv]; exact hu)⟩
-  -- the address of a work thread's write runs
-  have runs : ∀ (c : Fin L.nctaid.size) (i : Fin E.ntid) (sw : SymGlobalWrite) (z : ℤ),
-      sw.guard = .const 1 → sw.addr.eval (envI (SH c i)) = some z → 0 ≤ z → z % sw.width.bytes = 0 →
-      sw.RunsAt (gridEnvV L E.ntid c i) M₀ z.toNat := by
-    intro c i sw z hg ha hz hm
-    refine ⟨by rw [hg]; rfl, by rw [evalV hL M₀ c i ha, Int.toNat_of_nonneg hz], ?_⟩
-    have : ((z.toNat : ℕ) : ℤ) % (sw.width.bytes : ℤ) = 0 := by rw [Int.toNat_of_nonneg hz]; exact_mod_cast hm
-    exact_mod_cast this
-  refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj => ?_, fun x hx => hframe x ?_⟩
-  · have hW := preW hL c i ht
-    obtain ⟨sw, hm, hg, hw, ha, hv⟩ := vecW_get hW hj
-    have hp := ptrFacts hW; have hr := rFacts hW
-    have hmem : sw ∈ thW ut (SH c i) := by
-      unfold thW; rw [if_neg (by have : (SH c i).T = T := rfl; omega), if_pos (by have : (SH c i).n = n := rfl; omega)]
-      exact hm
-    obtain ⟨v, hrd, hag⟩ := cell c i sw hmem _ (runs c i sw _ hg ha (by omega) (by rw [hw]; simp only [Width.bytes]; omega))
-    rw [hw] at hrd hag
+  have work : ∀ c i, thVals ut (SH c i) ≠ [] → (SH c i).t < T := fun c i h => by
+    by_contra hc
+    exact h (if_pos (by show T ≤ _; omega))
+  obtain ⟨hcells, hframe⟩ := window_cells 4 16 (block := block) (ps := ps) (body := bd) (rm := nzRewrite 28)
+    (tbl := fun c i => thTbl (SH c i)) (G := fun _ _ => []) (w := fun _ _ => .w32) (n := n) (o := o) (T := T)
+    le_rfl hL.W1 hL.so0 hL.o0 (by norm_num) (by norm_num) (hL.rows.imp_left (by intro h; omega))
+    hpsE (launchFits hL) hL.cluster (by decide) hP.nc
+    (envI_sound hL) (fun c i a w z h => by simp [envI] at h) (regMap hL M₀)
+    (fun c i => thRun hP (preT hL c i)) (thTbl_sound hL M₀) (fun c i g hg => by cases hg)
+    (fun c i => thW_run (preW hL c i))
+    (fun c i hne => by
+      have ht := work c i hne
+      have hp := ptrFacts (preW hL c i ht)
+      have hlen := thVals_length (ut := ut) (preT hL c i)
+      have hTT : (SH c i).T = T := rfl
+      have hnn : (SH c i).n = n := rfl
+      rw [if_neg (by omega), hnn] at hlen
+      have hr : (256 * (c.val : ℤ) + i.val) % W = (SH c i).r := rfl
+      refine ⟨ht, ?_, ?_, ?_⟩
+      · simp only [Width.bytes]; split_ifs at hlen <;> push_cast <;> omega
+      · rw [hr]; simp only [Width.bytes]; split_ifs at hlen <;> push_cast <;> omega
+      · show ((SH c i).P + 16 * (SH c i).r) % 4 = 0; omega)
+    (fun c i => thR_far hL c i) (fun c i => thB_fits hL c i) hdisj hle8 hfit regs hrun hfin
+  refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj => ?_, hframe⟩
+  · have e : thVals ut (SH c i) = vecVals ut := by
+      unfold thVals; rw [if_neg (by show ¬ T ≤ _; omega), if_pos (by exact hn)]
+    obtain ⟨v, hrd, hag⟩ := hcells c i j (by rw [e]; exact hj)
     refine ⟨v, hrd, fun u hu => hag u ?_⟩
-    rw [hv, vecVal_spec hU hL M₀ c i hW hj]; exact hu
-  · have hW := preW hL c i ht
-    have hp := ptrFacts hW; have hr := rFacts hW
-    have hnn : (SH c i).n = n := rfl
-    have hlen : j < tailLen (SH c i) := by unfold tailLen; omega
-    obtain ⟨sw, hm, hg, hw, ha, hv⟩ := tailW_get hW hlen (by omega)
-    have hmem : sw ∈ thW ut (SH c i) := by
-      unfold thW; rw [if_neg (by have : (SH c i).T = T := rfl; omega), if_neg (by omega)]
-      exact hm
-    obtain ⟨v, hrd, hag⟩ := cell c i sw hmem _ (runs c i sw _ hg ha (by omega) (by rw [hw]; simp only [Width.bytes]; omega))
-    rw [hw] at hrd hag
+    simp only [e]
+    rw [← List.getD_eq_getElem _ n10 hj, vecVal_spec hU hL M₀ c i (preW hL c i ht) hj]; exact hu
+  · have e : thVals ut (SH c i) = (tailVals ut).take (tailLen (SH c i)) := by
+      unfold thVals; rw [if_neg (by show ¬ T ≤ _; omega), if_neg (by show ¬ _ ≤ n; omega)]
+    have hj4 : j < 4 := by have := rFacts (preW hL c i ht); omega
+    have hlen : j < tailLen (SH c i) := by unfold tailLen; show j < (n - _).toNat; omega
+    obtain ⟨v, hrd, hag⟩ := hcells c i j (by rw [e, List.length_take]; exact lt_min hlen hj4)
     refine ⟨v, hrd, fun u hu => hag u ?_⟩
-    rw [hv, tailVal_spec hU hL M₀ c i hW (by omega)]; exact hu
-  · intro c i sw y hsw hry
-    dsimp only at hsw
-    rw [(thRes_spec hP (preT hL c i)).2.1] at hsw
-    obtain ⟨ht, l, u, _, wb⟩ := write_range hL M₀ c i hsw hry
-    have rb := rowBounds hL c i ht
-    have hr := rFacts (preW hL c i ht)
-    have hWW : (SH c i).W = W := rfl
-    have key : (y : ℤ) + sw.width.bytes + 8 ≤ x ∨ (x : ℤ) + 8 ≤ y := by omega
-    refine ⟨by omega, by omega, fun z cl hz hov => ?_⟩
-    have h8 := hle8 z cl hz
-    rw [Mem.overlaps_iff, Mem.overlaps_iff] at hov
-    omega
-
+    simp only [e, List.getElem_take]
+    rw [← List.getD_eq_getElem _ n10 hj4, tailVal_spec hU hL M₀ c i (preW hL c i ht) hj4]; exact hu
 
 /-- **Every element of every row.** With `R` rows of `n ≤ 4 W` elements, `T = R W` working
 threads and enough CTAs (`R W ≤ 256 G`), element `k` of row `q` ends in the 32-bit output cell
@@ -387,48 +276,17 @@ theorem binop_f32_every_element (hP : PathsOk bd ut) (hU : BCongr 𝕜 ut)
       ∀ u, (tailSpec ut (a + 4 * ((q : ℤ) * sa) + 4 * (k : ℤ)) (b + 4 * ((q : ℤ) * sb) + 4 * (k : ℤ))).evalVal
           env0 M₀ = some u → Val.Agree .w32 u v) := by
   obtain ⟨hvec, htail, -⟩ := binop_f32_symbolic hP hU hL M₀ hdisj hle8 hfit regs hrun hfin
-  have hW1 := hL.W1
-  have hk8 : ((k / 4 : ℕ) : ℤ) < W := by have : (k : ℤ) < 4 * W := by omega
-                                         omega
-  set t : ℕ := q * W.toNat + k / 4 with ht
-  have htW : (t : ℤ) = q * W + (k / 4 : ℕ) := by
-    rw [ht]; push_cast; rw [Int.toNat_of_nonneg (by omega)]
   have hsize : L.nctaid.size = G := by rw [hL.nctaid]; simp [Dim3.size]
-  have htR : (t : ℤ) < R * W := by
-    rw [htW]
-    have : ((q : ℤ) + 1) * W ≤ R * W := Int.mul_le_mul_of_nonneg_right (by omega) (by omega)
-    rw [add_mul, one_mul] at this; omega
-  have htG : t < 256 * G := by have : (t : ℤ) < 256 * G := by omega
-                               exact_mod_cast this
-  let c : Fin L.nctaid.size := ⟨t / 256, by rw [hsize]; omega⟩
-  let i : Fin E.ntid := ⟨t % 256, by show _ < 256; omega⟩
-  have hst : (SH c i).t = t := by
-    show 256 * ((t / 256 : ℕ) : ℤ) + ((t % 256 : ℕ) : ℤ) = t; push_cast; omega
-  have hsq : (SH c i).q = q := by
-    show (SH c i).t / W = q
-    rw [hst, htW, add_comm, Int.add_mul_ediv_right _ _ (by omega), Int.ediv_eq_zero_of_lt (by omega) hk8,
-      zero_add]
-  have hsr : (SH c i).r = (k / 4 : ℕ) := by
-    show (SH c i).t % W = _
-    rw [hst, htW, add_comm, Int.add_mul_emod_self_right, Int.emod_eq_of_lt (by omega) hk8]
-  have hP : (SH c i).P = o + 4 * ((q : ℤ) * so) := by show o + 4 * ((SH c i).q * so) = _; rw [hsq]
-  have hA : (SH c i).A = a + 4 * ((q : ℤ) * sa) := by show a + 4 * ((SH c i).q * sa) = _; rw [hsq]
-  have hB : (SH c i).B = b + 4 * ((q : ℤ) * sb) := by show b + 4 * ((SH c i).q * sb) = _; rw [hsq]
-  have htT : (SH c i).t < T := by rw [hst, hT]; exact htR
+  obtain ⟨c, i, hc, hi, ht, hsq, hsr⟩ := thread_of_element (K := 4) hL.W1 (by norm_num) hn8 hG hq hk
+  have hr4 : 16 * ((k / 4 : ℕ) : ℤ) + 4 * ((k % 4 : ℕ) : ℤ) = 4 * k := by push_cast; omega
+  have hv := hvec ⟨c, by omega⟩ ⟨i, hi⟩ (by rw [hT]; exact ht)
+  have htl := htail ⟨c, by omega⟩ ⟨i, hi⟩ (by rw [hT]; exact ht)
+  simp only [Sh.P, Sh.A, Sh.B, Sh.q, Sh.r, Sh.t, shape, hsq, hsr] at hv htl
   refine ⟨fun hn => ?_, fun hn => ?_⟩
-  · obtain ⟨v, hrd, hag⟩ := hvec c i htT (by rw [hsr]; exact_mod_cast hn) (k % 4) (by omega)
-    have hoff : 16 * (SH c i).r + 4 * ((k % 4 : ℕ) : ℤ) = 4 * (k : ℤ) := by
-      rw [hsr]; push_cast; omega
-    rw [add_assoc, hoff, hP] at hrd
-    rw [add_assoc, add_assoc, hoff, hA, hB] at hag
-    exact ⟨v, hrd, hag⟩
-  · obtain ⟨v, hrd, hag⟩ := htail c i htT (by rw [hsr]; exact_mod_cast hn) (k % 4)
-      (by rw [hsr]; push_cast; omega)
-    have hoff : 16 * (SH c i).r + 4 * ((k % 4 : ℕ) : ℤ) = 4 * (k : ℤ) := by
-      rw [hsr]; push_cast; omega
-    rw [add_assoc, hoff, hP] at hrd
-    rw [add_assoc, add_assoc, hoff, hA, hB] at hag
-    exact ⟨v, hrd, hag⟩
+  · have := hv hn (k % 4) (by omega)
+    simpa only [add_assoc, hr4] using this
+  · have := htl hn (k % 4) (by push_cast; omega)
+    simpa only [add_assoc, hr4] using this
 
 end
 end Sol.F32
