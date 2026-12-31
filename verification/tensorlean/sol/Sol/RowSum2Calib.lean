@@ -17,7 +17,7 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend Sol.WarpEnv2
 namespace Sol.RowSum2Calib
 
 open Sol.RowSum2
-open Sol.Red128.Kernel (bflySrc findPull)
+open Sol.Red128.Kernel (bflySrc findPull ldSrc)
 
 def bodyLd : Stmt := stmt_of% (mutate (include_str "rowsum_f32_tx128.ptx") 411 "%r173, %r172, 12" "%r173, %r172, 8") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
 def bodyMask : Stmt := stmt_of% (mutate (include_str "rowsum_f32_tx128.ptx") 417 "%r179, %r178, 2, 31, -1" "%r179, %r178, 1, 31, -1") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
@@ -33,9 +33,9 @@ def pullsFrom (st : List Stg) (v : Var) (sf : Nat → Nat) : Bool :=
 set_option maxRecDepth 100000
 
 set_option maxHeartbeats 0 in
-theorem calib_ld : pullsFrom ((KOf bodyLd).stgs (.warpValue 361 2 0) ldSrc = true := by decide +kernel
+theorem calib_ld : pullsFrom (KOf bodyLd).stgs (.warpValue 361 2 0) ldSrc = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
-theorem calib_mask : pullsFrom ((KOf bodyMask).stgs (.warpValue 364 0 0) (bflySrc 2) = true := by decide +kernel
+theorem calib_mask : pullsFrom (KOf bodyMask).stgs (.warpValue 364 0 0) (bflySrc 2) = true := by decide +kernel
 
 end Sol.RowSum2Calib
