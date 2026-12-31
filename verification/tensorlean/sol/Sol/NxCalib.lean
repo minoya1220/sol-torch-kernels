@@ -15,15 +15,15 @@ def addTail : Stmt := stmt_of% (mutate (include_str "add_f32_sc.ptx") 148 "[%rd8
 
 set_option maxRecDepth 100000
 
-#eval F32.checkRun (F32N.runWith Sol.NxAddF32.body F32N.vecTbl) (F32N.N.vecW Sol.NxAddF32.vt) F32N.N.vecR F32N.N.vecB F32N.N.vecG
-#eval F32.checkRun (F32N.runWith addLane F32N.vecTbl) (F32N.N.vecW Sol.NxAddF32.vt) F32N.N.vecR F32N.N.vecB F32N.N.vecG
-#eval F32.checkRun (F32N.runWith addTail (F32N.tailTbl 2)) ((F32N.N.tailW Sol.NxAddF32.bt).take 2) (F32N.N.tailR.take 4) [] []
-#eval F32.checkRun (F32N.runWith Sol.NxSubF32.body F32N.vecTbl) (F32N.N.vecW Sol.NxAddF32.vt) F32N.N.vecR F32N.N.vecB F32N.N.vecG
+#eval (F32N.kernel Sol.NxAddF32.vt).runs Sol.NxAddF32.body (F32N.kernel Sol.NxAddF32.vt).vec
+#eval (F32N.kernel Sol.NxAddF32.vt).runs addLane (F32N.kernel Sol.NxAddF32.vt).vec
+#eval (F32N.kernel Sol.NxAddF32.bt).runs addTail ((F32N.kernel Sol.NxAddF32.bt).tailP 2)
+#eval (F32N.kernel Sol.NxAddF32.vt).runs Sol.NxSubF32.body (F32N.kernel Sol.NxAddF32.vt).vec
 
-theorem add_lane : F32.checkRun (F32N.runWith addLane F32N.vecTbl) (F32N.N.vecW Sol.NxAddF32.vt) F32N.N.vecR F32N.N.vecB F32N.N.vecG = true := by
+theorem add_lane : (F32N.kernel Sol.NxAddF32.vt).runs addLane (F32N.kernel Sol.NxAddF32.vt).vec = true := by
   decide
-theorem add_tail : F32.checkRun (F32N.runWith addTail (F32N.tailTbl 2)) ((F32N.N.tailW Sol.NxAddF32.bt).take 2) (F32N.N.tailR.take 4) [] [] = true := by
+theorem add_tail : (F32N.kernel Sol.NxAddF32.bt).runs addTail ((F32N.kernel Sol.NxAddF32.bt).tailP 2) = true := by
   decide
-theorem sub_as_add : F32.checkRun (F32N.runWith Sol.NxSubF32.body F32N.vecTbl) (F32N.N.vecW Sol.NxAddF32.vt) F32N.N.vecR F32N.N.vecB F32N.N.vecG = true := by
+theorem sub_as_add : (F32N.kernel Sol.NxAddF32.vt).runs Sol.NxSubF32.body (F32N.kernel Sol.NxAddF32.vt).vec = true := by
   decide
 end Sol.NxCalib

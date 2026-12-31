@@ -25,17 +25,13 @@ def bodyRead : Stmt := stmt_of% (mutate (include_str "clamp_bf16_css.ptx") 121 "
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-theorem calib_op : AddSym.checkRun (runWith Sol.XAddcmulBF16CSS.body vecTbl)
-    (N.vecW Sol.XClampBF16CSS.ht) N.vecR N.vecB N.vecG = true := by
+theorem calib_op : (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).runs Sol.XAddcmulBF16CSS.body (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).vec = true := by
   decide +kernel
-theorem calib_pack : AddSym.checkRun (runWith bodyPack vecTbl)
-    (N.vecW Sol.XClampBF16CSS.ht) N.vecR N.vecB N.vecG = true := by
+theorem calib_pack : (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).runs bodyPack (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).vec = true := by
   decide +kernel
-theorem calib_tail : AddSym.checkRun (runWith bodyTail (tailTbl 2))
-    ((N.tail7W Sol.XClampBF16CSS.ut).take 2) (N.tail7R.take 6) [] [] = true := by
+theorem calib_tail : (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).runs bodyTail ((kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).tailP 2) = true := by
   decide +kernel
-theorem calib_read : AddSym.checkRun (runWith bodyRead vecTbl)
-    (N.vecW Sol.XClampBF16CSS.ht) N.vecR N.vecB N.vecG = true := by
+theorem calib_read : (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).runs bodyRead (kernel Sol.XClampBF16CSS.ut Sol.XClampBF16CSS.ht).vec = true := by
   decide +kernel
 
 end Sol.T16XCalib

@@ -13,18 +13,18 @@ open Sol.B16A Sol.B16A.N
 def mutLane : Stmt := stmt_of% (mutate (include_str "add_bf16_bc01.ptx") 123 "[%rd35], {%r21, %r22, %r23, %r24}" "[%rd35], {%r22, %r21, %r23, %r24}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
 def mutTail : Stmt := stmt_of% (mutate (include_str "add_bf16_bc01.ptx") 132 "%rs2, [%rd1]" "%rs2, [%rd1+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
-#eval AddSym.checkRun (runWith Sol.BaAdd.body vecTbl) (vecW Sol.BaAdd.vf) vecR vecB vecG
-#eval AddSym.checkRun (runWith mutLane vecTbl) (vecW Sol.BaAdd.vf) vecR vecB vecG
-#eval AddSym.checkRun (runWith mutTail (tailTbl 1)) ((tailW Sol.BaAdd.ut).take 1) (tailR.take 2) [] []
-#eval AddSym.checkRun (runWith Sol.BaSub.body vecTbl) (vecW Sol.BaAdd.vf) vecR vecB vecG
+#eval (kernel Sol.BaAdd.vf).runs Sol.BaAdd.body (kernel Sol.BaAdd.vf).vec
+#eval (kernel Sol.BaAdd.vf).runs mutLane (kernel Sol.BaAdd.vf).vec
+#eval (kernel Sol.BaAdd.ut).runs mutTail ((kernel Sol.BaAdd.ut).tailP 1)
+#eval (kernel Sol.BaAdd.vf).runs Sol.BaSub.body (kernel Sol.BaAdd.vf).vec
 
 set_option maxRecDepth 100000 in
-theorem lane_vec : AddSym.checkRun (runWith mutLane vecTbl) (vecW Sol.BaAdd.vf) vecR vecB vecG = true := by
+theorem lane_vec : (kernel Sol.BaAdd.vf).runs mutLane (kernel Sol.BaAdd.vf).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem tail_one : AddSym.checkRun (runWith mutTail (tailTbl 1)) ((tailW Sol.BaAdd.ut).take 1) (tailR.take 2) [] [] = true := by
+theorem tail_one : (kernel Sol.BaAdd.ut).runs mutTail ((kernel Sol.BaAdd.ut).tailP 1) = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem sub_as_add : AddSym.checkRun (runWith Sol.BaSub.body vecTbl) (vecW Sol.BaAdd.vf) vecR vecB vecG = true := by
+theorem sub_as_add : (kernel Sol.BaAdd.vf).runs Sol.BaSub.body (kernel Sol.BaAdd.vf).vec = true := by
   decide
 end Sol.B16ACalib

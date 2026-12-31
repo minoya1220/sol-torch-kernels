@@ -12,21 +12,20 @@ open Sol.UnSym Sol.UnSym.N
 def mutLane : Stmt := stmt_of% (mutate (include_str "neg_bf16.ptx") 97 "%rs27, %rs25" "%rs27, %rs26") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
 def mutWindow : Stmt := stmt_of% (mutate (include_str "neg_bf16.ptx") 60 "%r18, %r17, 3" "%r18, %r17, 2") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
 
-#eval AddSym.checkRun (runWith Sol.UnNeg.body vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG
-#eval AddSym.checkRun (runWith mutLane vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG
-#eval AddSym.checkRun (runWith mutWindow vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG
-#eval AddSym.checkRun (runWith Sol.UnNeg.body vecTbl) (vecW Sol.UnAbs.ut Sol.UnAbs.vt) vecR vecB vecG
-#eval (List.range 8).map fun m => AddSym.checkRun (runWith mutWindow (tailTbl m))
-  ((tail7W Sol.UnNeg.ut Sol.UnNeg.vt).take m) (tail7R.take m) [] []
+#eval (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs Sol.UnNeg.body (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec
+#eval (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs mutLane (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec
+#eval (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs mutWindow (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec
+#eval (kernel Sol.UnAbs.ut Sol.UnAbs.vt).runs Sol.UnNeg.body (kernel Sol.UnAbs.ut Sol.UnAbs.vt).vec
+#eval (List.range 8).map fun m => (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs mutWindow ((kernel Sol.UnNeg.ut Sol.UnNeg.vt).tailP m)
 
 -- The proof's vector-path step, attempted on the wrong inputs: these must fail.
 set_option maxRecDepth 100000 in
-theorem lane_vec : AddSym.checkRun (runWith mutLane vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG = true := by
+theorem lane_vec : (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs mutLane (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem window_vec : AddSym.checkRun (runWith mutWindow vecTbl) (vecW Sol.UnNeg.ut Sol.UnNeg.vt) vecR vecB vecG = true := by
+theorem window_vec : (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs mutWindow (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem neg_as_abs : AddSym.checkRun (runWith Sol.UnNeg.body vecTbl) (vecW Sol.UnAbs.ut Sol.UnAbs.vt) vecR vecB vecG = true := by
+theorem neg_as_abs : (kernel Sol.UnAbs.ut Sol.UnAbs.vt).runs Sol.UnNeg.body (kernel Sol.UnAbs.ut Sol.UnAbs.vt).vec = true := by
   decide
 end Sol.UnSymCalib

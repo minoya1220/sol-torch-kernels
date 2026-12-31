@@ -23,17 +23,13 @@ def bodyRead : Stmt := stmt_of% (mutate (include_str "lerp_f32_sss.ptx") 112 "%r
 
 set_option maxRecDepth 100000
 
-theorem calib_one_value : Sol.F32.checkRun (runWith Sol.S3LLerpF32.body vecTbl)
-    (Sol.F32S3.N.vecW Sol.S3LLerpF32.bt) Sol.F32S3.N.vecR Sol.F32S3.N.vecB Sol.F32S3.N.vecG = true := by
+theorem calib_one_value : (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.bt).runs Sol.S3LLerpF32.body (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.bt).vec = true := by
   decide
-theorem calib_pack : Sol.F32.checkRun (runWith bodyPack vecTbl)
-    (Sol.F32S3.N.vecW Sol.S3LLerpF32.vt) Sol.F32S3.N.vecR Sol.F32S3.N.vecB Sol.F32S3.N.vecG = true := by
+theorem calib_pack : (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.vt).runs bodyPack (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.vt).vec = true := by
   decide
-theorem calib_tail : Sol.F32.checkRun (runWith bodyTail (tailTbl 2))
-    ((Sol.F32S3.N.tailW Sol.S3LLerpF32.bt).take 2) (Sol.F32S3.N.tailR.take 6) [] [] = true := by
+theorem calib_tail : (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.vt).runs bodyTail ((kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.vt).tailP 2) = true := by
   decide
-theorem calib_read : Sol.F32.checkRun (runWith bodyRead vecTbl)
-    (Sol.F32S3.N.vecW Sol.S3LLerpF32.vt) Sol.F32S3.N.vecR Sol.F32S3.N.vecB Sol.F32S3.N.vecG = true := by
+theorem calib_read : (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.vt).runs bodyRead (kernel Sol.S3LLerpF32.bt Sol.S3LLerpF32.vt).vec = true := by
   decide
 
 end Sol.S3LCalib

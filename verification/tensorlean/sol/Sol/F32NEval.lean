@@ -1,129 +1,101 @@
-import Sol.F32NNodes
-import Sol.F32MEval
-
-/-! # Address facts for the fp32 two-input kernel with a strided first input and a contiguous second
-
-This kernel is the `F32M` kernel with the two inputs' roles exchanged (`F32NNodes.lean`): the contiguous
-input is read through parameters 8 and 44, the strided one through 0, 40 and 52. For a shape `s` in
-which `s.a`, `s.sa` are the contiguous input's pointer and row stride (as in `F32M`), and `b`, `sb`,
-`ssb` the strided input's, the thread's environment is `envIN s b sb ssb`, which puts `s.a` at offset 8
-and `b` at offset 0. Each term of this kernel evaluates under `envIN` exactly as the matching `F32M` term
-does under `envIM` (`rfl`), so every `F32M` lemma carries over unchanged. -/
-
+import Sol.F32NPaths
+import Sol.NodeEval
 open PtxSem.Semantics PtxSem.Symbolic
 
+/-!
+# Values of the integer terms, for symbolic shapes
+
+`Facts` is what a thread with a window needs. Each line of the table gives one term's value: the rows' first
+bytes, the tests that choose the path, and every address that the thread reads or writes.
+-/
+
 namespace Sol.F32N
-open Sol.F32 (Sh Sh.t Sh.q Sh.r Sh.P Sh.A PreT PreW qW rFacts ptrFacts envI)
-open Sol.F32S (envIS PreS Sh.AS)
+open Sol.F32N.N IntEval
 
-/-- The kernel's integer valuation: the contiguous input at offsets 8 and 44, the strided input at 0,
-40 and 52. -/
-def envIN (s : Sh) (b sb ssb : ℤ) : Var → Option ℤ
-  | .tid => some s.tid
-  | .sreg .ctaidX => some s.cx
-  | .param 0 .w64 => some b
-  | .param 8 .w64 => some s.a
-  | .param 16 .w64 => some s.o
-  | .param 24 .w32 => some s.n
-  | .param 28 .w32 => some s.W
-  | .param 32 .w32 => some s.T
-  | .param 40 .w32 => some sb
-  | .param 44 .w32 => some s.sa
-  | .param 48 .w32 => some s.so
-  | .param 52 .w32 => some ssb
-  | _ => none
+variable {cx tid q r Q a b o n W T p36 sa sb so ssb : ℤ}
 
+/-- Bounds and alignment for thread `256 cx + tid`, with window `r` of row `q`, and for each array's row. -/
+def Facts (cx tid q r Q a b o n W T sa sb so ssb : ℤ) : Prop :=
+  ThreadOk cx tid q r n W T ∧ RowOk o 4 q Q so (16 * W) 16 ∧ RowOk a 4 q Q sa (16 * W) 16 ∧
+    RowOk b 4 q Q sb (16 * (W * ssb)) 1 ∧ StepOk r W ssb
 
-theorem e6 {s : Sh} (h : PreT s) (b sb ssb : ℤ) : N.n6.eval (envIN s b sb ssb) = some (if s.T ≤ s.t then 1 else 0) :=
-  F32M.e6 h b sb ssb
+local notation "ENV" => Params.env (params a b o n W T p36 sa sb so ssb) cx tid
+local notation "FACTS" => Facts cx tid q r Q a b o n W T sa sb so ssb
 
-theorem e26 {s : Sh} (h : PreT s) (b sb ssb : ℤ) : N.n26.eval (envIN s b sb ssb) = some (s.q) :=
-  F32M.e26 h b sb ssb
+theorem e4 (h : FACTS) : n4.eval ENV = some (256 * cx + tid) := (h.1.eval 28 rfl rfl rfl).1
+theorem e14 (h : FACTS) : n14.eval ENV = some r := (h.1.eval 28 rfl rfl rfl).2.1
+theorem e26 (h : FACTS) : n26.eval ENV = some q := (h.1.eval 28 rfl rfl rfl).2.2
 
-theorem e39 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n39.eval (envIN s b sb ssb) = some (4 * s.r) :=
-  F32M.e39 h b sb ssb
-
-theorem e45 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n45.eval (envIN s b sb ssb) = some (if s.n < 4 * s.r + 4 then 1 else 0) :=
-  F32M.e45 h b sb ssb
-
-theorem e52 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n52.eval (envIN s b sb ssb) = some (s.A + 16 * s.r) :=
-  F32M.e52 h b sb ssb
-
-theorem e55 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n55.eval (envIN s b sb ssb) = some (0) :=
-  F32M.e55 h b sb ssb
-
-theorem e56 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n56.eval (envIN s b sb ssb) = some (s.P + 16 * s.r) :=
-  F32M.e56 h b sb ssb
-
-theorem e59 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n59.eval (envIN s b sb ssb) = some (s.P + 16 * s.r) :=
-  F32M.e59 h b sb ssb
-
-theorem e60 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n60.eval (envIN s b sb ssb) = some ((s.P + 16 * s.r) + 4) :=
-  F32M.e60 h b sb ssb
-
-theorem e61 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n61.eval (envIN s b sb ssb) = some ((s.P + 16 * s.r) + 8) :=
-  F32M.e61 h b sb ssb
-
-theorem e62 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n62.eval (envIN s b sb ssb) = some ((s.P + 16 * s.r) + 12) :=
-  F32M.e62 h b sb ssb
-
-theorem e63 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n63.eval (envIN s b sb ssb) = some ((s.A + 16 * s.r) + 8) :=
-  F32M.e63 h b sb ssb
-
-theorem e79 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n79.eval (envIN s b sb ssb) = some (if s.n ≤ 4 * s.r then 1 else 0) :=
-  F32M.e79 h b sb ssb
-
-theorem e84 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n84.eval (envIN s b sb ssb) = some (if s.n ≤ 4 * s.r + 1 then 1 else 0) :=
-  F32M.e84 h b sb ssb
-
-theorem e89 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n89.eval (envIN s b sb ssb) = some (if s.n ≤ 4 * s.r + 2 then 1 else 0) :=
-  F32M.e89 h b sb ssb
-
-theorem e95 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n95.eval (envIN s b sb ssb) = some (if s.n ≤ 4 * s.r + 3 then 1 else 0) :=
-  F32M.e95 h b sb ssb
-
-theorem e96 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n96.eval (envIN s b sb ssb) = some ((s.P + 16 * s.r) + 4) :=
-  F32M.e96 h b sb ssb
-
-theorem e97 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n97.eval (envIN s b sb ssb) = some ((s.A + 16 * s.r) + 4) :=
-  F32M.e97 h b sb ssb
-
-theorem e101 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n101.eval (envIN s b sb ssb) = some ((s.P + 16 * s.r) + 8) :=
-  F32M.e101 h b sb ssb
-
-theorem e105 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n105.eval (envIN s b sb ssb) = some ((s.P + 16 * s.r) + 12) :=
-  F32M.e105 h b sb ssb
-
-theorem e106 {s : Sh} (h : PreW s) (b sb ssb : ℤ) : N.n106.eval (envIN s b sb ssb) = some ((s.A + 16 * s.r) + 12) :=
-  F32M.e106 h b sb ssb
-
-theorem e73 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n73.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r) * ssb)) :=
-  F32M.e73 h hs
-
-theorem e75 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n75.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r + 1) * ssb)) :=
-  F32M.e75 h hs
-
-theorem e76 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n76.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r + 2) * ssb)) :=
-  F32M.e76 h hs
-
-theorem e77 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n77.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r + 3) * ssb)) :=
-  F32M.e77 h hs
-
-theorem e100 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n100.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r + 1) * ssb)) :=
-  F32M.e100 h hs
-
-theorem e104 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n104.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r + 2) * ssb)) :=
-  F32M.e104 h hs
-
-theorem e109 {s : Sh} (h : PreW s) {b sb ssb : ℤ} (hs : PreS s b sb ssb) :
-    N.n109.eval (envIN s b sb ssb) = some (Sh.AS s b sb + 4 * ((4 * s.r + 3) * ssb)) :=
-  F32M.e109 h hs
-
+node_values (h : FACTS) in ENV
+  | n6 = if T ≤ 256 * cx + tid then 1 else 0
+  | n16 = 4 * r
+  | n17 = 4 * r
+  | n28 = q * so
+  | n30 = 4 * (q * so)
+  | n31 = o + 4 * (q * so)
+  | n32 = (o + 4 * (q * so)) / 4
+  | n34 = 0
+  | n35 = (o + 4 * (q * so)) / 4
+  | n37 = (o + 4 * (q * so)) / 4
+  | n38 = 0
+  | n39 = 4 * r
+  | n40 = 0
+  | n41 = 4 * r + 4
+  | n43 = n
+  | n44 = if n < 4 * r + 4 then 1 else 0
+  | n45 = if n < 4 * r + 4 then 1 else 0
+  | n48 = q * sa
+  | n49 = 4 * (q * sa)
+  | n50 = a + 4 * (q * sa)
+  | n51 = 16 * r
+  | n52 = a + 4 * (q * sa) + 16 * r
+  | n54 = 0
+  | n55 = 0
+  | n56 = o + 4 * (q * so) + 16 * r
+  | n57 = o + 4 * (q * so) + 16 * r + 12
+  | n59 = o + 4 * (q * so) + 16 * r
+  | n60 = o + 4 * (q * so) + 16 * r + 4
+  | n61 = o + 4 * (q * so) + 16 * r + 8
+  | n62 = o + 4 * (q * so) + 16 * r + 12
+  | n63 = a + 4 * (q * sa) + 16 * r + 8
+  | n66 = q * sb
+  | n67 = 4 * (q * sb)
+  | n68 = b + 4 * (q * sb)
+  | n70 = ssb
+  | n71 = 4 * (r * ssb)
+  | n72 = 16 * (r * ssb)
+  | n73 = b + 4 * (q * sb) + 16 * (r * ssb)
+  | n74 = 4 * ssb
+  | n75 = b + 4 * (q * sb) + 16 * (r * ssb) + 4 * ssb
+  | n76 = b + 4 * (q * sb) + 16 * (r * ssb) + 8 * ssb
+  | n77 = b + 4 * (q * sb) + 16 * (r * ssb) + 12 * ssb
+  | n78 = if n ≤ 4 * r then 1 else 0
+  | n79 = if n ≤ 4 * r then 1 else 0
+  | n81 = 0
+  | n82 = 4 * r + 1
+  | n83 = if n ≤ 4 * r + 1 then 1 else 0
+  | n84 = if n ≤ 4 * r + 1 then 1 else 0
+  | n86 = 0
+  | n87 = 4 * r + 2
+  | n88 = if n ≤ 4 * r + 2 then 1 else 0
+  | n89 = if n ≤ 4 * r + 2 then 1 else 0
+  | n91 = 0
+  | n93 = 4 * r + 3
+  | n94 = if n ≤ 4 * r + 3 then 1 else 0
+  | n95 = if n ≤ 4 * r + 3 then 1 else 0
+  | n96 = o + 4 * (q * so) + 16 * r + 4
+  | n97 = a + 4 * (q * sa) + 16 * r + 4
+  | n98 = 4 * (r * ssb) + ssb
+  | n99 = 16 * (r * ssb) + 4 * ssb
+  | n100 = b + 4 * (q * sb) + 16 * (r * ssb) + 4 * ssb
+  | n101 = o + 4 * (q * so) + 16 * r + 8
+  | n102 = 4 * (r * ssb) + 2 * ssb
+  | n103 = 16 * (r * ssb) + 8 * ssb
+  | n104 = b + 4 * (q * sb) + 16 * (r * ssb) + 8 * ssb
+  | n105 = o + 4 * (q * so) + 16 * r + 12
+  | n106 = a + 4 * (q * sa) + 16 * r + 12
+  | n107 = 4 * (r * ssb) + 3 * ssb
+  | n108 = 16 * (r * ssb) + 12 * ssb
+  | n109 = b + 4 * (q * sb) + 16 * (r * ssb) + 12 * ssb
 
 end Sol.F32N

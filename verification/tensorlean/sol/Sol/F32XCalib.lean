@@ -25,17 +25,13 @@ def bodyRead : Stmt := stmt_of% (mutate (include_str "clamp_f32_css.ptx") 113 "%
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-theorem calib_op : F32.checkRun (runWith Sol.XAddcmulF32CSS.body vecTbl)
-    (N.vecW Sol.XClampF32CSS.vt) N.vecR N.vecB N.vecG = true := by
+theorem calib_op : (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).runs Sol.XAddcmulF32CSS.body (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).vec = true := by
   decide +kernel
-theorem calib_pack : F32.checkRun (runWith bodyPack vecTbl)
-    (N.vecW Sol.XClampF32CSS.vt) N.vecR N.vecB N.vecG = true := by
+theorem calib_pack : (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).runs bodyPack (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).vec = true := by
   decide +kernel
-theorem calib_tail : F32.checkRun (runWith bodyTail (tailTbl 2))
-    ((N.tailW Sol.XClampF32CSS.bt).take 2) (N.tailR.take 6) [] [] = true := by
+theorem calib_tail : (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).runs bodyTail ((kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).tailP 2) = true := by
   decide +kernel
-theorem calib_read : F32.checkRun (runWith bodyRead vecTbl)
-    (N.vecW Sol.XClampF32CSS.vt) N.vecR N.vecB N.vecG = true := by
+theorem calib_read : (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).runs bodyRead (kernel Sol.XClampF32CSS.bt Sol.XClampF32CSS.vt).vec = true := by
   decide +kernel
 
 end Sol.F32XCalib

@@ -13,22 +13,22 @@ def mutLane : Stmt := stmt_of% (mutate (include_str "neg_f32.ptx") 97 "[%rd27], 
 def mutWindow : Stmt := stmt_of% (mutate (include_str "neg_f32.ptx") 59 "%r18, %r17, 2" "%r18, %r17, 1") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
 def mutTail : Stmt := stmt_of% (mutate (include_str "neg_f32.ptx") 116 "neg.f32" "abs.f32") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
 
-#eval F32.checkRun (runWith Sol.UnNegF32.body vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG
-#eval F32.checkRun (runWith mutLane vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG
-#eval F32.checkRun (runWith mutWindow vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG
-#eval F32.checkRun (runWith mutTail (tailTbl 2)) ((tailW Sol.UnNegF32.ut).take 2) (tailR.take 2) [] []
-#eval F32.checkRun (runWith Sol.UnAbsF32.body vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG
+#eval (kernel Sol.UnNegF32.ut).runs Sol.UnNegF32.body (kernel Sol.UnNegF32.ut).vec
+#eval (kernel Sol.UnNegF32.ut).runs mutLane (kernel Sol.UnNegF32.ut).vec
+#eval (kernel Sol.UnNegF32.ut).runs mutWindow (kernel Sol.UnNegF32.ut).vec
+#eval (kernel Sol.UnNegF32.ut).runs mutTail ((kernel Sol.UnNegF32.ut).tailP 2)
+#eval (kernel Sol.UnNegF32.ut).runs Sol.UnAbsF32.body (kernel Sol.UnNegF32.ut).vec
 
 set_option maxRecDepth 100000 in
-theorem lane_vec : F32.checkRun (runWith mutLane vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG = true := by
+theorem lane_vec : (kernel Sol.UnNegF32.ut).runs mutLane (kernel Sol.UnNegF32.ut).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem window_vec : F32.checkRun (runWith mutWindow vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG = true := by
+theorem window_vec : (kernel Sol.UnNegF32.ut).runs mutWindow (kernel Sol.UnNegF32.ut).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem tail_two : F32.checkRun (runWith mutTail (tailTbl 2)) ((tailW Sol.UnNegF32.ut).take 2) (tailR.take 2) [] [] = true := by
+theorem tail_two : (kernel Sol.UnNegF32.ut).runs mutTail ((kernel Sol.UnNegF32.ut).tailP 2) = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem abs_as_neg : F32.checkRun (runWith Sol.UnAbsF32.body vecTbl) (vecW Sol.UnNegF32.ut) vecR vecB vecG = true := by
+theorem abs_as_neg : (kernel Sol.UnNegF32.ut).runs Sol.UnAbsF32.body (kernel Sol.UnNegF32.ut).vec = true := by
   decide
 end Sol.F32UCalib

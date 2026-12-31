@@ -25,6 +25,11 @@ theorem eval_var' {env : Var → Option ℤ} {z : ℤ} (v : Var) (h : env v = so
 theorem ev_mulLo' {t : ITy} {x y z : ℤ} (hz : x * y = z) (hx : Half t.width x) (hy : Half t.width y) (h : Half t.width z) :
     Fn2.eval (.ibin .mulLo t) x y = some z := by subst hz; exact ev_mulLo hx hy h
 
+/-- Widening to 64 bits, signed or not. -/
+theorem ev_cvt64 {s d : Bool} {x : ℤ} (hx : Half .w32 x) : Fn1.eval (.cvt s .w32 d .w64 .w64) x = some x := by
+  have : Half .w64 x := ⟨hx.1, by have := hx.2; simp only [Width.bits] at *; omega⟩
+  cases s <;> cases d <;> simp [Fn1.eval, emod_full hx, toSigned_half hx, emod_full this]
+
 theorem ev_shl' {t : ITy} {x c : ℤ} (hc : 0 ≤ c) (hk : c ≤ t.width.bits) (h : Half t.width (x * 2 ^ c.toNat)) :
     Fn2.eval (.shl t) x c = some (x * 2 ^ c.toNat) := by
   have := ev_shl (t := t) (x := x) c.toNat (by omega) h
@@ -64,14 +69,22 @@ theorem ev_round {x c : ℤ} (k : ℕ) (hk : k ≤ 64) (hc : c = 2 ^ 64 - 2 ^ k)
   rw [Int.toNat_natCast, hcn, key]
   push_cast; rfl
 
-/-- Masking a multiple of 16 with a number below 16 gives 0. -/
-theorem ev_low {x c : ℤ} (hc : 0 ≤ c ∧ c < 16) (hx : Full .w64 x) (h : x % 16 = 0) :
+/-- Masking a multiple of `2 ^ k` with a number below `2 ^ k` gives 0. -/
+theorem ev_low (k : ℕ) {x c : ℤ} (hk : k ≤ 32) (hc : 0 ≤ c ∧ c < 2 ^ k) (hx : Full .w64 x) (h : x % 2 ^ k = 0) :
     Fn2.eval (.ibin .and ⟨.b, .w64⟩) x c = some 0 := by
+  have hp : (2 : ℤ) ^ k ≤ 2 ^ 32 := pow_le_pow_right₀ (by norm_num) hk
   rw [ev_and_b hx ⟨hc.1, by simp only [Width.bits]; omega⟩]
-  have h0 : x.toNat % 2 ^ 4 = 0 := by omega
-  have h1 : (x.toNat &&& c.toNat) % 2 ^ 4 = 0 := by rw [Nat.and_mod_two_pow, h0, Nat.zero_and]
+  have h0 : x.toNat % 2 ^ k = 0 := by
+    have : ((x.toNat % 2 ^ k : ℕ) : ℤ) = 0 := by
+      push_cast; rw [Int.toNat_of_nonneg hx.1]; exact h
+    exact_mod_cast this
+  have h1 : (x.toNat &&& c.toNat) % 2 ^ k = 0 := by rw [Nat.and_mod_two_pow, h0, Nat.zero_and]
   have h2 : x.toNat &&& c.toNat ≤ c.toNat := Nat.and_le_right
-  congr 1; omega
+  have h3 : c.toNat < 2 ^ k := by
+    have : (c.toNat : ℤ) < ((2 ^ k : ℕ) : ℤ) := by push_cast; rw [Int.toNat_of_nonneg hc.1]; exact hc.2
+    exact_mod_cast this
+  rw [Nat.mod_eq_of_lt (h2.trans_lt h3)] at h1
+  simp [h1]
 
 /-- `x < -j` is false for `0 ≤ x`: the compiler's no-wrap test before `x + j`. -/
 theorem ev_ltneg {x c : ℤ} (hx : Half .w64 x) (hc : 2 ^ 63 ≤ c ∧ c < 2 ^ 64) :
@@ -212,6 +225,14 @@ theorem RowOk.of {t x e T W s span al k : ℤ} (hW : 1 ≤ W) (ht : 0 ≤ t) (ht
   obtain ⟨w, hw⟩ := Int.dvd_of_emod_eq_zero h
   exact Int.emod_eq_zero_of_dvd ⟨u + w * (t / W * v), by linear_combination (t / W * v) * hw⟩
 
+/-- Window `r` of `W` in a row whose elements are `s` apart. -/
+def StepOk (r W s : ℤ) : Prop := 0 ≤ s ∧ s < 2 ^ 31 ∧ 0 ≤ r * s ∧ r * s + s ≤ W * s
+
+theorem StepOk.of {t W s : ℤ} (hW : 1 ≤ W) (ht : 0 ≤ t) (hs : 0 ≤ s) (hs1 : s < 2 ^ 31) : StepOk (t % W) W s :=
+  have h1 := Int.emod_lt_of_pos t (by omega : 0 < W)
+  ⟨hs, hs1, mul_nonneg (Int.emod_nonneg _ (by omega)) hs, by
+    have := mul_le_mul_of_nonneg_right (by omega : t % W + 1 ≤ W) hs; linarith⟩
+
 /-- `t`, `r` and `q` as the kernel computes them. -/
 theorem ThreadOk.eval {env : Var → Option ℤ} {cx tid q r n W T : ℤ} (h : ThreadOk cx tid q r n W T) (off : ℕ)
     (h1 : env (.sreg .ctaidX) = some cx) (h2 : env .tid = some tid) (h3 : env (.param off .w32) = some W) :
@@ -279,7 +300,9 @@ elab "node " h:ident "[" es:term,* "]" : tactic => withMainContext do
                                   all_goals first | rfl | omega | (simp; done) | (split_ifs <;> first | rfl | omega | (simp; done)))))
   else if op == ``Fn2.pbin then evalTactic (← `(tactic| (split_ifs <;> simp [Fn2.eval])))
   else if ib == ``IBin.and then
-    if lit < 16 then evalTactic (← `(tactic| exact ev_low (by norm_num) (by node_bnd) (by omega)))
+    if lit < 16 then
+      let k := Syntax.mkNumLit (toString (lit.toNat.log2 + 1))
+      evalTactic (← `(tactic| exact ev_low $k (by norm_num) (by norm_num) (by node_bnd) (by norm_num; omega)))
     else
       let k := Syntax.mkNumLit (toString (2 ^ 64 - lit.toNat).log2)
       evalTactic (← `(tactic| exact (ev_round $k (by norm_num) (by norm_num) (by node_bnd)).trans (congrArg some (by norm_num; omega))))
@@ -290,7 +313,7 @@ elab "node " h:ident "[" es:term,* "]" : tactic => withMainContext do
         `(ev_shl' (by norm_num) (by simp only [Width.bits]; norm_num) (by (try simp only [Int.reduceToNat, Int.reducePow]) <;> node_bnd))
       else if op == ``Fn2.shr then `(ev_shr' (by norm_num) (by simp only [Width.bits]; norm_num) (by node_bnd))
       else if op == ``Fn2.mulWide then `(ev_mulWide32 rfl (by node_bnd) (by node_bnd) (by node_bnd))
-      else if op == ``Fn1.cvt then `(ev_cvt_s32_s64 (by node_bnd))
+      else if op == ``Fn1.cvt then `(ev_cvt64 (by node_bnd))
       else if ib == ``IBin.add then `(ev_add (by node_bnd) (by node_bnd) (by node_bnd))
       else if ib == ``IBin.sub then `(ev_sub (by node_bnd) (by node_bnd) (by node_bnd))
       else if ib == ``IBin.div then `(ev_div (by node_bnd) (by node_bnd) (by omega))
@@ -323,7 +346,7 @@ macro_rules
       let e := mkIdentFrom n (.mkSimple ("e" ++ n.getId.toString.drop 1))
       `(command| theorem $e ($h : $facts) : SymTerm.eval $env $n = some $t := by
           have bounds := $h
-          simp only [$(mkIdent `Facts):ident, ThreadOk, RowOk] at bounds
+          simp only [$(mkIdent `Facts):ident, ThreadOk, RowOk, StepOk] at bounds
           node $h [])
     return mkNullNode cmds
 end

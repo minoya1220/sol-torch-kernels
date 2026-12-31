@@ -15,20 +15,20 @@ def mutSwap : Stmt := stmt_of% (mutate (include_str "where_bf16.ptx") 173 "%rs51
 def mutTail : Stmt := stmt_of% (mutate (include_str "where_bf16.ptx") 209 "%rs17, [%rd10]" "%rs17, [%rd10+1]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 def mutChoice : Stmt := stmt_of% (mutate (include_str "where_bf16.ptx") 211 "%rd31, %rd12, %rd11, %p10" "%rd31, %rd11, %rd12, %p10") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 
-#eval F32.checkRun (runWith Sol.T16WBody.whrB vecTbl) vecW vecR vecB vecG
-#eval F32.checkRun (runWith mutByte vecTbl) vecW vecR vecB vecG
-#eval F32.checkRun (runWith mutSwap vecTbl) vecW vecR vecB vecG
-#eval F32.checkRun (runWith mutTail (tailTbl 1)) (tailW.take 1) (tailR.take 3) [] (tailG.take 1)
-#eval F32.checkRun (runWith mutChoice (tailTbl 1)) (tailW.take 1) (tailR.take 3) [] (tailG.take 1)
+#eval kernel.runs Sol.T16WBody.whrB kernel.vec
+#eval kernel.runs mutByte kernel.vec
+#eval kernel.runs mutSwap kernel.vec
+#eval kernel.runs mutTail (kernel.tailP 1)
+#eval kernel.runs mutChoice (kernel.tailP 1)
 
 set_option maxRecDepth 100000 in
-theorem byte_vec : F32.checkRun (runWith mutByte vecTbl) vecW vecR vecB vecG = true := by decide
+theorem byte_vec : kernel.runs mutByte kernel.vec = true := by decide
 set_option maxRecDepth 100000 in
-theorem swap_vec : F32.checkRun (runWith mutSwap vecTbl) vecW vecR vecB vecG = true := by decide
+theorem swap_vec : kernel.runs mutSwap kernel.vec = true := by decide
 set_option maxRecDepth 100000 in
-theorem tail_byte : F32.checkRun (runWith mutTail (tailTbl 1)) (tailW.take 1) (tailR.take 3) [] (tailG.take 1) = true := by
+theorem tail_byte : kernel.runs mutTail (kernel.tailP 1) = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem tail_choice : F32.checkRun (runWith mutChoice (tailTbl 1)) (tailW.take 1) (tailR.take 3) [] (tailG.take 1) = true := by
+theorem tail_choice : kernel.runs mutChoice (kernel.tailP 1) = true := by
   decide
 end Sol.T16WCalib

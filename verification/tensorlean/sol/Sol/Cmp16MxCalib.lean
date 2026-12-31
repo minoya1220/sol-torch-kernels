@@ -21,11 +21,11 @@ def bodyTail : Stmt := stmt_of% (mutate (include_str "cmp_eq_bf16_cs.ptx") 184 "
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-theorem calib_op : checkRun (runWith Sol.Cmp16MxBody.eq vecTbl) (N.vecW cNe) N.vecR N.vecB N.vecG = true := by
+theorem calib_op : (kernel cNe).runs Sol.Cmp16MxBody.eq (kernel cNe).vec = true := by
   decide +kernel
-theorem calib_pack : checkRun (runWith bodyPack vecTbl) (N.vecW cEq) N.vecR N.vecB N.vecG = true := by
+theorem calib_pack : (kernel cEq).runs bodyPack (kernel cEq).vec = true := by
   decide +kernel
-theorem calib_tail : checkRun (runWith bodyTail (tailTbl 2)) ((N.tailW cEq).take 2) (N.tailR.take 4) [] [] = true := by
+theorem calib_tail : (kernel cEq).runs bodyTail ((kernel cEq).tailP 2) = true := by
   decide +kernel
 
 end Sol.Cmp16MxCalib

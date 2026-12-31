@@ -84,8 +84,8 @@ theorem binop_f32_symbolic (hP : PathsOk bd ut) (hU : BCongr 𝕜 ut)
         ∀ u, (tailSpec ut ((SH c i).A + 16 * (SH c i).r + 4 * (j : ℤ))
             ((SH c i).B + 16 * (SH c i).r + 4 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w32 u v) ∧
     (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
-  obtain ⟨hvec, htail, hframe⟩ := Split.cells hP.check (by split_sizes) hL.loaded rfl (by simp [kernel, params]) hL.W1
-    (by have := hL.W2; omega) (by simp [kernel, params]) hL.T1 hL.so0 hL.o0 hL.rows (fun c i => ok hL M₀ c i) hdisj hle8 hfit regs hrun hfin
+  obtain ⟨hvec, htail, hframe⟩ :=
+    (split_cells% hP.check hL (ok hL M₀)) hdisj hle8 hfit regs hrun hfin
   refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj => ?_, hframe⟩ <;>
     (have h := facts hL c i ht; have henv := hL.loaded.env c i; have hf := h; simp only [Facts, ThreadOk, RowOk] at hf
      simp only [Sh.P, Sh.A, Sh.B, Sh.q, Sh.r, Sh.t, shape] at hn hj ⊢)
@@ -94,13 +94,13 @@ theorem binop_f32_symbolic (hP : PathsOk bd ut) (hU : BCongr 𝕜 ut)
     generalize (256 * (c.val : ℤ) + i.val) / W = q at *
     generalize (256 * (c.val : ℤ) + i.val) % W = r at *
     interval_cases j <;> (simp only [vecSpec, elem64]; repeat first | rw [ite_eq_left (by omega)] | rw [ite_eq_right (by omega)]) <;>
-      (apply hU <;> same_val henv h)
+      (apply hU <;> same_val henv h [])
   · have hj4 : j < 4 := by omega
     obtain ⟨v, hrd, hag⟩ := htail c i ht hn j hj4 hj
     refine ⟨v, hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
     generalize (256 * (c.val : ℤ) + i.val) / W = q at *
     generalize (256 * (c.val : ℤ) + i.val) % W = r at *
-    interval_cases j <;> (apply hU <;> same_val henv h)
+    interval_cases j <;> (apply hU <;> same_val henv h [])
 
 /-- **Every element of every row.** With `R` rows of `n ≤ 4 W` elements, `T = R W` working
 threads and enough CTAs (`R W ≤ 256 G`), element `k` of row `q` ends in the 32-bit output cell

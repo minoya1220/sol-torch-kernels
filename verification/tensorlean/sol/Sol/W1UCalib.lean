@@ -12,15 +12,15 @@ namespace Sol.W1UCalib
 def negStore : Stmt := stmt_of% (mutate (include_str "neg_f32_v1.ptx") 70 "[%rd11], %r19" "[%rd11+4], %r19") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
 def negRead : Stmt := stmt_of% (mutate (include_str "neg_f32_v1.ptx") 65 "%r18, [%rd8]" "%r18, [%rd8+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
 
-#eval F32.checkRun (V1U.runWith Sol.W1NegF32.body V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] []
-#eval F32.checkRun (V1U.runWith negStore V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] []
-#eval F32.checkRun (V1U.runWith negRead V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] []
-#eval F32.checkRun (V1U.runWith Sol.W1AbsF32.body V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] []
+#eval (V1U.kernel Sol.W1NegF32.u).runs Sol.W1NegF32.body (V1U.kernel Sol.W1NegF32.u).vec
+#eval (V1U.kernel Sol.W1NegF32.u).runs negStore (V1U.kernel Sol.W1NegF32.u).vec
+#eval (V1U.kernel Sol.W1NegF32.u).runs negRead (V1U.kernel Sol.W1NegF32.u).vec
+#eval (V1U.kernel Sol.W1NegF32.u).runs Sol.W1AbsF32.body (V1U.kernel Sol.W1NegF32.u).vec
 
-theorem neg_store : F32.checkRun (V1U.runWith negStore V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] [] = true := by
+theorem neg_store : (V1U.kernel Sol.W1NegF32.u).runs negStore (V1U.kernel Sol.W1NegF32.u).vec = true := by
   decide
-theorem neg_read : F32.checkRun (V1U.runWith negRead V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] [] = true := by
+theorem neg_read : (V1U.kernel Sol.W1NegF32.u).runs negRead (V1U.kernel Sol.W1NegF32.u).vec = true := by
   decide
-theorem abs_as_neg : F32.checkRun (V1U.runWith Sol.W1AbsF32.body V1U.workTbl) (V1U.N.workW Sol.W1NegF32.u) V1U.N.workR [] [] = true := by
+theorem abs_as_neg : (V1U.kernel Sol.W1NegF32.u).runs Sol.W1AbsF32.body (V1U.kernel Sol.W1NegF32.u).vec = true := by
   decide
 end Sol.W1UCalib

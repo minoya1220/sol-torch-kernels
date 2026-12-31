@@ -1,6 +1,7 @@
 import Sol.AddConc
 import Sol.PathExec
 import Sol.NodeEval
+import Sol.NzDiv2
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.Summary
 
@@ -113,18 +114,19 @@ structure Split where
   vec : Path
   tail : Path
   gs : List SymTerm
-  /-- Reads and leftover guards per tail element. -/
+  /-- Reads per tail element. -/
   rds : ℕ := 0
-  grds : ℕ := 0
+  /-- A second divisor without a zero test: the first outer size, for kernels with two outer dimensions. -/
+  offS : ℕ := offW
 
-def Split.rm (k : Split) : SymTerm → SymTerm := nzRewrite k.offW
+def Split.rm (k : Split) : SymTerm → SymTerm := nzRewrite2 k.offW k.offS
 def Split.exit (k : Split) : Path := { tbl := [(noWindow k.offT, true)] }
 
-/-- The path for a tail of `m` elements. -/
+/-- The path for a tail of `m` elements. A leftover guard `tail.G[j]` belongs to element `j`. -/
 def Split.tailP (k : Split) (m : ℕ) : Path :=
   { k.tail with
     tbl := k.tail.tbl ++ k.gs.mapIdx fun j g => (g, decide (m ≤ j))
-    W := k.tail.W.take m, R := k.tail.R.take (k.rds * m), G := k.tail.G.take (k.grds * m) }
+    W := k.tail.W.take m, R := k.tail.R.take (k.rds * m), G := k.tail.G.take m }
 
 /-- The path of thread `t` with window `r`, for `T` windows and rows of `n` elements. -/
 def Split.path (k : Split) (t r n T : ℤ) : Path :=

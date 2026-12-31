@@ -1,94 +1,98 @@
-import Sol.F32WEvalGen
-
-/-! # Address facts for the fp32 `where` kernel's condition
-
-The condition's addresses are its own (one byte per element, row stride `sc` bytes); the other address
-and guard terms are the two-input kernel's (`F32WEvalGen.lean`). -/
-
+import Sol.F32WPaths
+import Sol.NodeEval
 open PtxSem.Semantics PtxSem.Symbolic
 
+/-!
+# Values of the integer terms, for symbolic shapes
+
+`Facts` is what a thread with a window needs. Each line of the table gives one term's value: the rows' first
+bytes, the tests that choose the path, and every address that the thread reads or writes.
+-/
+
 namespace Sol.F32W
-open Sol.F32 (Sh Sh.t Sh.q Sh.r Sh.P Sh.A Sh.B PreT PreW envI qW rFacts ptrFacts add64 addc64)
-open Sol.IntEval
+open Sol.F32W.N IntEval
 
-macro "bndw" : tactic => `(tactic| (refine ⟨?_, ?_⟩ <;> (try simp only [Width.bits]) <;> (try norm_num) <;> omega))
+variable {cx tid q r Q c x y o n W T p44 sc sx sy so : ℤ}
 
-/-- The start of the condition's row. -/
-def ShW.Cr (S : ShW) : ℤ := S.c + S.xy.q * S.sc
+/-- Bounds and alignment for thread `256 cx + tid`, with window `r` of row `q`, and for each array's row. -/
+def Facts (cx tid q r Q c x y o n W T sc sx sy so : ℤ) : Prop :=
+  ThreadOk cx tid q r n W T ∧ RowOk o 4 q Q so (16 * W) 16 ∧ RowOk c 1 q Q sc (16 * W) 4 ∧
+    RowOk x 4 q Q sx (16 * W) 16 ∧ RowOk y 4 q Q sy (16 * W) 16
 
-/-- The condition's launch facts, for one thread's shape. -/
-structure PreC (S : ShW) : Prop where
-  sc0 : 0 ≤ S.sc
-  sc1 : S.sc < 2 ^ 31
-  qc : S.xy.q * S.sc < 2 ^ 31
-  c0 : 0 ≤ S.c
-  c16 : S.c % 16 = 0
-  sc4 : S.sc % 4 = 0
-  cEnd : S.c + S.xy.q * S.sc + 16 * S.W + 64 < 2 ^ 62
+local notation "ENV" => Params.env (params c x y o n W T p44 sc sx sy so) cx tid
+local notation "FACTS" => Facts cx tid q r Q c x y o n W T sc sx sy so
 
-theorem e48 {S : ShW} (h : PreT S.xy) (hc : PreC S) : N.n48.eval (envIW S) = some (S.xy.q * S.sc) := by
-  have hq := qW h; have := h.t1; have := hc.sc0; have := hc.sc1; have := hc.qc
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have e26' := e26 h
-  rw [show N.n48 = .app2 (.mulWide ⟨.s, .w32⟩) N.n26 (.var (.param 48 .w32)) from rfl,
-    eval_app2 e26' (by rw [eval_var]; rfl), ev_mulWide32 rfl (by bndw) (by bndw) (by bndw)]
+theorem e4 (h : FACTS) : n4.eval ENV = some (256 * cx + tid) := (h.1.eval 36 rfl rfl rfl).1
+theorem e14 (h : FACTS) : n14.eval ENV = some r := (h.1.eval 36 rfl rfl rfl).2.1
+theorem e26 (h : FACTS) : n26.eval ENV = some q := (h.1.eval 36 rfl rfl rfl).2.2
 
-theorem e49 {S : ShW} (h : PreT S.xy) (hc : PreC S) : N.n49.eval (envIW S) = some S.Cr := by
-  have hq := qW h
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have := hc.cEnd; have := hc.c0; have := h.W1; have hW : S.xy.W = S.W := rfl
-  rw [show N.n49 = .app2 (.ibin .add ⟨.s, .w64⟩) (.var (.param 0 .w64)) N.n48 from rfl,
-    eval_app2 (by rw [eval_var]; rfl) (e48 h hc), ev_add (by bndw) (by bndw) (by bndw)]
-  rfl
-
-theorem e50 {S : ShW} (h : PreW S.xy) (hc : PreC S) : N.n50.eval (envIW S) = some (S.Cr + 4 * S.xy.r) := by
-  have hq := qW h.toPreT; have hr := rFacts h
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have := hc.cEnd; have := hc.c0; have := h.W1; have hW : S.xy.W = S.W := rfl
-  have hW : S.xy.W = S.W := rfl
-  exact add64 rfl (e49 h.toPreT hc) (e39 h) (by unfold ShW.Cr; omega) (by omega) (by unfold ShW.Cr; omega)
-
-theorem e99 {S : ShW} (h : PreW S.xy) (hc : PreC S) : N.n99.eval (envIW S) = some (S.Cr + 4 * S.xy.r + 1) := by
-  have hq := qW h.toPreT; have hr := rFacts h
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have := hc.cEnd; have := hc.c0; have hW : S.xy.W = S.W := rfl
-  exact addc64 rfl (e50 h hc) (by unfold ShW.Cr; omega) (by norm_num) (by unfold ShW.Cr; omega)
-
-theorem e103 {S : ShW} (h : PreW S.xy) (hc : PreC S) : N.n103.eval (envIW S) = some (S.Cr + 4 * S.xy.r + 2) := by
-  have hq := qW h.toPreT; have hr := rFacts h
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have := hc.cEnd; have := hc.c0; have hW : S.xy.W = S.W := rfl
-  exact addc64 rfl (e50 h hc) (by unfold ShW.Cr; omega) (by norm_num) (by unfold ShW.Cr; omega)
-
-theorem e105 {S : ShW} (h : PreW S.xy) (hc : PreC S) : N.n105.eval (envIW S) = some (S.Cr + 4 * S.xy.r + 3) := by
-  have hq := qW h.toPreT; have hr := rFacts h
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have := hc.cEnd; have := hc.c0; have hW : S.xy.W = S.W := rfl
-  exact addc64 rfl (e50 h hc) (by unfold ShW.Cr; omega) (by norm_num) (by unfold ShW.Cr; omega)
-
-theorem nat_and_3 {x : ℕ} (h : x % 4 = 0) : x &&& 3 = 0 := by
-  have h1 : (x &&& 3) % 2 ^ 2 = 0 := by
-    rw [Nat.and_mod_two_pow]; norm_num [h]
-  have h2 : x &&& 3 ≤ 3 := Nat.and_le_right
-  omega
-
-/-- The condition's word is 4-byte aligned in a full window: the misaligned branch is not taken. -/
-theorem e53 {S : ShW} (h : PreW S.xy) (hc : PreC S) : N.n53.eval (envIW S) = some 0 := by
-  have hq := qW h.toPreT; have hr := rFacts h
-  have hqs : 0 ≤ S.xy.q * S.sc := Int.mul_nonneg hq.1 hc.sc0
-  have := hc.cEnd; have := hc.c0; have := hc.c16; have hW : S.xy.W = S.W := rfl
-  have m : (S.xy.q * S.sc) % 4 = 0 := by
-    obtain ⟨k, hk⟩ : (4 : ℤ) ∣ S.sc := Int.dvd_of_emod_eq_zero hc.sc4
-    rw [hk, show S.xy.q * (4 * k) = 4 * (S.xy.q * k) by ring]; simp
-  have hx0 : 0 ≤ S.Cr + 4 * S.xy.r := by unfold ShW.Cr; omega
-  have hx4 : (S.Cr + 4 * S.xy.r).toNat % 4 = 0 := by unfold ShW.Cr; omega
-  have hx1 : S.Cr + 4 * S.xy.r < 2 ^ 62 := by unfold ShW.Cr; omega
-  have hM : N.n52.eval (envIW S) = some 0 := by
-    rw [show N.n52 = .app2 (.ibin .and ⟨.b, .w64⟩) N.n50 (.const 3) from rfl,
-      eval_app2 (e50 h hc) (eval_const _), ev_and_b (by bndw) (by bndw)]
-    rw [show (3 : ℤ).toNat = 3 from rfl, nat_and_3 hx4]; rfl
-  rw [show N.n53 = .app2 (.setp .ne ⟨.b, .w64⟩) N.n52 (.const 0) from rfl, eval_app2 hM (eval_const _),
-    ev_setp (by bndw) (by bndw)]
-  simp [Cmp.eval]
+node_values (h : FACTS) in ENV
+  | n6 = if T ≤ 256 * cx + tid then 1 else 0
+  | n16 = 4 * r
+  | n17 = 4 * r
+  | n28 = q * so
+  | n30 = 4 * (q * so)
+  | n31 = o + 4 * (q * so)
+  | n32 = (o + 4 * (q * so)) / 4
+  | n34 = 0
+  | n35 = (o + 4 * (q * so)) / 4
+  | n37 = (o + 4 * (q * so)) / 4
+  | n38 = 0
+  | n39 = 4 * r
+  | n40 = 0
+  | n41 = 4 * r + 4
+  | n43 = n
+  | n44 = if n < 4 * r + 4 then 1 else 0
+  | n45 = if n < 4 * r + 4 then 1 else 0
+  | n48 = q * sc
+  | n49 = c + q * sc
+  | n50 = c + q * sc + 4 * r
+  | n52 = 0
+  | n53 = 0
+  | n56 = q * sx
+  | n57 = 4 * (q * sx)
+  | n58 = x + 4 * (q * sx)
+  | n59 = 16 * r
+  | n60 = x + 4 * (q * sx) + 16 * r
+  | n62 = 0
+  | n63 = 0
+  | n66 = q * sy
+  | n67 = 4 * (q * sy)
+  | n68 = y + 4 * (q * sy)
+  | n69 = y + 4 * (q * sy) + 16 * r
+  | n70 = 0
+  | n71 = 0
+  | n72 = o + 4 * (q * so) + 16 * r
+  | n73 = o + 4 * (q * so) + 16 * r + 12
+  | n75 = o + 4 * (q * so) + 16 * r
+  | n76 = o + 4 * (q * so) + 16 * r + 4
+  | n77 = o + 4 * (q * so) + 16 * r + 8
+  | n78 = o + 4 * (q * so) + 16 * r + 12
+  | n79 = x + 4 * (q * sx) + 16 * r + 8
+  | n80 = y + 4 * (q * sy) + 16 * r + 8
+  | n81 = if n ≤ 4 * r then 1 else 0
+  | n82 = if n ≤ 4 * r then 1 else 0
+  | n84 = 0
+  | n85 = 4 * r + 1
+  | n86 = if n ≤ 4 * r + 1 then 1 else 0
+  | n87 = if n ≤ 4 * r + 1 then 1 else 0
+  | n89 = 0
+  | n90 = 4 * r + 2
+  | n91 = if n ≤ 4 * r + 2 then 1 else 0
+  | n92 = if n ≤ 4 * r + 2 then 1 else 0
+  | n94 = 0
+  | n95 = 4 * r + 3
+  | n96 = if n ≤ 4 * r + 3 then 1 else 0
+  | n97 = if n ≤ 4 * r + 3 then 1 else 0
+  | n98 = o + 4 * (q * so) + 16 * r + 4
+  | n99 = c + q * sc + 4 * r + 1
+  | n100 = x + 4 * (q * sx) + 16 * r + 4
+  | n101 = y + 4 * (q * sy) + 16 * r + 4
+  | n102 = o + 4 * (q * so) + 16 * r + 8
+  | n103 = c + q * sc + 4 * r + 2
+  | n104 = o + 4 * (q * so) + 16 * r + 12
+  | n105 = c + q * sc + 4 * r + 3
+  | n106 = x + 4 * (q * sx) + 16 * r + 12
+  | n107 = y + 4 * (q * sy) + 16 * r + 12
 
 end Sol.F32W

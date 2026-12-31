@@ -23,14 +23,11 @@ def bodyAdd : Stmt := stmt_of% (mutate (include_str "lerp_bf16.ptx") 161 "sub.rn
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-theorem calib_sub : checkRun (runWith bodySub vecTbl)
-    (N.vecW Sol.TernAddcdivBF16.ut Sol.TernAddcdivBF16.vt) N.vecR N.vecB N.vecG = true := by
+theorem calib_sub : (kernel Sol.TernAddcdivBF16.ut Sol.TernAddcdivBF16.vt).runs bodySub (kernel Sol.TernAddcdivBF16.ut Sol.TernAddcdivBF16.vt).vec = true := by
   decide +kernel
-theorem calib_add : checkRun (runWith bodyAdd vecTbl)
-    (N.vecW Sol.TernLerpBF16.ut Sol.TernLerpBF16.vt) N.vecR N.vecB N.vecG = true := by
+theorem calib_add : (kernel Sol.TernLerpBF16.ut Sol.TernLerpBF16.vt).runs bodyAdd (kernel Sol.TernLerpBF16.ut Sol.TernLerpBF16.vt).vec = true := by
   decide +kernel
-theorem calib_op : checkRun (runWith Sol.TernLerpBF16.body vecTbl)
-    (N.vecW Sol.TernAddcdivBF16.ut Sol.TernAddcdivBF16.vt) N.vecR N.vecB N.vecG = true := by
+theorem calib_op : (kernel Sol.TernAddcdivBF16.ut Sol.TernAddcdivBF16.vt).runs Sol.TernLerpBF16.body (kernel Sol.TernAddcdivBF16.ut Sol.TernAddcdivBF16.vt).vec = true := by
   decide +kernel
 
 end Sol.MixAddCalib

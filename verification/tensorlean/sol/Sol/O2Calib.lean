@@ -14,15 +14,15 @@ def addTail : Stmt := stmt_of% (mutate (include_str "add_f32_o2.ptx") 157 "[%rd1
 
 set_option maxRecDepth 100000
 
-#eval F32.checkRun (F32O.runWith Sol.O2AddF32.body F32O.vecTbl) (F32O.N.vecW Sol.O2AddF32.ut) F32O.N.vecR F32O.N.vecB F32O.N.vecG
-#eval F32.checkRun (F32O.runWith addStride F32O.vecTbl) (F32O.N.vecW Sol.O2AddF32.ut) F32O.N.vecR F32O.N.vecB F32O.N.vecG
-#eval F32.checkRun (F32O.runWith addTail (F32O.tailTbl 2)) ((F32O.N.tailW Sol.O2AddF32.ut).take 2) (F32O.N.tailR.take 4) [] []
-#eval F32.checkRun (F32O.runWith Sol.O2SubF32.body F32O.vecTbl) (F32O.N.vecW Sol.O2AddF32.ut) F32O.N.vecR F32O.N.vecB F32O.N.vecG
+#eval (F32O.kernel Sol.O2AddF32.ut).runs Sol.O2AddF32.body (F32O.kernel Sol.O2AddF32.ut).vec
+#eval (F32O.kernel Sol.O2AddF32.ut).runs addStride (F32O.kernel Sol.O2AddF32.ut).vec
+#eval (F32O.kernel Sol.O2AddF32.ut).runs addTail ((F32O.kernel Sol.O2AddF32.ut).tailP 2)
+#eval (F32O.kernel Sol.O2AddF32.ut).runs Sol.O2SubF32.body (F32O.kernel Sol.O2AddF32.ut).vec
 
-theorem add_stride : F32.checkRun (F32O.runWith addStride F32O.vecTbl) (F32O.N.vecW Sol.O2AddF32.ut) F32O.N.vecR F32O.N.vecB F32O.N.vecG = true := by
+theorem add_stride : (F32O.kernel Sol.O2AddF32.ut).runs addStride (F32O.kernel Sol.O2AddF32.ut).vec = true := by
   decide
-theorem add_tail : F32.checkRun (F32O.runWith addTail (F32O.tailTbl 2)) ((F32O.N.tailW Sol.O2AddF32.ut).take 2) (F32O.N.tailR.take 4) [] [] = true := by
+theorem add_tail : (F32O.kernel Sol.O2AddF32.ut).runs addTail ((F32O.kernel Sol.O2AddF32.ut).tailP 2) = true := by
   decide
-theorem sub_as_add : F32.checkRun (F32O.runWith Sol.O2SubF32.body F32O.vecTbl) (F32O.N.vecW Sol.O2AddF32.ut) F32O.N.vecR F32O.N.vecB F32O.N.vecG = true := by
+theorem sub_as_add : (F32O.kernel Sol.O2AddF32.ut).runs Sol.O2SubF32.body (F32O.kernel Sol.O2AddF32.ut).vec = true := by
   decide
 end Sol.O2Calib

@@ -1,93 +1,95 @@
-import Sol.F32QNodes
+import Sol.F32QPaths
+import Sol.NodeEval2
 import Sol.F32OEval
-
-/-! # Address facts for the fp32 one-input kernel with two outer dimensions
-
-The one-input kernel computes its addresses with the same instructions as the two-input kernel with two
-outer dimensions (`F32OEval.lean`), on its own parameter offsets. Each of its address and guard terms,
-valued at its offsets (`envIQ`), evaluates exactly like the two-input kernel's term for the same
-quantity under `envIO` (`rfl`), so the two-input kernel's lemmas, row starts included, carry over. The
-second input's fields of the shape are unused here. -/
-
 open PtxSem.Semantics PtxSem.Symbolic
 
+/-!
+# Values of the integer terms, for symbolic shapes
+
+`Facts` is what a thread with a window needs. Each line of the table gives one term's value: the rows' first
+bytes, the tests that choose the path, and every address that the thread reads or writes.
+-/
+
 namespace Sol.F32Q
-open Sol.F32 (Sh Sh.t Sh.q Sh.r Sh.P Sh.A Sh.B PreT PreW)
-open Sol.F32O (Ext envIO off OkO PreWO)
+open Sol.F32Q.N IntEval
+open Sol.F32O (off)
 
-/-- The kernel's integer valuation: parameters at its own offsets. -/
-def envIQ (s : Sh) (x : Ext) : Var → Option ℤ
-  | .tid => some s.tid
-  | .sreg .ctaidX => some s.cx
-  | .param 0 .w64 => some x.a0
-  | .param 8 .w64 => some s.o
-  | .param 16 .w32 => some s.n
-  | .param 20 .w32 => some s.W
-  | .param 24 .w32 => some s.T
-  | .param 28 .w32 => some x.S0
-  | .param 36 .w32 => some x.sa0
-  | .param 40 .w32 => some x.sa1
-  | .param 44 .w32 => some s.so
-  | .param 48 .w32 => some x.so1
-  | _ => none
+variable {cx tid q r Q a o n W T S0 S1 sa0 sa1 so so1 : ℤ}
 
-theorem t6 (s : Sh) (x : Ext) : N.n6.eval (envIQ s x) = F32O.N.n6.eval (envIO s x) := rfl
-theorem t53 (s : Sh) (x : Ext) : N.n53.eval (envIQ s x) = F32O.N.n53.eval (envIO s x) := rfl
-theorem t62 (s : Sh) (x : Ext) : N.n62.eval (envIQ s x) = F32O.N.n62.eval (envIO s x) := rfl
-theorem t65 (s : Sh) (x : Ext) : N.n65.eval (envIQ s x) = F32O.N.n65.eval (envIO s x) := rfl
-theorem t66 (s : Sh) (x : Ext) : N.n66.eval (envIQ s x) = F32O.N.n76.eval (envIO s x) := rfl
-theorem t69 (s : Sh) (x : Ext) : N.n69.eval (envIQ s x) = F32O.N.n79.eval (envIO s x) := rfl
-theorem t70 (s : Sh) (x : Ext) : N.n70.eval (envIQ s x) = F32O.N.n80.eval (envIO s x) := rfl
-theorem t71 (s : Sh) (x : Ext) : N.n71.eval (envIQ s x) = F32O.N.n81.eval (envIO s x) := rfl
-theorem t72 (s : Sh) (x : Ext) : N.n72.eval (envIQ s x) = F32O.N.n82.eval (envIO s x) := rfl
-theorem t73 (s : Sh) (x : Ext) : N.n73.eval (envIQ s x) = F32O.N.n83.eval (envIO s x) := rfl
-theorem t75 (s : Sh) (x : Ext) : N.n75.eval (envIQ s x) = F32O.N.n86.eval (envIO s x) := rfl
-theorem t80 (s : Sh) (x : Ext) : N.n80.eval (envIQ s x) = F32O.N.n91.eval (envIO s x) := rfl
-theorem t85 (s : Sh) (x : Ext) : N.n85.eval (envIQ s x) = F32O.N.n96.eval (envIO s x) := rfl
-theorem t91 (s : Sh) (x : Ext) : N.n91.eval (envIQ s x) = F32O.N.n102.eval (envIO s x) := rfl
-theorem t92 (s : Sh) (x : Ext) : N.n92.eval (envIQ s x) = F32O.N.n103.eval (envIO s x) := rfl
-theorem t93 (s : Sh) (x : Ext) : N.n93.eval (envIQ s x) = F32O.N.n104.eval (envIO s x) := rfl
-theorem t94 (s : Sh) (x : Ext) : N.n94.eval (envIQ s x) = F32O.N.n106.eval (envIO s x) := rfl
-theorem t95 (s : Sh) (x : Ext) : N.n95.eval (envIQ s x) = F32O.N.n107.eval (envIO s x) := rfl
-theorem t96 (s : Sh) (x : Ext) : N.n96.eval (envIQ s x) = F32O.N.n108.eval (envIO s x) := rfl
+/-- Bounds and alignment for thread `256 cx + tid`, with window `r` of row `q`, and for each array's row. -/
+def Facts (cx tid q r Q a o n W T S0 S1 sa0 sa1 so so1 : ℤ) : Prop :=
+  ThreadOk cx tid q r n W T ∧ RowOk o 4 q Q so (16 * W) 16 ∧
+    (0 ≤ a ∧ 0 ≤ off S0 sa0 sa1 q ∧ off S0 sa0 sa1 q ≤ ((S0 - 1) * sa0 + Q / S0 * sa1) ∧
+    ((S0 - 1) * sa0 + Q / S0 * sa1) < 2 ^ 31 ∧ a + 4 * ((S0 - 1) * sa0 + Q / S0 * sa1) + 16 * W + 64 < 2 ^ 62 ∧
+    (a + 4 * off S0 sa0 sa1 q) % 16 = 0) ∧ 1 ≤ S0 ∧ S0 < 2 ^ 31 ∧ so1 = S0 * so ∧ 0 ≤ sa0 ∧ sa0 < 2 ^ 31 ∧ 0 ≤ sa1 ∧
+    sa1 < 2 ^ 31 ∧ 0 ≤ so ∧ so < 2 ^ 31 ∧ 0 ≤ so1 ∧ so1 < 2 ^ 31
 
-theorem e6 {s : Sh} {x : Ext} (h : PreT s) : N.n6.eval (envIQ s x) = some (if s.T ≤ s.t then 1 else 0) :=
-  (t6 s x).trans (F32O.e6 h)
-theorem e53 {s : Sh} {x : Ext} (h : PreWO s x) : N.n53.eval (envIQ s x) = some (if s.n < 4 * s.r + 4 then 1 else 0) :=
-  (t53 s x).trans (F32O.e53 h)
-theorem e62 {s : Sh} {x : Ext} (h : PreWO s x) : N.n62.eval (envIQ s x) = some (s.A + 16 * s.r) :=
-  (t62 s x).trans (F32O.e62 h)
-theorem e65 {s : Sh} {x : Ext} (h : PreWO s x) : N.n65.eval (envIQ s x) = some 0 :=
-  (t65 s x).trans (F32O.e65 h)
-theorem e66 {s : Sh} {x : Ext} (h : PreWO s x) : N.n66.eval (envIQ s x) = some (s.P + 16 * s.r) :=
-  (t66 s x).trans (F32O.e76 h)
-theorem e69 {s : Sh} {x : Ext} (h : PreWO s x) : N.n69.eval (envIQ s x) = some (s.P + 16 * s.r) :=
-  (t69 s x).trans (F32O.e79 h)
-theorem e70 {s : Sh} {x : Ext} (h : PreWO s x) : N.n70.eval (envIQ s x) = some ((s.P + 16 * s.r) + 4) :=
-  (t70 s x).trans (F32O.e80 h)
-theorem e71 {s : Sh} {x : Ext} (h : PreWO s x) : N.n71.eval (envIQ s x) = some ((s.P + 16 * s.r) + 8) :=
-  (t71 s x).trans (F32O.e81 h)
-theorem e72 {s : Sh} {x : Ext} (h : PreWO s x) : N.n72.eval (envIQ s x) = some ((s.P + 16 * s.r) + 12) :=
-  (t72 s x).trans (F32O.e82 h)
-theorem e73 {s : Sh} {x : Ext} (h : PreWO s x) : N.n73.eval (envIQ s x) = some ((s.A + 16 * s.r) + 8) :=
-  (t73 s x).trans (F32O.e83 h)
-theorem e75 {s : Sh} {x : Ext} (h : PreWO s x) : N.n75.eval (envIQ s x) = some (if s.n ≤ 4 * s.r then 1 else 0) :=
-  (t75 s x).trans (F32O.e86 h)
-theorem e80 {s : Sh} {x : Ext} (h : PreWO s x) : N.n80.eval (envIQ s x) = some (if s.n ≤ 4 * s.r + 1 then 1 else 0) :=
-  (t80 s x).trans (F32O.e91 h)
-theorem e85 {s : Sh} {x : Ext} (h : PreWO s x) : N.n85.eval (envIQ s x) = some (if s.n ≤ 4 * s.r + 2 then 1 else 0) :=
-  (t85 s x).trans (F32O.e96 h)
-theorem e91 {s : Sh} {x : Ext} (h : PreWO s x) : N.n91.eval (envIQ s x) = some (if s.n ≤ 4 * s.r + 3 then 1 else 0) :=
-  (t91 s x).trans (F32O.e102 h)
-theorem e92 {s : Sh} {x : Ext} (h : PreWO s x) : N.n92.eval (envIQ s x) = some ((s.P + 16 * s.r) + 4) :=
-  (t92 s x).trans (F32O.e103 h)
-theorem e93 {s : Sh} {x : Ext} (h : PreWO s x) : N.n93.eval (envIQ s x) = some ((s.A + 16 * s.r) + 4) :=
-  (t93 s x).trans (F32O.e104 h)
-theorem e94 {s : Sh} {x : Ext} (h : PreWO s x) : N.n94.eval (envIQ s x) = some ((s.P + 16 * s.r) + 8) :=
-  (t94 s x).trans (F32O.e106 h)
-theorem e95 {s : Sh} {x : Ext} (h : PreWO s x) : N.n95.eval (envIQ s x) = some ((s.P + 16 * s.r) + 12) :=
-  (t95 s x).trans (F32O.e107 h)
-theorem e96 {s : Sh} {x : Ext} (h : PreWO s x) : N.n96.eval (envIQ s x) = some ((s.A + 16 * s.r) + 12) :=
-  (t96 s x).trans (F32O.e108 h)
+local notation "ENV" => Params.env (params a o n W T S0 S1 sa0 sa1 so so1) cx tid
+local notation "FACTS" => Facts cx tid q r Q a o n W T S0 S1 sa0 sa1 so so1
+
+theorem e4 (h : FACTS) : n4.eval ENV = some (256 * cx + tid) := (h.1.eval 20 rfl rfl rfl).1
+theorem e14 (h : FACTS) : n14.eval ENV = some r := (h.1.eval 20 rfl rfl rfl).2.1
+theorem e26 (h : FACTS) : n26.eval ENV = some q := (h.1.eval 20 rfl rfl rfl).2.2
+
+theorem e36 (h : FACTS) : n36.eval ENV = some (q * so) := by
+  have bounds := h; simp only [Facts, ThreadOk, RowOk] at bounds
+  have he : so1 = S0 * so := by omega
+  exact offT_eval (S := S0) (s0 := so) (s1 := so1) (o := 28) (e26 h) rfl (eval_var' _ rfl) (eval_var' _ rfl) (by omega) (by omega)
+    (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) (by rw [he]; linear_combination so * Int.emod_add_ediv_mul q S0) (by omega)
+theorem e58 (h : FACTS) : n58.eval ENV = some (off S0 sa0 sa1 q) := by
+  have bounds := h; simp only [Facts, ThreadOk, RowOk] at bounds
+  have he : so1 = S0 * so := by omega
+  exact offT_eval (S := S0) (s0 := sa0) (s1 := sa1) (o := 28) (e26 h) rfl (eval_var' _ rfl) (eval_var' _ rfl) (by omega) (by omega)
+    (by omega) (by omega) (by omega) (by omega) (by omega) (by omega) rfl (by omega)
+
+node_values (h : FACTS) in ENV
+  | n6 = if T ≤ 256 * cx + tid then 1 else 0
+  | n16 = 4 * r
+  | n17 = 4 * r
+  | n38 = 4 * (q * so)
+  | n39 = o + 4 * (q * so)
+  | n40 = (o + 4 * (q * so)) / 4
+  | n42 = 0
+  | n43 = (o + 4 * (q * so)) / 4
+  | n45 = (o + 4 * (q * so)) / 4
+  | n46 = 0
+  | n47 = 4 * r
+  | n48 = 0
+  | n49 = 4 * r + 4
+  | n51 = n
+  | n52 = if n < 4 * r + 4 then 1 else 0
+  | n53 = if n < 4 * r + 4 then 1 else 0
+  | n59 = 4 * off S0 sa0 sa1 q
+  | n60 = a + 4 * off S0 sa0 sa1 q
+  | n61 = 16 * r
+  | n62 = a + 16 * r + 4 * off S0 sa0 sa1 q
+  | n64 = 0
+  | n65 = 0
+  | n66 = o + 4 * (q * so) + 16 * r
+  | n67 = o + 4 * (q * so) + 16 * r + 12
+  | n69 = o + 4 * (q * so) + 16 * r
+  | n70 = o + 4 * (q * so) + 16 * r + 4
+  | n71 = o + 4 * (q * so) + 16 * r + 8
+  | n72 = o + 4 * (q * so) + 16 * r + 12
+  | n73 = a + 16 * r + 4 * off S0 sa0 sa1 q + 8
+  | n74 = if n ≤ 4 * r then 1 else 0
+  | n75 = if n ≤ 4 * r then 1 else 0
+  | n77 = 0
+  | n78 = 4 * r + 1
+  | n79 = if n ≤ 4 * r + 1 then 1 else 0
+  | n80 = if n ≤ 4 * r + 1 then 1 else 0
+  | n82 = 0
+  | n83 = 4 * r + 2
+  | n84 = if n ≤ 4 * r + 2 then 1 else 0
+  | n85 = if n ≤ 4 * r + 2 then 1 else 0
+  | n87 = 0
+  | n89 = 4 * r + 3
+  | n90 = if n ≤ 4 * r + 3 then 1 else 0
+  | n91 = if n ≤ 4 * r + 3 then 1 else 0
+  | n92 = o + 4 * (q * so) + 16 * r + 4
+  | n93 = a + 16 * r + 4 * off S0 sa0 sa1 q + 4
+  | n94 = o + 4 * (q * so) + 16 * r + 8
+  | n95 = o + 4 * (q * so) + 16 * r + 12
+  | n96 = a + 16 * r + 4 * off S0 sa0 sa1 q + 12
 
 end Sol.F32Q

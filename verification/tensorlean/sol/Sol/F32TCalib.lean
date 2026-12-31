@@ -14,22 +14,22 @@ def mutLane : Stmt := stmt_of% (mutate (include_str "addcmul_f32.ptx") 143 "[%rd
 def mutWindow : Stmt := stmt_of% (mutate (include_str "addcmul_f32.ptx") 73 "%r30, %r29, 2" "%r30, %r29, 1") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 def mutTail : Stmt := stmt_of% (mutate (include_str "addcmul_f32.ptx") 158 "%r34, %r32, %r33, %r31" "%r34, %r33, %r33, %r31") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
 
-#eval F32.checkRun (runWith Sol.TernAddcmulF32.body vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG
-#eval F32.checkRun (runWith mutLane vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG
-#eval F32.checkRun (runWith mutWindow vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG
-#eval F32.checkRun (runWith mutTail (tailTbl 1)) ((tailW Sol.TernAddcmulF32.ut).take 1) (tailR.take 3) [] []
-#eval F32.checkRun (runWith Sol.TernAddcdivF32.body vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG
+#eval (kernel Sol.TernAddcmulF32.ut).runs Sol.TernAddcmulF32.body (kernel Sol.TernAddcmulF32.ut).vec
+#eval (kernel Sol.TernAddcmulF32.ut).runs mutLane (kernel Sol.TernAddcmulF32.ut).vec
+#eval (kernel Sol.TernAddcmulF32.ut).runs mutWindow (kernel Sol.TernAddcmulF32.ut).vec
+#eval (kernel Sol.TernAddcmulF32.ut).runs mutTail ((kernel Sol.TernAddcmulF32.ut).tailP 1)
+#eval (kernel Sol.TernAddcmulF32.ut).runs Sol.TernAddcdivF32.body (kernel Sol.TernAddcmulF32.ut).vec
 
 set_option maxRecDepth 100000 in
-theorem lane_vec : F32.checkRun (runWith mutLane vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG = true := by
+theorem lane_vec : (kernel Sol.TernAddcmulF32.ut).runs mutLane (kernel Sol.TernAddcmulF32.ut).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem window_vec : F32.checkRun (runWith mutWindow vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG = true := by
+theorem window_vec : (kernel Sol.TernAddcmulF32.ut).runs mutWindow (kernel Sol.TernAddcmulF32.ut).vec = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem tail_one : F32.checkRun (runWith mutTail (tailTbl 1)) ((tailW Sol.TernAddcmulF32.ut).take 1) (tailR.take 3) [] [] = true := by
+theorem tail_one : (kernel Sol.TernAddcmulF32.ut).runs mutTail ((kernel Sol.TernAddcmulF32.ut).tailP 1) = true := by
   decide
 set_option maxRecDepth 100000 in
-theorem addcdiv_as_addcmul : F32.checkRun (runWith Sol.TernAddcdivF32.body vecTbl) (vecW Sol.TernAddcmulF32.ut) vecR vecB vecG = true := by
+theorem addcdiv_as_addcmul : (kernel Sol.TernAddcmulF32.ut).runs Sol.TernAddcdivF32.body (kernel Sol.TernAddcmulF32.ut).vec = true := by
   decide
 end Sol.F32TCalib

@@ -24,17 +24,13 @@ def bodyThird : Stmt := stmt_of% (mutate (include_str "clamp_bf16_sss.ptx") 75 "
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-theorem calib_op : AddSym.checkRun (runWith Sol.S3AddcmulBF16.body vecTbl)
-    (N.vecW Sol.S3ClampBF16.ht) N.vecR N.vecB N.vecG = true := by
+theorem calib_op : (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).runs Sol.S3AddcmulBF16.body (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).vec = true := by
   decide +kernel
-theorem calib_pack : AddSym.checkRun (runWith bodyPack vecTbl)
-    (N.vecW Sol.S3ClampBF16.ht) N.vecR N.vecB N.vecG = true := by
+theorem calib_pack : (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).runs bodyPack (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).vec = true := by
   decide +kernel
-theorem calib_tail : AddSym.checkRun (runWith bodyTail (tailTbl 2))
-    ((N.tail7W Sol.S3ClampBF16.ut).take 2) (N.tail7R.take 6) [] [] = true := by
+theorem calib_tail : (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).runs bodyTail ((kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).tailP 2) = true := by
   decide +kernel
-theorem calib_third : AddSym.checkRun (runWith bodyThird vecTbl)
-    (N.vecW Sol.S3ClampBF16.ht) N.vecR N.vecB N.vecG = true := by
+theorem calib_third : (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).runs bodyThird (kernel Sol.S3ClampBF16.ut Sol.S3ClampBF16.ht).vec = true := by
   decide +kernel
 
 end Sol.T16SCalib

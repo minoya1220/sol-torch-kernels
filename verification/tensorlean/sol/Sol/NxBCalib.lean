@@ -15,15 +15,15 @@ def addTail : Stmt := stmt_of% (mutate (include_str "add_bf16_sc.ptx") 174 "[%rd
 
 set_option maxRecDepth 100000
 
-#eval AddSym.checkRun (B16N.runWith Sol.NxAdd.body B16N.vecTbl) (B16N.N.vecW Sol.NxAdd.vt) B16N.N.vecR B16N.N.vecB B16N.N.vecG
-#eval AddSym.checkRun (B16N.runWith addLane B16N.vecTbl) (B16N.N.vecW Sol.NxAdd.vt) B16N.N.vecR B16N.N.vecB B16N.N.vecG
-#eval AddSym.checkRun (B16N.runWith addTail (B16N.tailTbl 2)) ((B16N.N.tail7W Sol.NxAdd.bt).take 2) (B16N.N.tail7R.take 4) [] []
-#eval AddSym.checkRun (B16N.runWith Sol.NxSub.body B16N.vecTbl) (B16N.N.vecW Sol.NxAdd.vt) B16N.N.vecR B16N.N.vecB B16N.N.vecG
+#eval (B16N.kernel Sol.NxAdd.vt).runs Sol.NxAdd.body (B16N.kernel Sol.NxAdd.vt).vec
+#eval (B16N.kernel Sol.NxAdd.vt).runs addLane (B16N.kernel Sol.NxAdd.vt).vec
+#eval (B16N.kernel Sol.NxAdd.bt).runs addTail ((B16N.kernel Sol.NxAdd.bt).tailP 2)
+#eval (B16N.kernel Sol.NxAdd.vt).runs Sol.NxSub.body (B16N.kernel Sol.NxAdd.vt).vec
 
-theorem add_lane : AddSym.checkRun (B16N.runWith addLane B16N.vecTbl) (B16N.N.vecW Sol.NxAdd.vt) B16N.N.vecR B16N.N.vecB B16N.N.vecG = true := by
+theorem add_lane : (B16N.kernel Sol.NxAdd.vt).runs addLane (B16N.kernel Sol.NxAdd.vt).vec = true := by
   decide
-theorem add_tail : AddSym.checkRun (B16N.runWith addTail (B16N.tailTbl 2)) ((B16N.N.tail7W Sol.NxAdd.bt).take 2) (B16N.N.tail7R.take 4) [] [] = true := by
+theorem add_tail : (B16N.kernel Sol.NxAdd.bt).runs addTail ((B16N.kernel Sol.NxAdd.bt).tailP 2) = true := by
   decide
-theorem sub_as_add : AddSym.checkRun (B16N.runWith Sol.NxSub.body B16N.vecTbl) (B16N.N.vecW Sol.NxAdd.vt) B16N.N.vecR B16N.N.vecB B16N.N.vecG = true := by
+theorem sub_as_add : (B16N.kernel Sol.NxAdd.vt).runs Sol.NxSub.body (B16N.kernel Sol.NxAdd.vt).vec = true := by
   decide
 end Sol.NxBCalib

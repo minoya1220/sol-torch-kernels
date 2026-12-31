@@ -16,25 +16,25 @@ def f32Read : Stmt := stmt_of% (mutate (include_str "add_f32_v1.ptx") 74 "%r20, 
 def bf16Store : Stmt := stmt_of% (mutate (include_str "add_bf16_v1.ptx") 81 "[%rd16], %rs3" "[%rd16+2], %rs3") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
 def bf16Read : Stmt := stmt_of% (mutate (include_str "add_bf16_v1.ptx") 75 "%rs1, [%rd10]" "%rs1, [%rd10+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
-#eval F32.checkRun (V1.runWith Sol.W1AddF32.body V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] []
-#eval F32.checkRun (V1.runWith f32Store V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] []
-#eval F32.checkRun (V1.runWith f32Read V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] []
-#eval F32.checkRun (V1.runWith Sol.W1SubF32.body V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] []
-#eval F32.checkRun (V1H.runWith Sol.W1Add.body V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] []
-#eval F32.checkRun (V1H.runWith bf16Store V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] []
-#eval F32.checkRun (V1H.runWith bf16Read V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] []
-#eval F32.checkRun (V1H.runWith Sol.W1Sub.body V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] []
+#eval (V1.kernel Sol.W1AddF32.u).runs Sol.W1AddF32.body (V1.kernel Sol.W1AddF32.u).vec
+#eval (V1.kernel Sol.W1AddF32.u).runs f32Store (V1.kernel Sol.W1AddF32.u).vec
+#eval (V1.kernel Sol.W1AddF32.u).runs f32Read (V1.kernel Sol.W1AddF32.u).vec
+#eval (V1.kernel Sol.W1AddF32.u).runs Sol.W1SubF32.body (V1.kernel Sol.W1AddF32.u).vec
+#eval (V1H.kernel Sol.W1Add.u).runs Sol.W1Add.body (V1H.kernel Sol.W1Add.u).vec
+#eval (V1H.kernel Sol.W1Add.u).runs bf16Store (V1H.kernel Sol.W1Add.u).vec
+#eval (V1H.kernel Sol.W1Add.u).runs bf16Read (V1H.kernel Sol.W1Add.u).vec
+#eval (V1H.kernel Sol.W1Add.u).runs Sol.W1Sub.body (V1H.kernel Sol.W1Add.u).vec
 
-theorem f32_store : F32.checkRun (V1.runWith f32Store V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] [] = true := by
+theorem f32_store : (V1.kernel Sol.W1AddF32.u).runs f32Store (V1.kernel Sol.W1AddF32.u).vec = true := by
   decide
-theorem f32_read : F32.checkRun (V1.runWith f32Read V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] [] = true := by
+theorem f32_read : (V1.kernel Sol.W1AddF32.u).runs f32Read (V1.kernel Sol.W1AddF32.u).vec = true := by
   decide
-theorem f32_sub_as_add : F32.checkRun (V1.runWith Sol.W1SubF32.body V1.workTbl) (V1.N.workW Sol.W1AddF32.u) V1.N.workR [] [] = true := by
+theorem f32_sub_as_add : (V1.kernel Sol.W1AddF32.u).runs Sol.W1SubF32.body (V1.kernel Sol.W1AddF32.u).vec = true := by
   decide
-theorem bf16_store : F32.checkRun (V1H.runWith bf16Store V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] [] = true := by
+theorem bf16_store : (V1H.kernel Sol.W1Add.u).runs bf16Store (V1H.kernel Sol.W1Add.u).vec = true := by
   decide
-theorem bf16_read : F32.checkRun (V1H.runWith bf16Read V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] [] = true := by
+theorem bf16_read : (V1H.kernel Sol.W1Add.u).runs bf16Read (V1H.kernel Sol.W1Add.u).vec = true := by
   decide
-theorem bf16_sub_as_add : F32.checkRun (V1H.runWith Sol.W1Sub.body V1H.workTbl) (V1H.N.workW Sol.W1Add.u) V1H.N.workR [] [] = true := by
+theorem bf16_sub_as_add : (V1H.kernel Sol.W1Add.u).runs Sol.W1Sub.body (V1H.kernel Sol.W1Add.u).vec = true := by
   decide
 end Sol.W1Calib
