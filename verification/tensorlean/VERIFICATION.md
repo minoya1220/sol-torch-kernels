@@ -678,8 +678,8 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 6. The 128-lane fp32 L2 norm (`norm2`), end to end, for the same launch (`Sol/N2Tree.lean`,
    `norm2_128_f32_tree`). The kernel is the row-sum kernel with each element squared by `fma` and a
    final `sqrt.rn.f32` (dumped with the same settings: vector width 4, 128-lane team, sm_120a). The
-   proof is item 5's files with the kernel's body swapped in (`Sol/N2Probe.lean`, `N2Run`,
-   `N2Theorem`, `N2Check0` to `N2Check2`, `N2CheckS`, `N2Final` build unchanged from the row sum's).
+   proof is item 5's files with the kernel's body swapped in (`Sol/N2Run.lean`,
+   `N2Check0` to `N2Check2`, `N2CheckS`, `N2Final` build unchanged from the row sum's).
    Only the statement differs: output cell `65536 + 4r` holds
    `sqrt((W(4r) + W(4r+1)) + (W(4r+2) + W(4r+3)))`, where each lane's partial value is four
    accumulators `fma(x, x, acc)` over columns `4l + k` and then `512 + 4l + k`, starting from +0.0,
@@ -690,8 +690,8 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 7. The 128-lane fp32 row mean (`mean`), end to end, for the same launch with the count parameter
    (fp32 1024.0 at byte 32) added (`Sol/MeanTree.lean`, `mean128_f32_tree`). The kernel is the
    row-sum kernel with a final `rcp.rn.f32` of the count and a `mul.f32`. The proof is item 5's
-   files with the body, the seventh parameter and the shifted sites (`Sol/MeanProbe.lean`, `MeanRun`,
-   `MeanTheorem`, `MeanCheck0` to `MeanCheck2`, `MeanCheckS`, `MeanFinal`). Statement: output cell
+   files with the body, the seventh parameter and the shifted sites (`Sol/MeanRun.lean`,
+   `MeanCheck0` to `MeanCheck2`, `MeanCheckS`, `MeanFinal`). Statement: output cell
    `65536 + 4r` holds `rcp(1024.0) * ((W(4r) + W(4r+1)) + (W(4r+2) + W(4r+3)))`, with item 5's
    `W`. `Sol/MeanCalib.lean` fails by design: with the `mul.f32` replaced by a `mov` (the sum is
    stored), or `rcp.rn.f32` replaced by `rcp.approx.f32`, the output check is false. Same limits as
@@ -699,7 +699,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 8. The 128-lane fp32 L1 norm (`norm1`), end to end, for the same launch as item 5
    (`Sol/N1Tree.lean`, `norm1_128_f32_tree`). The op's combine is `s + |x|`, so the kernel combines
    elements, accumulators and lanes as `a + |b|`. The proof is item 5's files with the body and the
-   sites (`Sol/N1Probe.lean`, `N1Run`, `N1Theorem`, `N1Check0` to `N1Check2`, `N1CheckS`,
+   sites (`Sol/N1Run.lean`, `N1Check0` to `N1Check2`, `N1CheckS`,
    `N1Final`); the tree statement takes the new combine. Statement: output cell `65536 + 4r` holds
    `(W(4r) + |W(4r+1)|) + |W(4r+2) + |W(4r+3)||`, where `W(m)` is warp `m`'s five-step butterfly,
    each step `own + |partner|`, of the per-lane values: four accumulators

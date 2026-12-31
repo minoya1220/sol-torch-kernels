@@ -18,8 +18,6 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend Sol.WarpEnv2
 namespace Sol.AGCalib
 
 open Sol.AG
-open Sol.Red128.Kernel (findOwn)
-open Sol.RowSum (foldC3)
 
 def bodyIlt : Stmt := stmt_of% (mutate (include_str "red128_argmax.ptx") 301 "setp.lt.s32" "setp.gt.s32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
 def bodyFgt : Stmt := stmt_of% (mutate (include_str "red128_argmax.ptx") 186 "setp.gt.f32" "setp.lt.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32_0"
@@ -28,24 +26,15 @@ def bodySel : Stmt := stmt_of% (mutate (include_str "red128_argmax.ptx") 311 "%r
 /-- The kernel with body `b`. -/
 def KOf (b : Stmt) : Red128.Kernel := { K with body := b }
 
-def ownHasOf (st : List Stg) (j : Nat) (v : Var) (X : SymTerm) : Bool :=
-  match findOwn v st with
-  | some (act, T) => act j && Sol.AddConc.teq (foldC3 (K.ceT j) T) X
-  | none => false
-
-def letsOkOf (b : Stmt) : Bool :=
-  let st := (KOf b).stgs
-  (List.range 256).all fun j => specVars.all fun v => ownHasOf st j v (expT j v)
-
 set_option maxRecDepth 100000
 
 set_option maxHeartbeats 0 in
-theorem calib_ilt : letsOkOf bodyIlt = true := by decide +kernel
+theorem calib_ilt : (KOf bodyIlt).argLets A = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
-theorem calib_fgt : letsOkOf bodyFgt = true := by decide +kernel
+theorem calib_fgt : (KOf bodyFgt).argLets A = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
-theorem calib_sel : letsOkOf bodySel = true := by decide +kernel
+theorem calib_sel : (KOf bodySel).argLets A = true := by decide +kernel
 
 end Sol.AGCalib

@@ -1,5 +1,5 @@
 import Sol.Red128Sound
-import Sol.N2Probe
+import Reconstruct.StmtElab
 
 /-!
 # The 128-lane L2 norm (`norm2`) on one fixed launch: the per-thread runs
@@ -13,16 +13,16 @@ The launch is one CTA of 256 threads, 2 rows of 1024 fp32 values at byte 4096, r
 `Sol.Red128Sound`), and `FixedLaunch` is the launch assumption.
 -/
 
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
 namespace Sol.N2
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-def body : Stmt := Sol.N2Probe.body
+def body : Stmt := stmt_of% (include_str "red128_norm2.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_Int32_Int32Int32_Int32_Int32Int32__Float32_0"
 def block : Dim3 := ⟨256, 1, 1⟩
-def ps : List ParamSpec := Sol.N2Probe.ps
+def ps : List ParamSpec := [(0, .w64, true), (8, .w64, true), (16, .w32, true), (20, .w32, true), (24, .w32, true), (28, .w32, true)]
 
 def pval : Nat → Width → Option ℤ
   | 0, .w64 => some 4096

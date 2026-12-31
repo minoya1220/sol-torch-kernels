@@ -16,7 +16,7 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend Sol.WarpEnv2
 namespace Sol.StdCalib
 
 open Sol.Std Sol.VarTpl
-open Sol.Red128.Kernel (findOwn)
+open Sol.Red128.Kernel (findOwn vars)
 open Sol.RowSum (foldC3)
 
 def bodyUpd : Stmt := stmt_of% (mutate (include_str "red128_std.ptx") 182 "div.rn.f32" "mul.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
@@ -30,7 +30,7 @@ def ownOf (b : Stmt) (x : Nat) : SymTerm :=
 
 def outOk (b : Stmt) : Bool :=
   match (KOf b).run 0 with
-  | some r => r.writes.length == 1 && r.writes.all fun w => symTermEq w.val (.app1 fsqrtF (Sol.fill (fun i =>
+  | some r => r.writes.length == 1 && r.writes.all fun w => Sol.AddConc.teq w.val (.app1 fsqrtF (Sol.fill (fun i =>
       if i < 3 then ownOf b (316 + i) else if i < 6 then vars 316 (i - 3) else .unknown) outT))
   | none => false
 
