@@ -1,5 +1,5 @@
 import Sol.Tc.GemmLdmDataE
-import Sol.Tc.GemmEpiDataG
+import Sol.Tc.GemmDataG
 
 /-! # The epilogue's shared exchange (edge launch)
 

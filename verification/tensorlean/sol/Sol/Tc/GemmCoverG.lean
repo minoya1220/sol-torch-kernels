@@ -7,7 +7,7 @@ cells, sorted, are the C tile's 2048 4-byte cells (`coverOK`). -/
 
 namespace Sol.Tc.GemmOutG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG Sol.Tc.GemmPosG
-open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.GemmGridG Sol.Tc.GemmFootG
+open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.GemmGridG Sol.Tc.GemmInstrG
 open Checks
 
 variable [GK] [Checks]

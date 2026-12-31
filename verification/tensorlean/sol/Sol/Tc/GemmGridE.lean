@@ -91,7 +91,7 @@ theorem write_in {m : Nat} (hm : m < 16) {k : Nat} {sw : SymGlobalWrite}
   have hkE : kE ≤ k := by
     by_contra hkE
     have hok := Checks.stvPlOK_ok
-    simp only [Sol.Tc.GemmFootG.stvPlOK, Bool.and_eq_true, List.all_eq_true] at hok
+    simp only [Sol.Tc.GemmInstrG.stvPlOK, Bool.and_eq_true, List.all_eq_true] at hok
     have hsite := hok.1 gi hmem
     rw [hgi] at hsite
     have hpl := hok.2 k (List.mem_range.mpr (by omega))

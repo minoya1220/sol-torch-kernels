@@ -6,9 +6,9 @@ import Sol.Tc.GemmDefsG
 argument, so they are checked once; each K proves the fields by evaluation (`K192/`, `K256/`, `K512/`). -/
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
-open Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.GemmWarpG
+open Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open Sol.Tc.GemmEpiG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmEpiTabG Sol.Tc.GemmIexG
-open Sol.Tc.GemmFootG Sol.Tc.GemmInstrG Sol.Tc.GemmGridG Sol.Tc.GemmFragG Sol.Tc.GemmOutG
+open Sol.Tc.GemmInstrG Sol.Tc.GemmInstrG Sol.Tc.GemmGridG Sol.Tc.GemmFragG Sol.Tc.GemmOutG
 open Sol.Tc.GemmErrG
 
 namespace Sol.Tc
@@ -27,7 +27,6 @@ class Checks [GK] : Prop where
     (p ≤ nT + 2 → barsL.getD p 0 ≤ 578 * nT + 700)
   bars_late : ∀ p < nT + 4, (578 * nT + 701 ≤ barsL.getD p 0 ↔ nT + 3 ≤ p)
   bars_mem : ∀ b ∈ barsL, 312 ≤ b ∧ ph b < nT + 4 ∧ barsL.getD (ph b) 0 = b
-  cpa_range : ∀ q ∈ cpaPos, 351 ≤ q ∧ q < nEnd
   cpa_len : cpaPos.length = 8 * nT
   ldm_len : ldmPosL.length = 16 * nT + 4
   mmaSites_len : mmaSites.length = 32
@@ -37,15 +36,7 @@ class Checks [GK] : Prop where
   placesOK_ok : placesOK = true
   ph7OK_ok : ph7OK = true
   lateOK_ok : lateOK = true
-  startOK_ok : startOK = true
   stepsOK_ok : stepsOK = true
-  keysOK_ok : keysOK = true
-  frOK_ok : frOK = true
-  ph_end : ph nEnd = (nT + 4)
-  stvOK_ok : stvOK = true
-  cpaLOK_ok : cpaLOK = true
-  alOK_ok : alOK = true
-  slotsOK_ok : slotsOK = true
   ldmLOK_ok : ldmLOK = true
   ldPosOK_ok : ldPosOK = true
   ldOK_ok : ldOK = true
@@ -67,8 +58,6 @@ class Checks [GK] : Prop where
   stPlOK_ok : stPlOK = true
   ldPlOK_ok : ldPlOK = true
   ph8OK_ok : ph8OK = true
-  cpaCellOK_ok : cpaCellOK = true
-  stvAt_ok : stvAt 896 = true ∧ stvAt 919 = true ∧ stvAt 942 = true ∧ stvAt 962 = true
   stvPlOK_ok : stvPlOK = true
   tabOK_ok : tabOK = true
   cpaKeyOK_ok : cpaKeyOK = true
@@ -79,8 +68,6 @@ class Checks [GK] : Prop where
   rowTOK_ok : rowTOK = true
   wrT2OK_ok : wrT2OK = true
   wrLitOK_ok : wrLitOK = true
-  wrAtOK_ok : wrAtOK = true
-  coverOK_ok : coverOK = true
   stwTreesOK_ok : stwTreesOK = true
   range256 : List.range (64 * nT) = (List.range (4 * nT)).flatMap fun ch => (List.range 16).map (16 * ch + ·)
   treesOK_ok : treesOK = true

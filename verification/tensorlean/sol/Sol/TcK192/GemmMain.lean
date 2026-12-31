@@ -1,4 +1,5 @@
 import Sol.Tc.GemmErrE
+import Sol.Tc.GemmFull
 import Sol.TcK192.GemmChk
 import Sol.TcK192.GemmChkE
 

@@ -226,8 +226,5 @@ def decAllG (g : SymTerm) : Option Bool :=
   | some b => if lanes.all (fun j => decOfG j g == some b) then some b else none
   | none => none
 
-def chkG : Option PureExecResult :=
-  pathExecT 64 (D recG) recG.T block ps rmG decAllG initPureRegs0 body
-
 end Sol.Tc.GemmRunG
 

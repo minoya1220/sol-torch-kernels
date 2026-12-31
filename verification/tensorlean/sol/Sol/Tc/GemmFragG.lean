@@ -245,11 +245,6 @@ theorem foldl_congr' {α β : Type} {f g : α → β → α} : ∀ (l : List β)
     rw [h a x (by simp)]
     exact foldl_congr' l _ (fun acc y hy => h acc y (by simp [hy]))
 
-theorem base_eq {x b ch : Nat} (h1 : b ≤ x) (h2 : (x - b) % 2 = 0) (h3 : (x - b) / 2 % (64 * nT) = 16 * ch) :
-    x = b + 2 * ((64 * nT) * ((x - b) / 2 / (64 * nT)) + 16 * ch) := by
-  have := Nat.div_add_mod ((x - b) / 2) (64 * nT)
-  omega
-
 /-- An `mma`'s product: row `RA + r` of the CTA's A tile against row `RB + cc + 8 bo` of its B tile,
 over the 16 columns of its k-chunk. -/
 theorem prod_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha : InB Bd (aOf L c)) (i : Fin 128)

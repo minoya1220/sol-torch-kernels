@@ -1,4 +1,4 @@
-import Sol.Tc.GemmThreadG
+import Sol.Tc.GemmInvG
 import Sol.Tc.GemmInvE
 
 /-! # The GEMM's thread step
@@ -138,7 +138,7 @@ theorem latest_succ {q k : Nat} : Latest q (k + 1) ↔ Latest q k ∧ (k ∈ cpa
     · obtain rfl : q' = k := by omega
       exact hk hq' h1
 
-theorem bar_mem {p : Nat} (hp : p < (nT + 4)) : barsL.getD p 0 ∈ barsL := Sol.Tc.GemmThreadG.bar_mem hp
+theorem bar_mem {p : Nat} (hp : p < (nT + 4)) : barsL.getD p 0 ∈ barsL := Sol.Tc.GemmInvG.bar_mem hp
 
 /-- A structural step stands for no instruction. -/
 theorem struct_info {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {st : Stmt} {rest : List Stmt} (h : gemmSV m k = some s)
@@ -432,7 +432,7 @@ theorem commitF_other {src dst szs : Fin 128 → Nat → Nat} {δ : Fin 128 → 
   simp only [opOf]
   split_ifs <;> simp [commitF, hv]
 
-theorem ph_small {k : Nat} (hk : k ≤ 312) : ph k = 0 := Sol.Tc.GemmThreadG.ph_small hk
+theorem ph_small {k : Nat} (hk : k ≤ 312) : ph k = 0 := Sol.Tc.GemmInvG.ph_small hk
 
 /-! ## The thread step -/
 

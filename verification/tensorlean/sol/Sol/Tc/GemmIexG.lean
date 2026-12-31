@@ -26,41 +26,6 @@ open Sol.Tc.Gemm (body flat)
 
 theorem noGLdOK_ok : noGLdOK = true := by decide +kernel
 
-theorem tcCase_res {T : TcCfg} {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
-    (h : tcCase T defV pr gi = some r) :
-    r.iteGuards = [] ∧ ((r.reads = [] ∧ r.stvBases = []) ∨
-      ∃ m Dt St z, occOf T.K pr gi.site = some m ∧ (∃ d s n o, gi.instr = .cpAsync d s n (some o)) ∧
-        T.cpa.lookup (gi.site, m) = some (Dt, St, z) ∧ r.reads = cpaReads St z ∧
-        r.stvBases = [⟨St, .w16, z.toNat / 2⟩]) := by
-  unfold tcCase at h
-  rcases hg : gi.guard with _ | g
-  swap
-  · simp only [hg] at h; cases h
-  rcases hi : gi.instr with _ | _ | _ <;> simp only [hg, hi] at h
-  all_goals first | (cases h; done) | skip
-  case ldmatrix tr ds a =>
-    rcases hn : occOf T.K pr gi.site with _ | n <;> simp only [hn, bind, Option.bind] at h
-    · cases h
-    rcases hA : T.ldm.lookup (gi.site, n) with _ | A <;> simp only [hA] at h
-    · cases h
-    split_ifs at h; cases h; simp
-  case mmaSync shape ty d a b c f =>
-    rcases hn : occOf T.K pr gi.site with _ | n <;> simp only [hn, bind, Option.bind] at h
-    · cases h
-    rcases hA : T.mma.lookup (gi.site, n) with _ | ⟨As, Bs, Cs⟩ <;> simp only [hA] at h
-    · cases h
-    split_ifs at h; cases h; simp
-  case cpAsync dA sA size o =>
-    rcases o with _ | o
-    · simp at h
-    simp only at h
-    rcases hn : occOf T.K pr gi.site with _ | n <;> simp only [hn, bind, Option.bind] at h
-    · cases h
-    rcases hA : T.cpa.lookup (gi.site, n) with _ | ⟨Dt, St, z⟩ <;> simp only [hA] at h
-    · cases h
-    split_ifs at h; cases h
-    exact ⟨rfl, .inr ⟨n, Dt, St, z, rfl, ⟨dA, sA, size, o, rfl⟩, hA, rfl, rfl⟩⟩
-
 theorem shvCase_res {T : TcCfg} {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
     (h : shvCase T defV pr gi = some r) : r.iteGuards = [] ∧ r.reads = [] ∧ r.stvBases = [] := by
   unfold shvCase at h
@@ -113,38 +78,5 @@ theorem pure_res {D : ExecCfg} {pr : PureRegs} {gi : GInstr} {r : PureExecResult
        have hps := ‹pureStepInstr _ _ _ _ _ = some _›
        have := pureStepInstr_nil hps (fun t w d a he => h1 t w d a he) (fun t w ds a he => h2 t w ds a he)
        subst this; simp [guardReadsPure])
-
-set_option maxRecDepth 100000 in
-/-- What one instruction's step records: no branch guards; reads and source ranges only for a copy,
-and a store range only for a global vector store. -/
-theorem iex_shape {pr : PureRegs} {gi : GInstr} {r : PureExecResult} (hie : iex pr gi = some r)
-    (hm : gi ∈ flat body) :
-    r.iteGuards = [] ∧
-    ((r.reads = [] ∧ r.stvBases = []) ∨
-     (∃ m Dt St z, occOf K pr gi.site = some m ∧ (∃ d s n o, gi.instr = .cpAsync d s n (some o)) ∧
-        cpaL.lookup (gi.site, m) = some (Dt, St, z) ∧ r.reads = cpaReads St z ∧
-        r.stvBases = [⟨St, .w16, z.toNat / 2⟩]) ∨
-     (∃ t w a vs, gi.instr = .stv .global t w a vs ∧ r.reads = [] ∧
-        r.stvBases = [⟨pr.addr a, t.width, vs.length⟩])) := by
-  have hng := List.all_eq_true.mp noGLdOK_ok gi hm
-  have hie' : pathExecT 0 DL TL block ps rmG decAllG pr (.instr gi) = some r := hie
-  simp only [pathExecT] at hie'
-  split_ifs at hie' with h1 h2 h3
-  · cases hie'; simp
-  · obtain ⟨h1, h2, h3⟩ := shvCase_res hie'
-    exact ⟨h1, .inl ⟨h2, h3⟩⟩
-  · obtain ⟨hit, hcase⟩ := tcCase_res hie'
-    refine ⟨hit, ?_⟩
-    rcases hcase with h | ⟨m, Dt, St, z, hm, hc, hl, hr, hs⟩
-    · exact .inl h
-    · exact .inr (.inl ⟨m, Dt, St, z, hm, hc, hl, hr, hs⟩)
-  · obtain ⟨r0, h0, rfl⟩ := Option.map_eq_some_iff.mp hie'
-    have hp := pure_res h0
-      (fun t w d a he => by rw [he] at hng; simp at hng) (fun t w ds a he => by rw [he] at hng; simp at hng)
-    obtain ⟨hi, hc⟩ := hp
-    refine ⟨hi, ?_⟩
-    rcases hc with h | h
-    · exact .inl h
-    · exact .inr (.inr h)
 
 end Sol.Tc.GemmIexG

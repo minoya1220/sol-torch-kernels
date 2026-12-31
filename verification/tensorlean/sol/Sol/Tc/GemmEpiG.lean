@@ -1,4 +1,4 @@
-import Sol.Tc.GemmWarpG
+import Sol.Tc.GemmInvG
 import Sol.Tc.StCell
 
 /-! # The epilogue's stores keep their cells
@@ -9,7 +9,7 @@ valuation's store addresses are 8-aligned and 8 bytes apart (`epi_thread`). -/
 
 namespace Sol.Tc.GemmEpiG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
-open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG Sol.Tc.MemWin
+open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.MemWin
 open Sol.Tc.Gemm (body flat)
 open Checks
 
@@ -92,145 +92,9 @@ theorem st_w64 {g : GInstr} (hm : g ∈ flat body) {t : ITy} {w : Width} {a : Ad
   rw [hg] at this
   simpa using this
 
-theorem stv_early {k : Nat} (hk : k < nEnd) (h : kdAt k = .stvsh) : k < (578 * nT + 701) := by
-  have := List.all_eq_true.mp stvOK_ok k (List.mem_range.mpr hk)
-  simpa [h] using this
-
 theorem kd_stsh {i : Instr} (h : kdOf i = .stsh) :
     ∃ t w a v, i = .st .shared t w a v := by
   unfold kdOf at h
   split at h <;> first | exact ⟨_, _, _, _, rfl⟩ | cases h
-
-theorem iex_some' {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (hS : gemmS k = some s)
-    (hc : s.cont = .instr gi :: rest) (hnb : ∀ tgt, gi.instr ≠ .bra tgt) : ∃ r, iex s.regs gi = some r := by
-  have hnex : s.exited = false := by
-    cases hx : s.exited
-    · rfl
-    · have := gemmS_exc k s hS hx; rw [hc] at this; cases this
-  cases hie : iex s.regs gi with
-  | some r => exact ⟨r, rfl⟩
-  | none =>
-    have ht : tstep iex decAllG s = none := by rw [tstep_instr hnex hc hnb]; simp [tinstr, hie]
-    rcases gemmS_end k s hS ht with h | h
-    · rw [hc] at h; cases h
-    · rw [hnex] at h; cases h
-
-section Step
-variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
-  {R_env : Fin 128 → Nat → Width → Prop} {K : Nat → Option Nat} {W_all : Fin 128 → List SymGlobalWrite}
-  {src dst : Fin 128 → Nat → Nat}
-
-/-- A thread step keeps the epilogue's stored cells, and a store adds its own. -/
-theorem epi_thread (hcl : L.clustered = false)
-    (hinstr : ∀ (i : Fin 128) k s gi rest r, gemmS k = some s → s.cont = .instr gi :: rest → iex s.regs gi = some r →
-      SymStmtT L i.val (envV i) M₀ (R_env i) K s.regs.toSymRegs (.instr gi) r.regs.toSymRegs r.writes r.mayExit)
-    (hstA : ∀ (o : Fin 128) (q a : Nat), q < nEnd → kdAt q = .stsh →
-      envV o (.warpValue (stSite q) 3 1) = some (.int a) → a % 8 = 0)
-    (hstD : ∀ (o o' : Fin 128) (q q' a a' : Nat), q < nEnd → q' < nEnd → kdAt q = .stsh → kdAt q' = .stsh →
-      (o = o' → q ≠ q') →
-      envV o (.warpValue (stSite q) 3 1) = some (.int a) → envV o' (.warpValue (stSite q') 3 1) = some (.int a') →
-      a + 8 ≤ a' ∨ a' + 8 ≤ a)
-    {ths : Fin 128 → SThread 𝕜} {ks δ : Fin 128 → Nat} {p : Nat} {i : Fin 128} {t' : SThread 𝕜}
-    {sh sh' : CTAShared 𝕜}
-    (hG : GInv L envV M₀ W_all src dst ths sh.toCTALocal ks δ p)
-    (hσ : ∃ k ex, TInv L i.val (envV i) M₀ iex decAllG gemmS (W_all i) k ex (ths i))
-    (hstep : sexec L i.val (ths i) sh = some (.next t' sh')) :
-    EpiOK envV sh'.shared (upd ks i (ks i + 1)) := by
-  have hT : TInv L i.val (envV i) M₀ iex decAllG gemmS (W_all i) (ks i) (fun _ => True) (ths i) := by
-    rcases hG.pos i with ⟨hk0, hc⟩ | hT
-    · obtain ⟨k', ex, hT'⟩ := hσ
-      obtain ⟨s, hs, hcs, -⟩ := id hT'
-      have : k' = 0 := gemmS_body hs (by rw [← hcs, hc])
-      subst this
-      rw [hk0]
-      exact tinv_mono hT' (fun _ _ => trivial)
-    · exact hT
-  obtain ⟨s, hs, hcs, hdesc, hbase, -⟩ := hT
-  obtain ⟨hk, hkind⟩ := step_kinds hs hcs hstep
-  have hepi : EpiOK envV sh.shared ks := hG.epi
-  have hupd : ∀ o q, q < upd ks i (ks i + 1) o → ¬ (o = i ∧ q = ks i) → q < ks o := by
-    intro o q hqk hn
-    by_cases ho : o = i
-    · subst ho; simp only [upd, if_true] at hqk
-      have : q ≠ ks o := fun h => hn ⟨rfl, h⟩
-      omega
-    · simpa [upd, ho] using hqk
-  have frame : sh'.shared = sh.shared → kdAt (ks i) ≠ .stsh → EpiOK envV sh'.shared (upd ks i (ks i + 1)) := by
-    intro hsh hne o q hq hqk
-    rw [hsh]
-    exact hepi o q hq (hupd o q hqk (fun ⟨h1, h2⟩ => hne (h2 ▸ hq)))
-  rcases hkind with ⟨hkd, -, rfl, -⟩ | ⟨gi, rest, th₁, hc, -, hkd, hok, hex, -, -⟩
-  · exact frame rfl (by rw [hkd]; decide)
-  by_cases hS : kdOf gi.instr = .stsh
-  swap
-  · by_cases hV : kdOf gi.instr = .stvsh
-    · intro o q hq hqk
-      exfalso
-      have hk3 := stv_early hk (hkd ▸ hV)
-      have hle := hG.le o
-      by_cases ho : o = i
-      · subst ho
-        simp only [upd, if_true] at hqk
-        have := stsh_ge (q := q) (by omega) hq
-        simp only [epiStart] at this
-        omega
-      · have hqk' : q < ks o := by simpa [upd, ho] using hqk
-        have := epi_late hG hq hqk' i
-        omega
-    · exact frame (exec_shared hok hV hS hex) (by rw [hkd]; exact hS)
-  -- the store
-  obtain ⟨t, w, a, v, hgi⟩ := kd_stsh hS
-  have hsc : s.cont = .instr gi :: rest := by rw [← hcs, hc]
-  obtain ⟨-, htab, hmem, -⟩ := head_info hs hsc
-  have hsite : stSite (ks i) = gi.site := by simp [stSite, htab]
-  obtain ⟨htw, hw⟩ := st_w64 hmem hgi
-  subst hw
-  rw [hgi] at hex
-  obtain ⟨pa, qa, x, hpa, hqa, hx, hsh'⟩ := exec_stshw_store hex
-  rw [htw, chop64, Option.some.injEq] at hx
-  subst hx
-  have hq' : qa = pa := by
-    simp only [Launch.placeOf, Launch.sharedCell, hcl, Bool.not_false, if_true, Bool.false_eq_true,
-      false_and, if_false, Option.some.injEq] at hqa
-    exact hqa.symm
-  subst hq'
-  rw [htw] at hsh'
-  obtain ⟨r, hie⟩ := iex_some' hs hsc (by intro tgt h; rw [hgi] at h; cases h)
-  obtain ⟨haddr, hval⟩ := symStmtT_stshw_inv (hinstr i _ s gi rest r hs hsc hie) hgi
-  have hA : envV i (.warpValue gi.site 3 1) = some (.int qa) := haddr _ qa hdesc hbase hpa
-  have hVal : ∀ u, envV i (.warpValue gi.site 3 0) = some u →
-      Val.Agree .w64 u ((ths i).th.eval v) ∧ u.IntFits .w64 :=
-    fun u hu => (hdesc.opnd hbase v).direct u (hval.trans hu)
-  have hkS : kdAt (ks i) = .stsh := hkd ▸ hS
-  have hal : qa % 8 = 0 := hstA i (ks i) qa hk hkS (hsite ▸ hA)
-  intro o q hq hqk
-  rw [hsh']
-  by_cases hnew : o = i ∧ q = ks i
-  · obtain ⟨rfl, rfl⟩ := hnew
-    rw [hsite]
-    refine ⟨qa, _, hA, store_self _ _ _, fun k h0 h8 => store_near _ _ _ h0 h8,
-      fun h16 lo hi => store_below _ _ h16 lo hi, hVal⟩
-  · have hqk0 := hupd o q hqk hnew
-    have hq3 : q < nEnd := by have := hG.le o; omega
-    obtain ⟨a₀, v₀, hA₀, hrd, hnear, hbelow, hval₀⟩ := hepi o q hq hqk0
-    have hal₀ := hstA o q a₀ hq3 hq hA₀
-    have hd := hstD o i q (ks i) a₀ qa hq3 hk hq hkS (fun ho he => hnew ⟨ho, he⟩) hA₀ (hsite ▸ hA)
-    have hsp : (∀ lo hi, sh.shared.rd (qa - qa % 16) ≠ some ⟨.w128, .pair lo hi⟩) ∨
-        (a₀ ≠ qa - qa % 16 ∧ a₀ ≠ qa - qa % 16 + 8) := by
-      by_cases h1 : a₀ = qa - qa % 16
-      · left; intro lo hi he; rw [← h1, hrd] at he; cases he
-      by_cases h2 : a₀ = qa - qa % 16 + 8
-      · left; intro lo hi he
-        have h16 : a₀ % 16 = 8 := by omega
-        apply hbelow h16 lo hi
-        rw [show a₀ - 8 = qa - qa % 16 by omega]; exact he
-      · exact .inr ⟨h1, h2⟩
-    refine ⟨a₀, v₀, hA₀, ?_, fun k h0 h8 => ?_, fun h16 lo hi he => ?_, hval₀⟩
-    · rw [store_other _ _ hal hal₀ hd hsp]; exact hrd
-    · have hz : (a₀ + k) % 8 ≠ 0 := by omega
-      exact store_none (z := a₀ + k) _ _ hal hz (hnear k h0 h8)
-    · exact hbelow h16 lo hi (store_no128 _ _ he)
-
-end Step
 
 end Sol.Tc.GemmEpiG

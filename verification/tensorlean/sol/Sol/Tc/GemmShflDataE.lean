@@ -1,5 +1,5 @@
 import Sol.Tc.GemmLdmDataE
-import Sol.Tc.GemmShflDataG
+import Sol.Tc.GemmDataG
 
 /-! # The shuffle data fact
 
@@ -76,7 +76,7 @@ theorem shfl_data
   subst h3; subst h2
   have hp0 : pph = 0 := by
     rcases hG.stand ⟨t₀, ht0⟩ with ⟨hph, -, -⟩ | ⟨-, -, hbar⟩
-    · rw [← hph]; exact Sol.Tc.GemmThreadG.ph_small (by omega)
+    · rw [← hph]; exact Sol.Tc.GemmInvG.ph_small (by omega)
     · rw [hrun₀] at hbar; cases hbar
   subst hp0
   -- no lane of the warp has exited, and each has an instruction left

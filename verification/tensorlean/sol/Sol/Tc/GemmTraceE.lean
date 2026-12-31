@@ -53,21 +53,4 @@ theorem gemm_tab : ∀ k, k < kE → ∃ c, cstepN Sol.Tc.Gemm.body iex decAllE 
   conv_lhs => rw [show k = 200 * (k / 200) + k % 200 by omega, cstepN_add, reach_ck _ (by omega), Option.bind_some]
   exact hc
 
-/-- The GEMM's trace, as `TraceSimT` takes it. -/
-def gemmS : Nat → Option TSt := codedS Sol.Tc.Gemm.body iex decAllE cs0
-
-theorem gemmS_next : ∀ k s s' r, gemmS k = some s → tstep iex decAllE s = some (s', r) → gemmS (k + 1) = some s' :=
-  codedS_next
-
-theorem gemmS_stop : ∀ k s, gemmS k = some s → tstep iex decAllE s = none → k = kE :=
-  fun _ _ hS ht => codedS_stopT gemm_run.1 gemm_run.2 hS ht
-
-theorem gemmS_after : ∀ k, kE < k → gemmS k = none :=
-  codedS_afterT gemm_run.1 gemm_run.2
-
-theorem gemmS_kE : gemmS kE = cdecode Sol.Tc.Gemm.body cEnd :=
-  codedS_atN gemm_run.1
-
-theorem gemmS_zero : gemmS 0 = some ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩ := rfl
-
 end Sol.Tc.GemmRunE

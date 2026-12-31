@@ -48,16 +48,6 @@ def DL : ExecCfg := { packD := true, shfls := shflsL }
 def iex (pr : PureRegs) (gi : GInstr) : Option PureExecResult :=
   pathExecTS 0 DL TLS block ps rmG decAllE pr (.instr gi)
 
-/-- The trace's start: the body, the initial registers. -/
-def s0 : TSt := ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩
-
-/-- `f` steps of the trace from `s` (`none` if it ends sooner). -/
-def stepN : Nat → TSt → Option TSt
-  | 0, s => some s
-  | f + 1, s => match tstep iex decAllE s with
-    | some (s', _) => stepN f s'
-    | none => none
-
 /-- The coded trace's start: the whole body, the initial registers. -/
 def cs0 : CSt := ⟨[.sub []], initPureRegs0, false⟩
 
@@ -347,10 +337,6 @@ reads back one of the row tests it carries, each a comparison of polynomials. -/
 def cpaLOK : Bool := cpaSL.all fun (_, D, S, P) => isTidOnlyIntTerm D && (jOf P).isSome &&
   (List.range 128).all fun t => (match evalTidOnly t D with | some x => decide (0 ≤ x) | none => false) &&
     srcOKp t S && (qsOf P).all fun Q => (rowCmp t Q).isSome
-
-/-- Every copy in the body is of 16 bytes, with a source size. -/
-def sizeOK : Bool := (Sol.Tc.Gemm.flat Sol.Tc.Gemm.body).all fun g => match g.instr with
-  | .cpAsync _ _ n ss => n == 16 && ss.isSome | _ => true
 
 /-- The 16-byte chunks of the 128 threads' 24 stage chunks. -/
 def slotL : List Nat := (List.range 3072).map fun j => dstN (j / 24) (cpaPos.getD (j % 24) 0) / 16

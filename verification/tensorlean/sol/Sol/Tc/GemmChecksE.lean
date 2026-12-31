@@ -34,7 +34,6 @@ class ChecksE [GK] [GKE] : Prop where
   frOK_ok : frOK = true
   stvOK_ok : stvOK = true
   cpaLOK_ok : cpaLOK = true
-  sizeOK_ok : sizeOK = true
   alOK_ok : alOK = true
   slotsOK_ok : slotsOK = true
   tabChk_ok : tabChk = true
@@ -44,7 +43,6 @@ class ChecksE [GK] [GKE] : Prop where
   cpaCellOK_ok : cpaCellOK = true
   stvTailOK_ok : stvTailOK = true
   wrWalkOK_ok : wrWalkOK = true
-  wb_len : wb.length = 4
   srcTOK_ok : srcTOK = true
   rtOK_ok : rtOK = true
   posOKE_ok : posOKE = true

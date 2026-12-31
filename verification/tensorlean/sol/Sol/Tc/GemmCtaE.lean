@@ -1,4 +1,4 @@
-import Sol.Tc.GemmCtaG
+import Sol.Tc.GemmInvG
 import Sol.Tc.GemmThreadE
 import Sol.Tc.MemZero
 
@@ -47,9 +47,9 @@ theorem tinv_setStatus {tid : Nat} {envV' : Var → Option (Val 𝕜)} {W : List
   obtain ⟨s, h1, h2, h3, h4, _, h6⟩ := h
   exact ⟨s, h1, h2, h3, h4, fun h => by simp [SCTAConfig.setStatus] at h, h6⟩
 
-theorem ph_bar {p : Nat} (hp : p < (nT + 4)) : ph (barsL.getD p 0 + 1) = p + 1 := Sol.Tc.GemmCtaG.ph_bar hp
+theorem ph_bar {p : Nat} (hp : p < (nT + 4)) : ph (barsL.getD p 0 + 1) = p + 1 := Sol.Tc.GemmInvG.ph_bar hp
 
-theorem bar_next {p : Nat} (hp : p + 1 < (nT + 4)) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 := Sol.Tc.GemmCtaG.bar_next hp
+theorem bar_next {p : Nat} (hp : p + 1 < (nT + 4)) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 := Sol.Tc.GemmInvG.bar_next hp
 
 theorem ph_late {k : Nat} (hk : kE ≤ k) : ph k = nT + 4 := by
   have hl : barsL.length = nT + 4 := by have := nT_ge; simp [barsL]; omega
@@ -58,7 +58,7 @@ theorem ph_late {k : Nat} (hk : kE ≤ k) : ph k = nT + 4 := by
   have := (Checks.bars_at (ph b) this.2.1).2.2.1
   exact decide_eq_true (by omega)
 
-theorem bar_le {p : Nat} (hp : p < (nT + 4)) : barsL.getD p 0 ≤ (578 * nT + 760) := Sol.Tc.GemmCtaG.bar_le hp
+theorem bar_le {p : Nat} (hp : p < (nT + 4)) : barsL.getD p 0 ≤ (578 * nT + 760) := Sol.Tc.GemmInvG.bar_le hp
 
 /-- The barrier's release keeps the invariant: all threads arrived, and they move to the next
 phase. -/

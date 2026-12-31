@@ -1,5 +1,5 @@
 import Sol.Tc.GemmEnvE
-import Sol.Tc.GemmLdmDataG
+import Sol.Tc.GemmDataG
 
 /-! # The `ldmatrix` data fact (edge launch)
 
@@ -64,7 +64,7 @@ theorem iex_some {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {gi : GInstr} {rest
 theorem guard_none {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (hS : gemmSV m k = some s)
     (hc : s.cont = .instr gi :: rest) : gi.guard = none := by
   obtain ⟨-, -, hmem, -⟩ := head_info hm hS hc
-  have := List.all_eq_true.mp Sol.Tc.GemmThreadG.instrsOK_ok gi hmem
+  have := List.all_eq_true.mp Sol.Tc.GemmInvG.instrsOK_ok gi hmem
   simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at this
   exact this.1
 

@@ -154,9 +154,9 @@ theorem cpa_issue {a : Nat → Int} (ha : InB Bd a)
   obtain ⟨s, hSk, hcont, hr, hb, -, -⟩ := hT
   have hsc : s.cont = .instr gi :: rest := hcont ▸ hc
   obtain ⟨hkV, htab, hmem, -⟩ := head_info hm hSk hsc
-  obtain ⟨d, sA, n, ss, hgi⟩ := Sol.Tc.GemmCtaG.kd_cpa hkd
+  obtain ⟨d, sA, n, ss, hgi⟩ := Sol.Tc.GemmInvG.kd_cpa hkd
   have hg : gi.guard = none := by
-    have := List.all_eq_true.mp Sol.Tc.GemmThreadG.instrsOK_ok gi hmem
+    have := List.all_eq_true.mp Sol.Tc.GemmInvG.instrsOK_ok gi hmem
     simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at this
     exact this.1
   obtain ⟨rfl, o, rfl⟩ := size_at hmem hgi

@@ -1,9 +1,9 @@
 import Sol.Tc.GemmIexE
-import Sol.Tc.GemmFootG
+import Sol.Tc.GemmInstrG
 
 /-! # The copies' source cells and the global stores' ranges (edge launch)
 
-As `Sol.Tc.GemmFootG`: each copy's source cells are its source plus twice their index, within
+As `Sol.Tc.GemmInstrG`: each copy's source cells are its source plus twice their index, within
 `[0, 2^60)`, and each global vector store's range is within `[0, 2^60)` (checked by the kernel on
 every choice's tail, where the stores are). -/
 
@@ -85,7 +85,7 @@ theorem stv_bound {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} (hs : gemmSV m k =
   by_cases hkE : k < kE
   · exfalso
     have hok := Checks.stvPlOK_ok
-    simp only [Sol.Tc.GemmFootG.stvPlOK, Bool.and_eq_true, List.all_eq_true] at hok
+    simp only [Sol.Tc.GemmInstrG.stvPlOK, Bool.and_eq_true, List.all_eq_true] at hok
     have hsite := hok.1 gi hmem
     rw [hgi] at hsite
     have hpl := hok.2 k (List.mem_range.mpr (by omega))

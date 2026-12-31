@@ -261,11 +261,6 @@ abbrev e16 : 𝕜 := fitEta FloatFormat.bf16 ({} : FMods)
 theorem u32_eq : (u32 : 𝕜) = 2 ^ (-(24 : ℤ)) := by
   simp [u32, roundUnit, FloatFormat.p, FloatFormat.fp32]
 
-theorem q_le : (1 + (u32 : 𝕜)) ^ 16 ≤ 2 := by
-  rw [u32_eq]
-  have h : (2 : 𝕜) ^ (-(24 : ℤ)) = 1 / 16777216 := by norm_num [zpow_neg]
-  rw [h]; norm_num
-
 theorem rhoM_le : (rhoM : 𝕜) ≤ 1 := by
   simp only [rhoM, FloatFormat.p, FloatFormat.fp32]; norm_num [zpow_neg]
 
@@ -287,7 +282,5 @@ theorem tauM_le {amax : 𝕜} (h0 : 0 ≤ amax) (h1 : amax ≤ 2 ^ (40 : ℕ)) :
 theorem e32_le : (e32 : 𝕜) ≤ 1 := by
   simp only [e32, fitEta, roundEta, FloatFormat.p, FloatFormat.emin, FloatFormat.fp32]; norm_num
 
-theorem e16_le : (e16 : 𝕜) ≤ 1 := by
-  simp only [e16, fitEta, roundEta, FloatFormat.p, FloatFormat.emin, FloatFormat.bf16]; norm_num
 end Sol.Tc.GemmErrG
 

@@ -1,5 +1,5 @@
 import Sol.Tc.GemmLdmDataE
-import Sol.Tc.GemmMmaDataG
+import Sol.Tc.GemmDataG
 
 /-! # The `mma.sync` data fact
 

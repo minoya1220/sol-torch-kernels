@@ -1,24 +1,13 @@
 import Sol.Tc.GemmPosG
 import Sol.Tc.CtaTr
 import Sol.Tc.ExecIndep
+import Sol.Tc.MemWin
 
-/-! # The GEMM's CTA invariant
+/-! # Barriers, commits and copies in the GEMM's trace
 
-`GInv` says where the 128 threads of the GEMM's CTA stand and what the CTA-local state holds, by
-each thread's place `ks i` in the trace:
-
-* each thread is at its place (`TInv`, or the start), its copy-group count the commits before its
-  place plus a fixed offset;
-* the threads stand in one barrier phase: all between the same two barriers, or arrived at the
-  next one and waiting, and the barrier's round lists the warps that arrived;
-* every copy in flight is one a thread issued before its place, the latest to its 16-byte chunk,
-  in a group not yet waited for;
-* until the epilogue, a chunk whose latest copy is done holds the global data the copy read;
-* each epilogue store a thread has made left its 64-bit cell, with the value the valuation gives
-  the store (`EpiOK`).
-
-The places of each kind (barriers, commits, waits, copies) are the trace's, checked against the
-kernel-checked table (`placesOK`). -/
+Facts of the places of each kind (barriers, commits, waits, copies), from the kernel-checked table
+(`placesOK`, `stepsOK`): how the barrier phase `ph`, the commit count `cm` and the wait count `lw` change along the
+trace, and what a barrier does to a warp (`perform_bar0`). The invariant over them is `Sol.Tc.GemmInvE.GInv`. -/
 
 set_option linter.unusedSectionVars false
 
@@ -26,6 +15,7 @@ namespace Sol.Tc.GemmInvG
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG
+open PtxSem.Symbolic.Reconstruct.WarpBfly (ebind_ok eif_throw_ok)
 open Sol.Tc.Gemm (body flat)
 open Checks
 
@@ -53,179 +43,91 @@ theorem body_tag : Sol.Tc.GemmPosG.stmtTagIsSeq body = true := by decide +kernel
 /-- The copy at `q` is the latest to its chunk before place `k`. -/
 def Latest (q k : Nat) : Prop := ∀ q' ∈ cpaPos, q < q' → q' < k → keyOf q' ≠ keyOf q
 
-/-! ## The invariant -/
-
-section Inv
-
-variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
-  [Spec.Transcendental 𝕜]
-
-/-- The GEMM's barrier: `bar.sync 0`. -/
-def bid0 : BarId := ⟨0, by decide⟩
-
-variable (L : Launch 𝕜) (envV : Fin 128 → Var → Option (Val 𝕜)) (M₀ : Mem 𝕜)
-  (W_all : Fin 128 → List SymGlobalWrite) (src dst : Fin 128 → Nat → Nat)
-
-/-- Thread `i` is at place `k` of the trace: its start, or as `TInv` says. -/
-def AtPos (i : Fin 128) (k : Nat) (st : SThread 𝕜) : Prop :=
-  (k = 0 ∧ st.cont = [body]) ∨ TInv L i.val (envV i) M₀ iex decAllG gemmS (W_all i) k (fun _ => True) st
-
-/-- Where a thread stands in phase `p` (after `p` barriers): between barriers `p - 1` and `p`, or
-arrived at barrier `p` and waiting there. -/
-def Stand (p k : Nat) (st : Status) : Prop :=
-  (ph k = p ∧ (p < (nT + 4) → k ≤ barsL.getD p 0) ∧ (st = .running ∨ (k = nEnd ∧ st = .exited))) ∨
-  (p < (nT + 4) ∧ k = barsL.getD p 0 + 1 ∧ st = .atBar bid0)
-
-/-- The copy that thread `o` issued at place `q`, as it stands when the thread is at place `k`:
-committed once a commit lies between, in group `cm q` plus the thread's offset. -/
-def opOf (δ : Fin 128 → Nat) (o : Fin 128) (q k : Nat) : AsyncOp :=
-  .asyncCopy (src o q) (dst o q) 16 16 o.val (if cm q < cm k then some (cm q + δ o) else none)
-
-/-- The 16-byte chunk at `d` of shared memory holds the eight 16-bit values at `s` in the launch's
-global memory. -/
-def ChunkHolds (sh : Mem 𝕜) (d s : Nat) : Prop :=
-  ∀ c : Nat, c < 8 → sh.load (d + 2 * c) .w16 = M₀.load (s + 2 * c) .w16
-
-/-- The epilogue store at site `s` of a thread valued by `E` left its cell in `sh`: a 64-bit cell at
-the store's address, no cell starting inside it, no 128-bit pair cell 8 bytes below it when it is
-the upper half of a 16-byte block (a later store there would split it), and the value the
-valuation gives the stored operand. -/
-def StCell (E : Var → Option (Val 𝕜)) (sh : Mem 𝕜) (s : Nat) : Prop :=
-  ∃ (a : Nat) (v : Val 𝕜), E (.warpValue s 3 1) = some (.int a) ∧ sh.rd a = some ⟨.w64, v⟩ ∧
-    (∀ k : Nat, 0 < k → k < 8 → sh.rd (a + k) = none) ∧
-    (a % 16 = 8 → ∀ lo hi, sh.rd (a - 8) ≠ some ⟨.w128, .pair lo hi⟩) ∧
-    ∀ u, E (.warpValue s 3 0) = some u → Val.Agree .w64 u v ∧ u.IntFits .w64
-
-/-- Every epilogue store each thread has made left its cell. -/
-def EpiOK (sh : Mem 𝕜) (ks : Fin 128 → Nat) : Prop :=
-  ∀ (o : Fin 128) (q : Nat), kdAt q = .stsh → q < ks o → StCell (envV o) sh (stSite q)
-
-/-- The CTA invariant at places `ks`, copy-group offsets `δ` and phase `p`. -/
-structure GInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) (ks : Fin 128 → Nat) (δ : Fin 128 → Nat)
-    (p : Nat) : Prop where
-  pos : ∀ i, AtPos L envV M₀ W_all i (ks i) (ths i)
-  le : ∀ i, ks i ≤ nEnd
-  grp : ∀ i, (ths i).th.cpGroups = cm (ks i) + δ i
-  ple : p ≤ (nT + 4)
-  stand : ∀ i, Stand p (ks i) (ths i).th.status
-  bars0 : (loc.bars (0, bid0)).count = none ∧ ∀ w, w ∈ (loc.bars (0, bid0)).warps ↔
-    (w < 4 ∧ ∀ i : Fin 128, i.val / 32 = w → (ths i).th.status = .atBar bid0)
-  barsO : ∀ key, key ≠ (0, bid0) → loc.bars key = {}
-  infl : ∀ op ∈ loc.inflight, ∃ (o : Fin 128) (q : Nat), q ∈ cpaPos ∧ q < ks o ∧
-    op = opOf src dst δ o q (ks o) ∧ Latest q (ks o) ∧ (cm q < cm (ks o) → lw (ks o) ≤ cm q)
-  cells : (∀ i, ks i < epiStart) → ∀ (o : Fin 128) (q : Nat), q ∈ cpaPos → q < ks o → Latest q (ks o) →
-    opOf src dst δ o q (ks o) ∉ loc.inflight → ChunkHolds M₀ loc.shared (dst o q) (src o q)
-  epi : EpiOK envV loc.shared ks
-
-/-- The CTA invariant. -/
-def PInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) : Prop :=
-  ∃ ks δ p, GInv L envV M₀ W_all src dst ths loc ks δ p
-
-/-- At launch: every thread at the start, nothing in flight, no barrier round. -/
-theorem init_cta (ths : Fin 128 → SThread 𝕜) (h : ∀ i, (ths i).cont = [body] ∧ (ths i).th.status = .running) :
-    PInv L envV M₀ W_all src dst ths { shared := Mem.empty, mbar := fun _ => none } := by
-  refine ⟨fun _ => 0, fun i => (ths i).th.cpGroups, 0, ⟨fun i => .inl ⟨rfl, (h i).1⟩, fun _ => Nat.zero_le _,
-    fun i => by simp [cm], Nat.zero_le _, fun i => .inl ⟨by simp [ph], fun _ => Nat.zero_le _, .inl (h i).2⟩,
-    ⟨rfl, fun w => ?_⟩, fun _ _ => rfl, fun op hop => by simp at hop, fun _ o q _ hq => absurd hq (by omega),
-    fun o q _ hq => absurd hq (by omega)⟩⟩
-  simp only [List.not_mem_nil, false_iff, not_and]
-  intro hw hall
-  have h0 := hall ⟨w * 32, by omega⟩ (by simp)
-  rw [(h _).2] at h0
-  cases h0
-
-/-- A thread at a place whose head is an instruction: the instruction is the body's. -/
-theorem atPos_head {i : Fin 128} {k : Nat} {st : SThread 𝕜} {gi : GInstr} {rest : List Stmt}
-    (h : AtPos L envV M₀ W_all i k st) (hc : st.cont = .instr gi :: rest) :
-    gi ∈ flat body ∧ ∃ s, gemmS k = some s ∧ s.cont = st.cont := by
-  rcases h with ⟨_, h0⟩ | ⟨s, hs, hcont, _⟩
-  · rw [hc] at h0
-    have hb : body = .instr gi := (List.cons.inj h0).1.symm
-    have := body_tag
-    rw [hb] at this
-    cases this
-  · rw [hcont] at hc
-    exact ⟨(head_info hs hc).2.2.1, s, hs, hcont.symm⟩
-
-theorem cta_coll {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} (hP : PInv L envV M₀ W_all src dst ths loc)
-    (i : Fin 128) (g : GInstr) (k : List Stmt) (hc : (ths i).cont = .instr g :: k)
-    (hcol : g.instr.collective?.isSome = true) : TrCollOK g.instr := by
-  obtain ⟨ks, δ, p, hG⟩ := hP
-  have hmem := (atPos_head L envV M₀ W_all (hG.pos i) hc).1
-  have := List.all_eq_true.mp collsOK_ok g hmem
-  simp only [hcol, Bool.not_true, Bool.false_or] at this
-  exact trCollOK_of this
-
-theorem cta_uniq {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} (hP : PInv L envV M₀ W_all src dst ths loc)
-    (i j : Fin 128) (g : GInstr) (k : List Stmt) (g' : GInstr) (k' : List Stmt)
-    (hc : (ths i).cont = .instr g :: k) (hc' : (ths j).cont = .instr g' :: k') (hs : g.site = g'.site) :
-    g = g' := by
-  obtain ⟨ks, δ, p, hG⟩ := hP
-  have h1 := instrAt_of_mem (atPos_head L envV M₀ W_all (hG.pos i) hc).1
-  have h2 := instrAt_of_mem (atPos_head L envV M₀ W_all (hG.pos j) hc').1
-  rw [hs, h2] at h1
-  exact (Option.some.inj h1).symm
-
-end Inv
-
-section Epi
-
-variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
-  [Spec.Transcendental 𝕜] {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
-  {W_all : Fin 128 → List SymGlobalWrite} {src dst : Fin 128 → Nat → Nat}
-
-/-! ## The epilogue's phase -/
-
 theorem ph7 {k : Nat} (hk : k ≤ nEnd) : (nT + 3) ≤ ph k ↔ (578 * nT + 701) ≤ k := by
   have := List.all_eq_true.mp ph7OK_ok k (List.mem_range.mpr (by omega))
   simpa using this
 
-theorem stsh_ge {q : Nat} (hq : q < nEnd) (h : kdAt q = .stsh) : epiStart ≤ q := by
-  have := List.all_eq_true.mp placesOK_ok q (List.mem_range.mpr hq)
-  simp only [Bool.and_eq_true, beq_iff_eq] at this
-  have h5 := this.1.2
-  simp only [h, decide_true] at h5
-  exact (of_decide_eq_true h5.symm).1
+theorem step_at {k : Nat} (hk : k < nEnd) :
+    cm (k + 1) = cm k + (if kdAt k = .commit then 1 else 0) ∧
+    ph (k + 1) = ph k + (if kdAt k = .bar then 1 else 0) ∧
+    lw (k + 1) = (match kdAt k with | .wait m => cm k - m | _ => lw k) ∧
+    lw k ≤ cm k ∧ (kdAt k = .stvsh → k < 312) := by
+  have h := List.all_eq_true.mp stepsOK_ok k (List.mem_range.mpr hk)
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.or_eq_true, ne_eq] at h
+  obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := h
+  exact ⟨h1, h2, h3, h4, fun hs => h5.resolve_left (by simpa using hs)⟩
 
-/-- Once a thread has made an epilogue store, every thread is in phase (nT + 3) or later. -/
-theorem epi_late {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
-    (hG : GInv L envV M₀ W_all src dst ths loc ks δ p) {o : Fin 128} {q : Nat} (hq : kdAt q = .stsh)
-    (hqk : q < ks o) : ∀ j, (578 * nT + 701) ≤ ks j := by
-  have hko := hG.le o
-  have hq3 : epiStart ≤ q := stsh_ge (by omega) hq
-  simp only [epiStart] at hq3
-  have hp7 : (nT + 3) ≤ p := by
-    rcases hG.stand o with ⟨hph, -, -⟩ | ⟨hp8, hk, -⟩
-    · rw [← hph]; exact (ph7 (by omega)).mpr (by omega)
-    · exact (bars_late p hp8).mp (by omega)
-  intro j
-  have hkj := hG.le j
-  rcases hG.stand j with ⟨hph, -, -⟩ | ⟨hp8, hk, -⟩
-  · exact (ph7 (by omega)).mp (by omega)
-  · have := (bars_late p hp8).mpr hp7; omega
+theorem bar_mem {p : Nat} (hp : p < nT + 4) : barsL.getD p 0 ∈ barsL := by
+  have hl : barsL.length = nT + 4 := by have := nT_ge; simp [barsL]; omega
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega), Option.getD_some]
+  exact List.getElem_mem _
 
-/-- In phase (nT + 3) or later no copy is in flight. -/
-theorem infl_nil {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
-    (hG : GInv L envV M₀ W_all src dst ths loc ks δ p) (hl : ∀ j, (578 * nT + 701) ≤ ks j) : loc.inflight = [] := by
-  rcases hinf : loc.inflight with _ | ⟨op, rest⟩
-  · rfl
-  · exfalso
-    obtain ⟨o, q, hq, -, -, -, hlw⟩ := hG.infl op (by rw [hinf]; exact List.mem_cons_self ..)
-    have hok := lateOK_ok
-    simp only [lateOK, Bool.and_eq_true, List.all_eq_true, List.mem_range, beq_iff_eq,
-      decide_eq_true_eq] at hok
-    have hko := hG.le o
-    obtain ⟨hc, hw⟩ := hok.1 (ks o - (578 * nT + 701)) (by have := hl o; omega)
-    rw [show (578 * nT + 701) + (ks o - (578 * nT + 701)) = ks o by have := hl o; omega] at hc hw
-    have hq6 := hok.2 q hq
-    have := hlw (by omega)
-    omega
+theorem instrsOK_ok : instrsOK = true := by decide +kernel
 
-/-- The epilogue stores stay when shared memory does and the places only move past other kinds. -/
-theorem epi_frame {sh : Mem 𝕜} {ks ks' : Fin 128 → Nat} (h : EpiOK envV sh ks)
-    (hks : ∀ o q, kdAt q = .stsh → q < ks' o → q < ks o) : EpiOK envV sh ks' :=
-  fun o q hq hqk => h o q hq (hks o q hq hqk)
+theorem ph_small {k : Nat} (hk : k ≤ 312) : ph k = 0 := by
+  simp only [ph, List.length_eq_zero_iff, List.filter_eq_nil_iff, decide_eq_true_eq]
+  exact fun b hb => by have := (bars_mem b hb).1; omega
 
-end Epi
+theorem ph_bar {p : Nat} (hp : p < nT + 4) : ph (barsL.getD p 0 + 1) = p + 1 := (bars_at p hp).1
+
+theorem bar_next {p : Nat} (hp : p + 1 < nT + 4) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 :=
+  (bars_at p (by omega)).2.1 hp
+
+theorem bar_le {p : Nat} (hp : p < nT + 4) : barsL.getD p 0 ≤ 578 * nT + 760 := (bars_at p hp).2.2.1
+
+theorem kd_cpa {i : Instr} (h : kdOf i = .cpa) : ∃ d s n ss, i = .cpAsync d s n ss := by
+  cases i <;> simp only [kdOf] at h <;> (try split at h) <;> simp_all
+
+/-! ## The barrier -/
+
+/-- The GEMM's barrier: `bar.sync 0`. -/
+def bid0 : BarId := ⟨0, by decide⟩
+
+section Bar
+variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
+  [Spec.Transcendental 𝕜]
+
+/-- `bar.sync 0` for a warp: its lanes wait at barrier 0, and the warp joins the round. -/
+theorem perform_bar0 {L : Launch 𝕜} {sh sh' : CTAShared 𝕜} {ws : List (Nat × Waiting 𝕜)}
+    {ths : List (Nat × Thread 𝕜)} {q : Nat × Waiting 𝕜} {ws' : List (Nat × Waiting 𝕜)}
+    (hws : ws = q :: ws') (hI : q.2.instr = .bar true (.imm 0) none)
+    (h : performCollective L ws sh = .ok (ths, sh')) :
+    ths = ws.map (fun p => (p.1, { p.2.th with status := .atBar bid0 })) ∧
+      sh' = { sh with bars := (upd sh.bars (L.rankOf q.1, bid0)
+        ({ warps := (sh.bars (L.rankOf q.1, bid0)).warps ++ [q.1 / 32], count := none } : BarRound)) } := by
+  subst hws
+  unfold performCollective at h
+  simp only [List.head?_cons] at h
+  rw [hI] at h
+  dsimp only at h
+  obtain ⟨ops, hops, h⟩ := ebind_ok h
+  -- the first lane's operands: barrier 0, no count
+  rw [List.mapM_cons] at hops
+  obtain ⟨o, ho, hops⟩ := ebind_ok hops
+  obtain ⟨os, -, hops⟩ := ebind_ok hops
+  simp only [hI, Thread.int?, Thread.eval] at ho
+  simp [Option.mapM, pure, Except.pure, bind, Except.bind] at ho
+  simp only [pure, Except.pure, Except.ok.injEq] at hops
+  subst hops
+  obtain ⟨_, h⟩ := eif_throw_ok h
+  have hbid : q.2.barId? = some bid0 := by
+    simp [Waiting.barId?, hI, Thread.int?, Thread.eval, bid0]
+  rw [hbid] at h; dsimp only at h
+  obtain ⟨_, h⟩ := eif_throw_ok h
+  obtain ⟨_, h⟩ := eif_throw_ok h
+  simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  subst ho
+  exact ⟨by simp, by simp⟩
+
+theorem barsOK_ok : barsOK = true := by decide +kernel
+
+theorem bar_form {gi : GInstr} (h1 : barOK gi = true) {sy : Bool} {a : Operand B32} {b : Option (Operand B32)}
+    (h2 : gi.instr = .bar sy a b) : sy = true ∧ a = .imm 0 ∧ b = none := by
+  unfold barOK at h1
+  rw [h2] at h1
+  split at h1 <;> simp_all
+
+end Bar
 
 end Sol.Tc.GemmInvG

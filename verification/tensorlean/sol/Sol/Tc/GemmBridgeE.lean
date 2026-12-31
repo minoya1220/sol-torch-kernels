@@ -31,9 +31,6 @@ theorem kdAt_eq (m : Nat) {k : Nat} (hk : k < kE) : kdAt m k = Sol.Tc.GemmPosG.k
   · rfl
   · cases Sol.Tc.GemmPosG.instrAt s <;> rfl
 
-theorem frAt_eq (m : Nat) {k : Nat} (hk : k < kE) : frAt m k = Sol.Tc.GemmPosG.frAt k := by
-  simp only [frAt, Sol.Tc.GemmPosG.frAt, tabAt_eq' m hk]
-
 theorem lookup_fst {α β γ γ' : Type} [BEq α] (key : α) : ∀ {l : List (α × β × γ)} {l' : List (α × β × γ')},
     l.map (fun e => (e.1, e.2.1)) = l'.map (fun e => (e.1, e.2.1)) →
     (l.lookup key).map (·.1) = (l'.lookup key).map (·.1)

@@ -108,7 +108,7 @@ theorem iex_w {pr : PureRegs} {gi : GInstr} {r : PureExecResult} (hie : iex pr g
     subst hr
     exact this
 
-open Sol.Tc.GemmPosG Sol.Tc.GemmFootG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG
+open Sol.Tc.GemmPosG Sol.Tc.GemmInstrG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG
 open Sol.Tc.Poly (pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.StmtCert
 

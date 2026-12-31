@@ -28,14 +28,6 @@ def prodF (o : Fin 128) : Var → 𝕜
       (fragC L M₀ c o s (p / 256)) (o.val % 32) (p / 16 % 16)
   | _ => 0
 
-theorem tree_envP (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
-    ∃ u, T.evalVal (envP L M₀ c o) M₀ = some u ∧
-      FP.scalar .f32 u = some ((((leaves T).map (prodF L M₀ c o)).sum : 𝕜) : ExtReal 𝕜) := by
-  apply tree_eval T hT
-  intro v hv
-  obtain ⟨s, p, rfl, hp⟩ := leaves_prod hT v hv
-  simp [envP, hp, prodF]
-
 theorem leafVals (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
     ∀ v ∈ leaves T, envP L M₀ c o v = some (.num .fp32 ((prodF L M₀ c o v : 𝕜) : ExtReal 𝕜)) := by
   intro v hv

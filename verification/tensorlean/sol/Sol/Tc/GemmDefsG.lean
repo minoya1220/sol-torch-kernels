@@ -47,16 +47,6 @@ def DL : ExecCfg := { packD := true, shfls := shflsL }
 def iex (pr : PureRegs) (gi : GInstr) : Option PureExecResult :=
   pathExecT 0 DL TL block ps rmG decAllG pr (.instr gi)
 
-/-- The trace's start: the body, the initial registers. -/
-def s0 : TSt := ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩
-
-/-- `f` steps of the trace from `s` (`none` if it ends sooner). -/
-def stepN : Nat → TSt → Option TSt
-  | 0, s => some s
-  | f + 1, s => match tstep iex decAllG s with
-    | some (s', _) => stepN f s'
-    | none => none
-
 /-- The coded trace's start: the whole body, the initial registers. -/
 def cs0 : CSt := ⟨[.sub []], initPureRegs0, false⟩
 
@@ -139,9 +129,6 @@ def kdAt (k : Nat) : Kd :=
   | s + 1 => match instrAt s with
     | some g => kdOf g.instr
     | none => .other
-
-/-- Place `k`'s continuation, by places in the body. -/
-def frAt (k : Nat) : List Frame := (tabAt k).2.1
 
 end Sol.Tc.GemmPosG
 
@@ -226,13 +213,10 @@ def lateOK : Bool := ((List.range 264).all fun j => cm ((578 * nT + 701) + j) ==
 
 end Sol.Tc.GemmInvG
 
-namespace Sol.Tc.GemmThreadG
+namespace Sol.Tc.GemmInvG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open Sol.Tc.Gemm (body flat)
-
-/-- Only place 0 stands for the whole body (checked on the table). -/
-def startOK : Bool := (List.range nEnd).all fun k => k == 0 || frAt k != [.sub []]
 
 /-- Place by place: the commits, barriers and waits before it, and where the zero-fill lies. -/
 def stepsOK : Bool := (List.range nEnd).all fun k =>
@@ -242,25 +226,17 @@ def stepsOK : Bool := (List.range nEnd).all fun k =>
   decide (lw k ≤ cm k) &&
   (decide (kdAt k ≠ .stvsh) || decide (k < 312))
 
-/-- A copy to a chunk that an earlier copy wrote comes in a later group, after a wait for the
-earlier one's group. -/
-def keysOK : Bool := cpaPos.all fun k => cpaPos.all fun q =>
-  !(decide (q < k) && keyOf q == keyOf k) || (decide (cm q < cm k) && decide (cm q < lw k))
-
 def coll4 : Instr → Bool
   | .ldmatrix .. | .mmaSync .. | .bar .. | .shfl .. => true
   | _ => false
 
 def instrsOK : Bool := (flat body).all fun gi => gi.guard.isNone && (okI gi.instr || coll4 gi.instr)
 
-/-- Every place before the end has a statement to run (checked on the table). -/
-def frOK : Bool := (List.range nEnd).all fun k => frAt k != []
+end Sol.Tc.GemmInvG
 
-end Sol.Tc.GemmThreadG
-
-namespace Sol.Tc.GemmWarpG
+namespace Sol.Tc.GemmInvG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
-open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG
+open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open Sol.Tc.Gemm (body flat)
 
 /-- The GEMM's barriers are all `bar.sync 0`. -/
@@ -272,20 +248,17 @@ def barOK (gi : GInstr) : Bool :=
 
 def barsOK : Bool := (flat body).all barOK
 
-end Sol.Tc.GemmWarpG
+end Sol.Tc.GemmInvG
 
 namespace Sol.Tc.GemmEpiG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
-open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmThreadG
+open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG
 open Sol.Tc.Gemm (body flat)
 
 /-- Every `st.shared` of the body is a 64-bit store. -/
 def stOK : Bool := (flat body).all fun g => match g.instr with
   | .st .shared t w _ _ => decide (t.width = .w64) && decide (w = .w64)
   | _ => true
-
-/-- The zeroing stores of shared memory all come before place 3013. -/
-def stvOK : Bool := (List.range nEnd).all fun k => kdAt k != .stvsh || decide (k < (578 * nT + 701))
 
 end Sol.Tc.GemmEpiG
 
@@ -302,26 +275,9 @@ def dstN (t q : Nat) : Nat := match cpaAt q with | some (D, _, _) => ((evalTidOn
 /-- The global address it reads, as a polynomial in the launch's symbols. -/
 def srcP (t q : Nat) : Poly := match cpaAt q with | some (_, S, _) => (pev (CT t) S).getD [] | none => []
 
-/-- Aligned, and the same chunk for the same stage chunk. -/
-def alOK : Bool := (List.range 128).all fun t => (List.range (8 * nT)).all fun i =>
-  dstN t (cpaPos.getD i 0) % 16 == 0 && dstN t (cpaPos.getD i 0) == dstN t (cpaPos.getD (i % 24) 0)
-
-/-- A global address term: a polynomial at least `0`, of 16-byte multiples. -/
-def srcOKp (t : Nat) (S : SymTerm) : Bool := match pev (CT t) S with
-  | some p => decide (0 ≤ (ival Bd p).1) && allDvd 16 p
-  | none => false
-
-/-- The recorded copies: a tid-only shared address, a polynomial global address, size 16. -/
-def cpaLOK : Bool := cpaL.all fun (_, D, S, z) => z == 16 && isTidOnlyIntTerm D &&
-  (List.range 128).all fun t => (match evalTidOnly t D with | some x => decide (0 ≤ x) | none => false) &&
-    srcOKp t S
-
 /-- Every copy in the body is of 16 bytes, with a source size. -/
 def sizeOK : Bool := (Sol.Tc.Gemm.flat Sol.Tc.Gemm.body).all fun g => match g.instr with
   | .cpAsync _ _ n ss => n == 16 && ss.isSome | _ => true
-
-/-- The 16-byte chunks of the 128 threads' 24 stage chunks. -/
-def slotL : List Nat := (List.range 3072).map fun j => dstN (j / 24) (cpaPos.getD (j % 24) 0) / 16
 
 /-- Strictly increasing. -/
 def chainLt : List Nat → Bool
@@ -340,8 +296,6 @@ def msort : Nat → List Nat → List Nat
   | 0, l => l
   | d + 1, l => if l.length ≤ 1 then l else
       merge l.length (msort d (l.take (l.length / 2))) (msort d (l.drop (l.length / 2)))
-
-def slotsOK : Bool := chainLt (msort 13 slotL)
 
 end Sol.Tc.GemmAddrG
 
@@ -554,36 +508,9 @@ def noGLdOK : Bool := (flat body).all fun g => match g.instr with
 
 end Sol.Tc.GemmIexG
 
-namespace Sol.Tc.GemmFootG
+namespace Sol.Tc.GemmInstrG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.Poly
-
-/-- The copies' cells: not constant source terms, each thread's source a polynomial in
-`[0, 2^60 - 16)`, each cell the source plus twice its index. -/
-def cpaCellOK : Bool := cpaL.all fun (_, _, S, z) => z == 16 &&
-  (match S with | .const _ => false | _ => true) && (List.range 128).all fun t =>
-    match pev (CT t) S with
-    | some p => decide (0 ≤ (ival Bd p).1) && decide ((ival Bd p).2 + 16 < 2 ^ 60) &&
-        (List.range 8).all fun c => c == 0 ||
-          pev (CT t) (.app2 (.ibin .add ⟨.b, .w64⟩) S (.const (c * Width.w16.bytes))) == some (add p (const (2 * c)))
-    | none => false
-
-/-- The global vector store at place `578 nT + j`: its address terms polynomials with
-values in `[0, 2^60 - 64)`. -/
-def stvAt (j : Nat) : Bool :=
-  match cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with
-  | some c => match cdecode Sol.Tc.Gemm.body c with
-    | some s => match s.cont with
-      | .instr gi :: _ => match iex s.regs gi with
-        | some r => r.stvBases.all fun b => decide (b.len * b.width.bytes ≤ 64) &&
-            (List.range 128).all fun t =>
-            match pev (CT t) b.addr with
-            | some p => decide (0 ≤ (ival Bd p).1) && decide ((ival Bd p).2 + 64 < 2 ^ 60)
-            | none => false
-        | none => false
-      | _ => false
-    | none => false
-  | none => false
 
 /-- The global vector stores' places. -/
 def stvPlOK : Bool := ((Sol.Tc.Gemm.flat Sol.Tc.Gemm.body).all fun g => match g.instr with
@@ -591,10 +518,10 @@ def stvPlOK : Bool := ((Sol.Tc.Gemm.flat Sol.Tc.Gemm.body).all fun g => match g.
   (List.range nEnd).all fun k => !([797, 809, 821, 832].contains (tabAt k).1.1) ||
     [(578 * nT + 896), (578 * nT + 919), (578 * nT + 942), (578 * nT + 962)].contains k
 
-end Sol.Tc.GemmFootG
+end Sol.Tc.GemmInstrG
 
 namespace Sol.Tc.GemmInstrG
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmFootG Sol.Tc.GemmIexG
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmInstrG Sol.Tc.GemmIexG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open Sol.Tc.Gemm (body flat)
 open Sol.Tc.Poly (pev ival eval InB)
@@ -614,7 +541,7 @@ end Sol.Tc.GemmInstrG
 namespace Sol.Tc.GemmGridG
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunG
 open Sol.Tc.Gemm (body flat)
-open Sol.Tc.GemmPosG Sol.Tc.GemmFootG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG
+open Sol.Tc.GemmPosG Sol.Tc.GemmInstrG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG
 open Sol.Tc.Poly (pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.StmtCert
 
@@ -899,27 +826,7 @@ end Sol.Tc.GemmErrG
 
 namespace Sol.Tc.GemmOutG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmInvG Sol.Tc.GemmPosG
-open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.GemmGridG Sol.Tc.GemmFootG
-
-/-- The writes the step at `578 nT + j` records, by `tstep`. -/
-def wrAt' (j : Nat) : Option (List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite) :=
-  match cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with
-  | some c => (cdecode Sol.Tc.Gemm.body c).bind fun s => (tstep iex decAllG s).map (·.2.writes)
-  | none => none
-
-def wrAtOK : Bool :=
-  match wrAt' 896, wrAt' 919, wrAt' 942, wrAt' 962 with
-  | some l1, some l2, some l3, some l4 => wrLitG.length == (l1 ++ l2 ++ l3 ++ l4).length &&
-      (List.zip wrLitG (l1 ++ l2 ++ l3 ++ l4)).all fun (p, w) => symTermEq p.1 w.addr && symTermEq p.2 w.val
-  | _, _, _, _ => false
-
-/-- The output cells, by write and thread, as `64 r + cc`. -/
-def outCodes : List Nat := wrLitG.flatMap fun (ad, _) => (List.range 128).map fun t =>
-  match Sol.Tc.Poly.pev (CT t) ad with
-  | some p => 64 * (decRC p).1 + (decRC p).2
-  | none => 0
-
-def coverOK : Bool := msort 12 outCodes == (List.range 2048).map fun x => 2 * x
+open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.GemmGridG Sol.Tc.GemmInstrG
 
 end Sol.Tc.GemmOutG
 

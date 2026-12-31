@@ -60,15 +60,6 @@ theorem find_site_of_mem {l : List GInstr} (hu : (l.map (·.site)).Nodup) {gi : 
 theorem instrAt_of_mem {gi : GInstr} (hm : gi ∈ flat body) : instrAt gi.site = some gi :=
   find_site_of_mem (by simpa [sitesUnique] using sitesUnique_ok) hm
 
-/-- The occurrence of place `k`'s instruction. -/
-def occAt (k : Nat) : Nat := (tabAt k).1.2
-
-/-- The loop register's constant value at place `k`, where it is a constant. -/
-def c668 (k : Nat) : Option Int := (tabAt k).2.2.1
-
-/-- `%r664`'s constant value at place `k`, where it is a constant. -/
-def c664 (k : Nat) : Option Int := (tabAt k).2.2.2
-
 theorem gemmS_lt {k : Nat} {s : TSt} (h : gemmS k = some s) (hne : s.cont ≠ []) : k < nEnd := by
   obtain ⟨c, hc, hd⟩ := codedS_some h
   by_contra hge
@@ -95,17 +86,6 @@ theorem pos_info {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) :
   rw [hc1] at hc2; cases hc2
   exact ⟨c, hd, by simp [tabAt, List.getD_eq_getElem?_getD, ht]⟩
 
-theorem cdecode_regs {c : CSt} {s : TSt} (h : cdecode body c = some s) : s.regs = c.regs := by
-  simp only [cdecode, Option.map_eq_some_iff] at h
-  obtain ⟨_, _, rfl⟩ := h; rfl
-
-/-- The loop registers' constants, as the table has them, are the trace state's. -/
-theorem pos_consts {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) :
-    c668 k = cstOf (s.regs.get B32 668) ∧ c664 k = cstOf (s.regs.get B32 664) := by
-  obtain ⟨c, hd, ht⟩ := pos_info h hk
-  rw [cdecode_regs hd]
-  simp [c668, c664, ht, ginfo]
-
 /-- What the table says of a place whose head is an instruction: the instruction's site and
 occurrence, its kind, and that it is the body's. -/
 theorem head_info {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (h : gemmS k = some s)
@@ -131,13 +111,5 @@ theorem head_info {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (h : gemm
       rw [ht]; simp [ginfo, hst]
     refine ⟨hk, htab, hmem, ?_⟩
     simp [kdAt, htab, instrAt_of_mem hmem]
-
-/-- Place `k`'s continuation is the trace state's, by the table's places. -/
-theorem pos_fr {k : Nat} {s : TSt} (h : gemmS k = some s) (hk : k < nEnd) :
-    (frAt k).mapM (Frame.dec body) = some s.cont := by
-  obtain ⟨c, hd, ht⟩ := pos_info h hk
-  simp only [cdecode, Option.map_eq_some_iff] at hd
-  obtain ⟨l, hl, rfl⟩ := hd
-  simp [frAt, ht, ginfo, hl]
 
 end Sol.Tc.GemmPosG

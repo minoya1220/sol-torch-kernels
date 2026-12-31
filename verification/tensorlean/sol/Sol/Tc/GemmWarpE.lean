@@ -1,5 +1,5 @@
 import Sol.Tc.GemmCtaE
-import Sol.Tc.GemmWarpG
+import Sol.Tc.GemmInvG
 
 /-! # The GEMM's warp step -/
 
@@ -9,7 +9,7 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbol
 open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE Sol.Tc.GemmInvE Sol.Tc.GemmThreadE Sol.Tc.GemmCtaE
 open Sol.Tc.GemmPosG (Kd kdOf)
 open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart ph cm lw keyOf Latest bid0 body_tag)
-open Sol.Tc.GemmWarpG (perform_bar0 barOK barsOK barsOK_ok bar_form)
+open Sol.Tc.GemmInvG (perform_bar0 barOK barsOK barsOK_ok bar_form)
 open PtxSem.Symbolic.Reconstruct.WarpBfly (laneState_waiting ebind_ok eif_throw_ok)
 open Sol.Tc.Gemm (body flat)
 open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)

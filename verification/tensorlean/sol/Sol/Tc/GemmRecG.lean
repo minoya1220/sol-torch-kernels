@@ -9,7 +9,7 @@ them in order with `#lit` and builds the instance `gk`. Nothing here is trusted:
 
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 open Sol.Tc.GemmPosG Sol.Tc.GemmInvG Sol.Tc.GemmAddrG Sol.Tc.GemmFragG Sol.Tc.GemmOutG Sol.Tc.GemmEpiTabG
-open Sol.Tc.GemmThreadG Sol.Tc.GemmWarpG Sol.Tc.GemmEnvG Sol.Tc.GemmGridG
+open Sol.Tc.GemmInvG Sol.Tc.GemmEnvG Sol.Tc.GemmGridG
 
 deriving instance Lean.ToExpr for Sol.Tc.SymTc.CSt
 

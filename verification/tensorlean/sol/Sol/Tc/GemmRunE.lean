@@ -54,7 +54,6 @@ def Bd (i : Nat) : Nat := if i < 4 ∨ i = 7 ∨ i = 8 then 127 else if i = 9 th
 /-- `M / 64` rounded down past the partial tile: `M = 64 (cx + dm) + 1 + a9`. -/
 def mP : Poly := add (scale 64 (add (atom 0) (atom 2))) (add (const 1) (atom 9))
 def nP : Poly := add (scale 64 (add (atom 1) (atom 3))) (add (const 8) (scale 8 (atom 10)))
-def zP : Poly := add (atom 7) (add (const 1) (atom 8))
 
 def pvalG : Nat → Width → Option Poly
   | 0, .w64 => some (scale 16 (atom 4)) | 8, .w32 => some mP | 12, .w32 => some (const GK.KK)
@@ -227,9 +226,6 @@ def run (pr : PureRegs) : Stmt → ME PureExecResult
 
 def resG : Except String (PureExecResult × (Rec × List SymTerm × CpaS)) := (run initPureRegs0 body).run (({} : Rec), [], [])
 
-def recG : Rec := match resG with | .ok (_, rc) => rc.1 | .error _ => {}
-def undecG : List SymTerm := match resG with | .ok (_, rc) => rc.2.1 | .error _ => []
-def cpaSG : CpaS := match resG with | .ok (_, rc) => rc.2.2 | .error _ => []
 def decAllG (g : SymTerm) : Option Bool :=
   match decOfG 0 g with
   | some b => if lanes.all (fun j => decOfG j g == some b) then some b else none
@@ -258,9 +254,6 @@ def decAllE (g : SymTerm) : Option Bool :=
   match decAllG g with
   | some b => some b
   | none => if symTermEq g gExitE then some false else none
-
-/-- The recorded tables, with the zero-filled copies. -/
-def TS : TcCfgS := { toTcCfg := recG.T, cpaS := cpaSG }
 
 end Sol.Tc.GemmRunE
 

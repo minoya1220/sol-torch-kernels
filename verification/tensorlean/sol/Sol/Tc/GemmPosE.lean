@@ -21,15 +21,6 @@ open ChecksE
 
 variable [GK] [Checks] [GKE] [ChecksE]
 
-/-- The occurrence of place `k`'s instruction. -/
-def occAt (m k : Nat) : Nat := (tabAt m k).1.2
-
-/-- The loop register's constant value at place `k`, where it is a constant. -/
-def c668 (m k : Nat) : Option Int := (tabAt m k).2.2.1
-
-/-- `%r664`'s constant value at place `k`, where it is a constant. -/
-def c664 (m k : Nat) : Option Int := (tabAt m k).2.2.2
-
 section
 variable {m : Nat} (hm : m < 16)
 include hm
@@ -62,20 +53,9 @@ theorem pos_info {k : Nat} {s : TSt} (h : gemmSV m k = some s) (hk : k < endV m)
 
 end
 
-theorem cdecode_regs {c : CSt} {s : TSt} (h : cdecode body c = some s) : s.regs = c.regs := by
-  simp only [cdecode, Option.map_eq_some_iff] at h
-  obtain ⟨_, _, rfl⟩ := h; rfl
-
 section
 variable {m : Nat} (hm : m < 16)
 include hm
-
-/-- The loop registers' constants, as the table has them, are the trace state's. -/
-theorem pos_consts {k : Nat} {s : TSt} (h : gemmSV m k = some s) (hk : k < endV m) :
-    c668 m k = cstOf (s.regs.get B32 668) ∧ c664 m k = cstOf (s.regs.get B32 664) := by
-  obtain ⟨c, hd, ht⟩ := pos_info hm h hk
-  rw [cdecode_regs hd]
-  simp [c668, c664, ht, ginfo]
 
 /-- What the table says of a place whose head is an instruction: the instruction's site and
 occurrence, its kind, and that it is the body's. -/

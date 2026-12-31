@@ -47,19 +47,5 @@ theorem gemm_tab : ∀ k, k < nEnd → ∃ c, cstepN Sol.Tc.Gemm.body iex decAll
 /-- The GEMM's trace, as `TraceSim` takes it. -/
 def gemmS : Nat → Option TSt := codedS Sol.Tc.Gemm.body iex decAllG cs0
 
-theorem gemmS_next : ∀ k s s' r, gemmS k = some s → tstep iex decAllG s = some (s', r) → gemmS (k + 1) = some s' :=
-  codedS_next
-
-theorem gemmS_end : ∀ k s, gemmS k = some s → tstep iex decAllG s = none → s.cont = [] ∨ s.exited = true :=
-  codedS_end gemm_run.1 gemm_run.2
-
-theorem gemmS_after : ∀ k s, gemmS k = some s → tstep iex decAllG s = none → ∀ k', k < k' → gemmS k' = none :=
-  codedS_after gemm_run.1 gemm_run.2
-
-theorem gemmS_exc : ∀ k s, gemmS k = some s → s.exited = true → s.cont = [] :=
-  codedS_exc gemm_run.1 gemm_run.2
-
-theorem gemmS_zero : gemmS 0 = some ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩ := rfl
-
 end Sol.Tc.GemmRunG
 

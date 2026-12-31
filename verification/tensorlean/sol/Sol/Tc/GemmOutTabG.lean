@@ -17,9 +17,6 @@ variable [GK] [Checks]
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-theorem scalar_zero : FP.scalar (𝕜 := 𝕜) .f32 (.int 0) = some ((0 : 𝕜) : ExtReal 𝕜) := by
-  simp [FP.scalar, FTy.packed, FTy.fmt, ofVal_zero]
-
 /-- Such a tree's value: the sum of its leaves', exactly. -/
 theorem tree_eval {env : Var → Option (Val 𝕜)} {M : Mem 𝕜} {f : Var → 𝕜} :
     ∀ (t : SymTerm), addTree t = true → (∀ v ∈ leaves t, env v = some (.num .fp32 (f v : ExtReal 𝕜))) →

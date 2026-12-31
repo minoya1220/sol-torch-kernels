@@ -72,10 +72,6 @@ theorem gemmSV_after : ∀ k s, gemmSV m k = some s → tstep iex (decV m) s = n
 theorem gemmSV_exc : ∀ k s, gemmSV m k = some s → s.exited = true → s.cont = [] :=
   codedS_exc (runV hm).1 (runV hm).2
 
-theorem gemmSV_stop {k : Nat} {s : TSt} (hS : gemmSV m k = some s) (ht : tstep iex (decV m) s = none) :
-    k = endV m ∧ s.cont = [] :=
-  codedS_stop (runV hm).1 (runV hm).2 hS ht
-
 end
 
 theorem gemmSV_zero (m : Nat) : gemmSV m 0 = some ⟨[Sol.Tc.Gemm.body], initPureRegs0, false⟩ := rfl

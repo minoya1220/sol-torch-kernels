@@ -4,7 +4,7 @@ import Sol.Tc.ExecIndep
 /-! # Thread-step facts that hold for any K
 
 The GEMM body is the same program for every K, so these facts about its instructions, copied from
-the K = 512 proof (`Sol/TcK512/GemmThreadG.lean`, which cannot be imported beside this tree because of
+the K = 512 proof (`Sol/TcK512/GemmInvG.lean`, which cannot be imported beside this tree because of
 a name clash), hold as they stand. -/
 
 set_option linter.unusedSectionVars false
