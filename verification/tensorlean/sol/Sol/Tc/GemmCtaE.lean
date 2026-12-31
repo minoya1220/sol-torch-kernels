@@ -1,3 +1,4 @@
+import Sol.Tc.GemmCtaG
 import Sol.Tc.GemmThreadE
 import Sol.Tc.MemZero
 
@@ -10,6 +11,11 @@ open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE Sol.Tc.GemmInvE Sol.Tc.GemmThr
 open Sol.Tc.GemmPosG (Kd kdOf)
 open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart ph cm lw keyOf Latest bid0)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -41,21 +47,18 @@ theorem tinv_setStatus {tid : Nat} {envV' : Var → Option (Val 𝕜)} {W : List
   obtain ⟨s, h1, h2, h3, h4, _, h6⟩ := h
   exact ⟨s, h1, h2, h3, h4, fun h => by simp [SCTAConfig.setStatus] at h, h6⟩
 
-theorem ph_bar {p : Nat} (hp : p < 8) : ph (barsL.getD p 0 + 1) = p + 1 := by
-  interval_cases p <;> decide
+theorem ph_bar {p : Nat} (hp : p < (nT + 4)) : ph (barsL.getD p 0 + 1) = p + 1 := Sol.Tc.GemmCtaG.ph_bar hp
 
-theorem bar_next {p : Nat} (hp : p + 1 < 8) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 := by
-  have : p < 7 := by omega
-  interval_cases p <;> decide
+theorem bar_next {p : Nat} (hp : p + 1 < (nT + 4)) : barsL.getD p 0 + 1 ≤ barsL.getD (p + 1) 0 := Sol.Tc.GemmCtaG.bar_next hp
 
-theorem ph_late {k : Nat} (hk : kE ≤ k) : ph k = 8 := by
-  simp only [kE] at hk
-  simp only [ph, barsL, List.filter_cons, List.filter_nil]
-  simp [show 312 < k by omega, show 551 < k by omega, show 1221 < k by omega, show 1799 < k by omega,
-    show 2319 < k by omega, show 2839 < k by omega, show 3012 < k by omega, show 3072 < k by omega]
+theorem ph_late {k : Nat} (hk : kE ≤ k) : ph k = nT + 4 := by
+  have hl : barsL.length = nT + 4 := by have := nT_ge; simp [barsL]; omega
+  rw [← hl, ph, List.filter_eq_self.mpr fun b hb => ?_]
+  have := Checks.bars_mem b hb
+  have := (Checks.bars_at (ph b) this.2.1).2.2.1
+  exact decide_eq_true (by omega)
 
-theorem bar_le {p : Nat} (hp : p < 8) : barsL.getD p 0 ≤ 3072 := by
-  interval_cases p <;> decide
+theorem bar_le {p : Nat} (hp : p < (nT + 4)) : barsL.getD p 0 ≤ (578 * nT + 760) := Sol.Tc.GemmCtaG.bar_le hp
 
 /-- The barrier's release keeps the invariant: all threads arrived, and they move to the next
 phase. -/
@@ -78,7 +81,7 @@ theorem bar_cta (hcl : L.clustered = false) {s : SCTAConfig 𝕜 128} {key : Nat
   -- some warp arrived, so the phase is before the end
   obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (by simpa using hne)
   obtain ⟨hw4, hwall⟩ := (hG.bars0.2 w).mp hw
-  have hp8 : p < 8 := by
+  have hp8 : p < (nT + 4) := by
     have h0 := hwall ⟨w * 32, by omega⟩ (by simp)
     rcases hG.stand ⟨w * 32, by omega⟩ with ⟨-, -, h | ⟨-, h⟩⟩ | ⟨h8, -, -⟩
     · rw [h] at h0; cases h0
@@ -101,9 +104,9 @@ theorem bar_cta (hcl : L.clustered = false) {s : SCTAConfig 𝕜 128} {key : Nat
         · have hle : ks j < endV (mv j) := by
             have hkE : ks j < kE := by
               rcases hG.stand j with ⟨-, hle, h' | ⟨he, h'⟩⟩ | ⟨-, he, -⟩
-              · have := hle hp8; have := bar_le hp8; simp only [kE]; omega
-              · have := hle hp8; have := bar_le hp8; simp only [kE]; omega
-              · rw [he]; have := bar_le hp8; simp only [kE]; omega
+              · have := hle hp8; have := bar_le hp8; omega
+              · have := hle hp8; have := bar_le hp8; omega
+              · rw [he]; have := bar_le hp8; omega
             simp only [endV]; omega
           rcases hG.pos j with ⟨-, h0⟩ | ⟨s0, hs0, hc0, -⟩
           · rw [h] at h0; cases h0

@@ -20,7 +20,13 @@ open Sol.Tc.GemmPosG (Kd kdOf)
 open Sol.Tc.GemmEpiTabG
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StepVal
 open Sol.Tc.Gemm (body flat)
-open Sol.Tc.GemmEnvG (ldsOK ldsOK_ok ph8OK ph8OK_ok ph8 no_ldsh ldv_shape isIntOnly_tid partAt_fits)
+open Sol.Tc.GemmEnvG (ldsOK ldsOK_ok ph8OK ph8 no_ldsh ldv_shape isIntOnly_tid partAt_fits)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le ph8OK_ok)
+open ChecksE
+open scoped Sol.Tc.GemmRunG
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -50,12 +56,12 @@ theorem stSite_eq {q : Nat} (hq : q < kE) : stSite q = Sol.Tc.GemmInvG.stSite q 
 
 /-- The shared stores' places, from the full-tile table. -/
 theorem st_placeE {q : Nat} (hq : q < kE) (h : kdAt 0 q = .stsh) :
-    711 ≤ stSite q ∧ stSite q < 727 ∧ q = 3040 + 2 * (stSite q - 711) := by
+    711 ≤ stSite q ∧ stSite q < 727 ∧ q = (578 * nT + 728) + 2 * (stSite q - 711) := by
   rw [stSite_eq hq]
-  exact st_place (by simp only [kE] at hq; omega) (by rw [← Sol.Tc.GemmBridgeE.kdAt_eq 0 hq]; exact h)
+  exact st_place (by omega) (by rw [← Sol.Tc.GemmBridgeE.kdAt_eq 0 hq]; exact h)
 
-theorem st_place_ofE {si : Nat} (h : si < 16) : kdAt 0 (3040 + 2 * si) = .stsh ∧ stSite (3040 + 2 * si) = 711 + si := by
-  have hq : 3040 + 2 * si < kE := by simp only [kE]; omega
+theorem st_place_ofE {si : Nat} (h : si < 16) : kdAt 0 ((578 * nT + 728) + 2 * si) = .stsh ∧ stSite ((578 * nT + 728) + 2 * si) = 711 + si := by
+  have hq : (578 * nT + 728) + 2 * si < kE := by omega
   rw [Sol.Tc.GemmBridgeE.kdAt_eq 0 hq, stSite_eq hq]
   exact st_place_of h
 
@@ -74,9 +80,9 @@ theorem envV_stAddr {o : Fin 128} {s a : Nat} (h : envV L M₀ c o (.warpValue s
   · rw [he] at h; cases h
   rw [he] at h
   simp only [Option.map_some, Option.some.injEq, Val.int.injEq] at h
-  obtain ⟨h1, h2, -⟩ := stw_entry hl
+  obtain ⟨h1, h2, -⟩ := stw_entry (stwL_eq ▸ hl)
   refine ⟨h1, h2, ?_⟩
-  rw [stA_of hl he, h]; simp
+  rw [stA_of (stwL_eq ▸ hl) he, h]; simp
 
 theorem envV_stVal (o : Fin 128) (s : Nat) : envV L M₀ c o (.warpValue s 3 0) = stwV L M₀ c o s := by
   rw [envV_epi L M₀ c o s 3 0 (by omega)]
@@ -144,14 +150,14 @@ theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 
     rw [show kE + (ks i - kE) = ks i by omega, hkd'] at this
     cases this
   rw [Sol.Tc.GemmBridgeE.kdAt_eq _ hkE] at hkd'
-  obtain ⟨hk3, hs1, hs2⟩ := ld_place (by simp only [kE] at hkE; omega) hkd'
+  obtain ⟨hk3, hs1, hs2⟩ := ld_place (by omega) hkd'
   rw [← stSite_eq hkE] at hs1 hs2
   have hsite : stSite (ks i) = gi.site := by simp [stSite, ← tabAt_pre' (mv i) hkE, htab]
   rw [hsite] at hs1 hs2
   -- the load's address
   obtain ⟨r, hie⟩ := iex_some hm hS hsc (by intro tgt h; rw [hgi] at h; cases h)
   obtain ⟨A, hA, htot, haddrEq⟩ := iex_ldv hie hgi (guard_none hm hS hsc)
-  obtain ⟨-, -, hAt, hev⟩ := ldv_entry hA
+  obtain ⟨-, -, hAt, hev⟩ := ldv_entry (ldvL_eq ▸ hA)
   obtain ⟨x, hx, hx0⟩ := hev i.val i.isLt
   have hpx : x = (pa : ℤ) := by
     have hu' : (st.regs.toSymRegs.addr a).evalVal (envV Lg M₀ c i) M₀ = some (.int x) := by
@@ -168,7 +174,7 @@ theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 
       rw [envV_tid] at hu; exact (Option.some.inj hu).symm
     have := addr_evalVal_eq_of_intOnly hvar hr hb hint hpa hu'
     injection this
-  have hpl : ldA i.val gi.site = pa := by rw [ldA_of hA hx, hpx]; simp
+  have hpl : ldA i.val gi.site = pa := by rw [ldA_of (ldvL_eq ▸ hA) hx, hpx]; simp
   have hqp : q = pa := by
     simp only [Launch.placeOf, Launch.sharedCell, hcl, Bool.not_false, if_true, Bool.false_eq_true,
       false_and, if_false, Option.some.injEq] at hq
@@ -183,12 +189,12 @@ theorem shl_data (hcl : L.clustered = false) (s : SCTAConfig 𝕜 128) (i : Fin 
   set e := wrT.getD (32 * i.val + 4 * li + j) 0 with he_def
   set o : Fin 128 := ⟨e / 16, by omega⟩ with ho
   obtain ⟨hsq, hsite'⟩ := st_place_ofE (si := e % 16) (Nat.mod_lt _ (by omega))
-  have hle : ∀ j, ks j ≤ 3276 := fun j => le_trans (hG.le j) (endV_le (hG.var j))
-  have hp8 : p = 8 := by
+  have hle : ∀ j, ks j ≤ nEnd := fun j => le_trans (hG.le j) (endV_le (hG.var j))
+  have hp8 : p = (nT + 4) := by
     rcases hG.stand i with ⟨hph, -, -⟩ | ⟨-, -, hbar⟩
     · rw [← hph]; exact (ph8 (hle i)).mpr hk3
     · rw [hrun] at hbar; cases hbar
-  have hko : 3040 + 2 * (e % 16) < ks o := by
+  have hko : (578 * nT + 728) + 2 * (e % 16) < ks o := by
     rcases hG.stand o with ⟨hph, -, -⟩ | ⟨hp, -, -⟩
     · have := (ph8 (hle o)).mp (by rw [hph, hp8]); omega
     · omega

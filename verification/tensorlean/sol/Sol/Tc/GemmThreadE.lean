@@ -1,3 +1,4 @@
+import Sol.Tc.GemmThreadG
 import Sol.Tc.GemmInvE
 
 /-! # The GEMM's thread step
@@ -14,6 +15,11 @@ open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE Sol.Tc.GemmInvE
 open Sol.Tc.GemmPosG (Kd kdOf instrAt instrAt_of_mem stmtTagIsSeq frame_instr_mem)
 open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart trCollB collsOK body_tag ph cm lw keyOf Latest bid0)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-! ## The start place -/
 
@@ -54,12 +60,6 @@ theorem subAt_lt : ∀ (s : Stmt) (i : Nat) (p : List Nat) (t : Stmt), subAt s (
       simp only [subAt] at h; have := subAt_le b p t h; simp; omega
   | .doWhile b c, _ + 1, p, t, h => by simp [subAt] at h
 
-/-- Only place 0 stands for the whole body (checked on the table). -/
-def startOK : Bool := allPlaces fun m k => k == 0 || frAt m k != [.sub []]
-
-set_option maxRecDepth 100000 in
-theorem startOK_ok : startOK = true := by decide +kernel
-
 /-- A place whose continuation is the whole body is the start. -/
 theorem gemmS_body {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} (h : gemmSV m k = some s) (hc : s.cont = [body]) : k = 0 := by
   have hk := gemmS_lt hm h (by rw [hc]; simp)
@@ -93,26 +93,7 @@ theorem gemmS_body {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} (h : gemmSV m k =
     simp only [List.cons.injEq] at hl
     rw [hl'] at hl; simp at hl
 
-
 /-! ## Facts of the table -/
-
-/-- Place by place: the commits, barriers and waits before it, and where the zero-fill lies. -/
-def stepsOK : Bool := allPlaces fun m k =>
-  cm (k + 1) == cm k + (if kdAt m k = .commit then 1 else 0) &&
-  ph (k + 1) == ph k + (if kdAt m k = .bar then 1 else 0) &&
-  lw (k + 1) == (match kdAt m k with | .wait m => cm k - m | _ => lw k) &&
-  decide (lw k ≤ cm k) &&
-  (decide (kdAt m k ≠ .stvsh) || decide (k < 312))
-
-set_option maxRecDepth 100000 in
-theorem stepsOK_ok : stepsOK = true := by decide +kernel
-
-/-- A copy to a chunk that an earlier copy wrote comes in a later group, after a wait for the
-earlier one's group. -/
-def keysOK : Bool := cpaPos.all fun k => cpaPos.all fun q =>
-  !(decide (q < k) && keyOf q == keyOf k) || (decide (cm q < cm k) && decide (cm q < lw k))
-
-theorem keysOK_ok : keysOK = true := by decide +kernel
 
 theorem step_at {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) :
     cm (k + 1) = cm k + (if kdAt m k = .commit then 1 else 0) ∧
@@ -142,8 +123,10 @@ theorem keys_at {k q : Nat} (hk : k ∈ cpaPos) (hq : q ∈ cpaPos) (hlt : q < k
   exact h
 
 theorem cpa_lt {q : Nat} (hq : q ∈ cpaPos) : 351 ≤ q ∧ q < kE := by
-  simp only [cpaPos, List.mem_cons, List.not_mem_nil, or_false] at hq
-  simp only [kE]; omega
+  have := nT_ge
+  simp only [cpaPos, List.mem_append, List.mem_flatMap, List.mem_cons, List.mem_map, List.mem_range, List.not_mem_nil,
+    or_false] at hq
+  rcases hq with h | ⟨a, ha, b, hb, h⟩ <;> omega
 
 theorem latest_succ {q k : Nat} : Latest q (k + 1) ↔ Latest q k ∧ (k ∈ cpaPos → q < k → keyOf k ≠ keyOf q) := by
   constructor
@@ -155,8 +138,7 @@ theorem latest_succ {q k : Nat} : Latest q (k + 1) ↔ Latest q k ∧ (k ∈ cpa
     · obtain rfl : q' = k := by omega
       exact hk hq' h1
 
-theorem bar_mem {p : Nat} (hp : p < 8) : barsL.getD p 0 ∈ barsL := by
-  interval_cases p <;> decide
+theorem bar_mem {p : Nat} (hp : p < (nT + 4)) : barsL.getD p 0 ∈ barsL := Sol.Tc.GemmThreadG.bar_mem hp
 
 /-- A structural step stands for no instruction. -/
 theorem struct_info {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {st : Stmt} {rest : List Stmt} (h : gemmSV m k = some s)
@@ -198,14 +180,6 @@ theorem tinv_mono {L : Launch 𝕜} {tid : Nat} {envV : Var → Option (Val 𝕜
   exact ⟨s, h1, h2, h3, h4, h5, fun sw hsw a hr => (h6 sw hsw a hr).imp (hm sw) id⟩
 
 /-! ## The GEMM's instructions: unguarded, plain or one of four collectives -/
-
-def coll4 : Instr → Bool
-  | .ldmatrix .. | .mmaSync .. | .bar .. | .shfl .. => true
-  | _ => false
-
-def instrsOK : Bool := (flat body).all fun gi => gi.guard.isNone && (okI gi.instr || coll4 gi.instr)
-
-theorem instrsOK_ok : instrsOK = true := by decide +kernel
 
 theorem exec_coll4 {L : Launch 𝕜} {tid : Nat} {i : Instr} {th th' : Thread 𝕜} {sh sh' : CTAShared 𝕜}
     (hc : coll4 i = true) : exec L tid i th sh ≠ .next th' sh' := by
@@ -341,12 +315,6 @@ theorem exec_status {L : Launch 𝕜} {tid : Nat} {i : Instr} {th th' : Thread �
 
 end T
 
-/-- Every place before the end has a statement to run (checked on the table). -/
-def frOK : Bool := allPlaces fun m k => frAt m k != []
-
-set_option maxRecDepth 100000 in
-theorem frOK_ok : frOK = true := by decide +kernel
-
 theorem gemmS_ne_nil {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} (h : gemmSV m k = some s) (hk : k < endV m) : s.cont ≠ [] := by
   have hf := pos_fr hm h hk
   have hne := allPlaces_at frOK_ok (fun m k hk => by simp only [frAt_pre m hk]) hm hk
@@ -424,7 +392,6 @@ theorem step_kinds {m : Nat} (hm : m < 16) {L : Launch 𝕜} {tid : Nat} {st st'
       obtain ⟨rfl, rfl⟩ := h
       exact ⟨rfl, rfl, fun g => by simp [sexec]⟩
 
-
 /-! ## The copy-group instructions -/
 
 /-- `commit_group`'s effect on a copy in flight. -/
@@ -465,12 +432,7 @@ theorem commitF_other {src dst szs : Fin 128 → Nat → Nat} {δ : Fin 128 → 
   simp only [opOf]
   split_ifs <;> simp [commitF, hv]
 
-theorem ph_small {k : Nat} (hk : k ≤ 312) : ph k = 0 := by
-  simp only [ph, barsL, List.filter_cons, List.filter_nil]
-  have : ¬ (312 < k) := by omega
-  simp [show ¬ (312 < k) from this, show ¬ (551 < k) by omega, show ¬ (1221 < k) by omega,
-    show ¬ (1799 < k) by omega, show ¬ (2319 < k) by omega, show ¬ (2839 < k) by omega,
-    show ¬ (3012 < k) by omega, show ¬ (3072 < k) by omega]
+theorem ph_small {k : Nat} (hk : k ≤ 312) : ph k = 0 := Sol.Tc.GemmThreadG.ph_small hk
 
 /-! ## The thread step -/
 

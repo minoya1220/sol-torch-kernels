@@ -1,5 +1,5 @@
-import Sol.Tc.GemmTailE
 import Sol.Tc.GemmRmE
+import Sol.Tc.GemmTraceVE
 import Sol.Tc.PolyCmp
 
 /-! # The store branches' guards
@@ -11,20 +11,11 @@ choice `mvOf a t`, the four answers as bits, makes `decV` sound for thread `t` (
 
 namespace Sol.Tc.GemmRunE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.Poly
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-/-- A guard's two comparisons, `X ≥ Y` each. -/
-def gCmp (t : Nat) (g : SymTerm) : Option ((Poly × Poly) × (Poly × Poly)) :=
-  match g with
-  | .app2 (.pbin .or) (.app2 (.setp .ge ⟨.s, .w32⟩) X1 Y1) (.app2 (.setp .ge ⟨.s, .w32⟩) X2 Y2) =>
-    match cmpOK (CT t) X1 Y1, cmpOK (CT t) X2 Y2 with
-    | some c1, some c2 => some (c1, c2)
-    | _, _ => none
-  | _ => none
-
-def gsOK : Bool := gsE.length == 4 && (List.range 128).all fun t => gsE.all fun g => (gCmp t g).isSome
-
-set_option maxRecDepth 100000 in
-theorem gsOK_ok : gsOK = true := by decide +kernel
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-- Whether thread `t` skips the store a guard guards (`true`: past the matrix). -/
 def gB (a : Nat → Int) (t : Nat) (g : SymTerm) : Bool :=

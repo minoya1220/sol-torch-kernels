@@ -7,8 +7,8 @@ Choice 0's trace takes every store branch, and its 16 output writes come in four
 one block for each store branch (`wb`). Every choice's tail writes only writes of the blocks whose
 branch it takes (`wrWalkOK`). Each output write is 32-bit, unguarded, and its address, for each
 thread, is `pC + 2 (z M N + row N + col) + r` with `row` and `col` the two sides of its branch's
-test and `0 ≤ r ≤ 12` (`wrCert`); each copy's source is `pA + 512 (z M + row) + r` or
-`pB + 512 (z N + row) + r` with `row` its row test's side and `0 ≤ r ≤ 496` (`srcCert`). -/
+test and `0 ≤ r ≤ 12` (`wrCert`); each copy's source is `pA + (128 * nT) (z M + row) + r` or
+`pB + (128 * nT) (z N + row) + r` with `row` its row test's side and `0 ≤ r ≤ (128 * nT - 16)` (`srcCert`). -/
 
 namespace Sol.Tc.GemmGridE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunE
@@ -16,6 +16,11 @@ open Sol.Tc.Gemm (body flat)
 open Sol.Tc.GemmGridG (shvCase_w pure_w noGStOK noGStOK_ok)
 open Sol.Tc.Poly (Poly pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.GridSoundVal (SymGlobalWrite)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 set_option maxRecDepth 100000 in
 theorem tcCaseS_w {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
@@ -45,7 +50,7 @@ theorem tcCaseS_w {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureE
     rcases hn : occOf TLS.K pr gi.site with _ | n <;> simp only [hn, bind, Option.bind] at h
     · cases h
     have hnone : TLS.cpa.lookup (gi.site, n) = none := by
-      rw [show TLS.cpa = cpaL from rfl, Sol.Tc.GemmAddrE.cpaL_nil]; rfl
+      rw [show TLS.cpa = cpaL from rfl, ChecksE.cpaL_nil]; rfl
     rw [hnone] at h
     simp only at h
     rcases hA : TLS.cpaS.lookup (gi.site, n) with _ | ⟨Dt, St, Pt⟩ <;> simp only [hA] at h
@@ -68,76 +73,11 @@ theorem iex_w {pr : PureRegs} {gi : GInstr} {r : PureExecResult} (hie : iex pr g
     subst hr
     exact this
 
-/-- The writes a state's step records. -/
-def wrOf (s : TSt) : List SymGlobalWrite :=
-  match s.cont with
-  | .instr gi :: _ => ((iex s.regs gi).map (·.writes)).getD []
-  | _ => []
-
-/-- The writes the step `j` places into choice `m`'s tail records. -/
-def wrAt (m j : Nat) : List SymGlobalWrite :=
-  (((cstepN body iex (decV m) j cEndLE).bind (cdecode body)).map wrOf).getD []
-
-/-- Choice 0's output writes, by store branch. -/
-def wb : List (List SymGlobalWrite) := [9, 32, 55, 75].map (wrAt 0)
-
-/-- Two writes, the same. -/
-def wEq (w w' : SymGlobalWrite) : Bool :=
-  symTermEq w.guard w'.guard && symTermEq w.addr w'.addr && w.width == w'.width && symTermEq w.val w'.val
-
 theorem wEq_eq {w w' : SymGlobalWrite} (h : wEq w w' = true) : w = w' := by
   simp only [wEq, Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
   cases w; cases w'
   simp only at h1 h2 h3 h4
   rw [(symTermEq_iff _ _).mp h1, (symTermEq_iff _ _).mp h2, h3, (symTermEq_iff _ _).mp h4]
-
-/-- A write of a block whose branch choice `m` takes. -/
-def wrIn (m : Nat) (w : SymGlobalWrite) : Bool :=
-  (List.range 4).any fun b => !((bv m).getD b true) && (wb.getD b []).any (wEq w)
-
-/-- From `c`, each of the next `n + 1` states' writes `wrIn m`. -/
-def wrWalk (m : Nat) : Nat → CSt → Bool
-  | 0, c => (((cdecode body c).map wrOf).getD []).all (wrIn m)
-  | n + 1, c => (((cdecode body c).map wrOf).getD []).all (wrIn m) &&
-      match ctstep body iex (decV m) c with
-      | some (c', _) => wrWalk m n c'
-      | none => true
-
-def wrWalkOK : Bool := (List.range 16).all fun m => wrWalk m (lenV m) cEndLE
-
-/-- A side of a test at least 0. -/
-def nonneg (p : Poly) : Bool := decide (0 ≤ (ival Bd p).1)
-
-/-- Within `[lo, hi]`. -/
-def within (p : Poly) (lo hi : Int) : Bool := decide (lo ≤ (ival Bd p).1) && decide ((ival Bd p).2 ≤ hi)
-
-/-- An output write's address: `pC + 2 (z M N + row N + col) + r`, `0 ≤ r ≤ 12`, `col` a multiple
-of 8, its branch's test `col ≥ N ∨ row ≥ M`. -/
-def certC (p X1 Y1 X2 Y2 : Poly) : Bool :=
-  Y1 == nP && Y2 == mP && allDvd 8 X1 && nonneg X1 && nonneg X2 && allDvd 4 p &&
-    within (sub p (add (scale 16 (atom 6)) (scale 2 (add (add (mul (atom 7) (mul mP nP)) (mul X2 nP)) X1)))) 0 12
-
-/-- Block `b`'s writes for thread `t`. -/
-def wrCert (t b : Nat) : Bool :=
-  (wb.getD b []).all fun w => w.width == .w32 && (match w.guard with | .const 1 => true | _ => false) &&
-    match pev (CT t) w.addr, gCmp t (gsE.getD b .unknown) with
-    | some p, some ((X1, Y1), (X2, Y2)) => certC p X1 Y1 X2 Y2
-    | _, _ => false
-
-/-- A copy's source: `pA + 512 (z M + row) + r` (`row < M`) or `pB + 512 (z N + row) + r`
-(`row < N`), `0 ≤ r ≤ 496`. -/
-def certAB (S X Y : Poly) : Bool :=
-  nonneg X && ((Y == mP && within (sub S (add (scale 16 (atom 4)) (scale 512 (add (mul (atom 7) mP) X)))) 0 496) ||
-    (Y == nP && within (sub S (add (scale 16 (atom 5)) (scale 512 (add (mul (atom 7) nP) X)))) 0 496))
-
-def srcCert (t : Nat) : Bool := Sol.Tc.GemmInvG.cpaPos.all fun q =>
-  match Sol.Tc.GemmAddrE.cpaCmp t q with
-  | some (X, Y) => certAB (Sol.Tc.GemmAddrE.srcP t q) X Y
-  | none => false
-
-/-- The checks for threads `[32 a, 32 a + 32)`. -/
-def thOK (a : Nat) : Bool := (List.range' (32 * a) 32).all fun t =>
-  ((List.range 4).all fun b => wrCert t b) && srcCert t
 
 end Sol.Tc.GemmGridE

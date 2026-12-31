@@ -19,16 +19,21 @@ open Sol.Tc.GemmRunE Sol.Tc.GemmEnvE Sol.Tc.SymTc Sol.Tc.Poly
 open Sol.Tc.GemmLaunchG (paramSum E hpsE)
 
 set_option linter.unusedSectionVars false
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
 /-- The parameter bytes of the launch with sizes `M`, `N` and bases `pA`, `pB`, `pC`. -/
 def pvalL (M N pA pB pC : Nat) : Nat → Width → Option ℤ
-  | 0, .w64 => some pA | 8, .w32 => some M | 12, .w32 => some Sol.Tc.GemmRun.KK
-  | 16, .w32 => some 1 | 20, .w32 => some Sol.Tc.GemmRun.KK | 24, .w32 => some (Sol.Tc.GemmRun.KK * M)
-  | 32, .w64 => some pB | 40, .w32 => some N | 44, .w32 => some Sol.Tc.GemmRun.KK
-  | 48, .w32 => some 1 | 52, .w32 => some Sol.Tc.GemmRun.KK | 56, .w32 => some (Sol.Tc.GemmRun.KK * N)
+  | 0, .w64 => some pA | 8, .w32 => some M | 12, .w32 => some GK.KK
+  | 16, .w32 => some 1 | 20, .w32 => some GK.KK | 24, .w32 => some (GK.KK * M)
+  | 32, .w64 => some pB | 40, .w32 => some N | 44, .w32 => some GK.KK
+  | 48, .w32 => some 1 | 52, .w32 => some GK.KK | 56, .w32 => some (GK.KK * N)
   | 64, .w64 => some pC | 80, .w32 => some 1 | 84, .w32 => some N | 88, .w32 => some (M * N)
   | 96, .w32 => some 1
   | _, _ => none
@@ -79,9 +84,12 @@ theorem launchFits : E.LaunchFits block L := by
   have hmn : M * N ≤ (64 * 128) * (64 * 128) := Nat.mul_le_mul (by have := hF.Mhi; omega) (by have := hF.Nhi; omega)
   have hM := hF.Mhi; have hN := hF.Nhi
   have hA := hF.pAlt; have hB := hF.pBlt; have hC := hF.pClt
+  have hT := nT_le
+  have hTM : nT * M ≤ 8 * (64 * 128) := Nat.mul_le_mul hT (by omega)
+  have hTN : nT * N ≤ 8 * (64 * 128) := Nat.mul_le_mul hT (by omega)
   rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals
-    refine param_fits hF rfl ?_ ?_ <;> (try simp only [Width.bits, Sol.Tc.GemmRun.KK]) <;> (try push_cast) <;>
+    refine param_fits hF rfl ?_ ?_ <;> (try simp only [Width.bits, KK_eq, mul_assoc]) <;> (try push_cast) <;>
       first | omega | nlinarith
 
 /-- The symbols of CTA `c` are within their bounds. -/
@@ -127,7 +135,7 @@ theorem pvalG_eval (c : Fin L.nctaid.size) {off : Nat} {w : Width} {p : Poly} (h
   unfold pvalG at h
   split at h <;> (try cases h) <;> refine ⟨_, rfl, ?_⟩ <;>
     simp only [mP, nP, eval_scale, eval_add, eval_mul, eval_atom, eval_const, aOf, h4, h5, h6, h8, h40,
-      Option.getD_some, Sol.Tc.GemmRun.KK, eM, eN] <;> (try push_cast) <;> first | omega | ring1
+      Option.getD_some, KK_eq, eM, eN] <;> (try push_cast) <;> first | omega | ring1
 
 theorem conc_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
     Sol.ConcSound (ceG i.val (aOf L c)) (envV L M₀ c i) M₀ := by

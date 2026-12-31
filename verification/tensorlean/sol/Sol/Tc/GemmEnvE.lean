@@ -11,10 +11,15 @@ namespace Sol.Tc.GemmEnvE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunE
   Sol.Tc.GemmAddrE Sol.Tc.GemmEpiTabG
 open Sol.Tc.GemmInvG (cpaPos)
-open Sol.Tc.GemmAddrG (ldEnt ldmPosL ldmLOK_ok)
-open Sol.Tc.GemmEnvG (ldIdx ldIdxOK ldIdxOK_ok opTerm laneOf realOf P1 tcVar_p laneOf_warp laneOf_self)
+open Sol.Tc.GemmAddrG (ldEnt)
+open Sol.Tc.GemmEnvG (ldIdx ldIdxOK opTerm laneOf realOf P1 tcVar_p laneOf_warp laneOf_self)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.GridBridge Sol.Tc.Poly
 open PtxSem.Symbolic.Reconstruct.PureCert
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le ldIdxOK_ok ldmLOK_ok)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -82,8 +87,10 @@ def E1 (i : Fin 128) (v : Var) : Option (Val 𝕜) :=
 /-- Thread `i`'s warp's A, B and C fragments at `mma` key `(s, n)`, by lane and element. -/
 def fragA (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (PtxSem.Semantics.Tc.elemOfCell .bf16 (decide (e % 2 = 1)) ((E1 L M₀ c (laneOf i l) (tcVar s 7 (e / 2) n)).getD (.int 0)))
+
 def fragB (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (PtxSem.Semantics.Tc.elemOfCell .bf16 (decide (e % 2 = 1)) ((E1 L M₀ c (laneOf i l) (tcVar s 8 (e / 2) n)).getD (.int 0)))
+
 def fragC (i : Fin 128) (s n l e : Nat) : 𝕜 :=
   realOf (FP.ofVal .fp32 ((E1 L M₀ c (laneOf i l) (tcVar s 9 e n)).getD (.int 0)))
 
@@ -213,7 +220,7 @@ theorem envV_cpaST (ha : InB Bd (aOf L c))
 theorem envV_ldmT (i : Fin 128) (key : Nat × Nat) (A : SymTerm) (h : ldmL.lookup key = some A) :
     A.evalVal (envV L M₀ c i) M₀ = envV L M₀ c i (tcVar key.1 5 0 key.2) := by
   have hA : isTidOnlyIntTerm A = true := by
-    have := List.all_eq_true.mp ldmLOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem h)
+    have := List.all_eq_true.mp ldmLOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (ldmL_eq ▸ h))
     simp only [Bool.and_eq_true] at this; exact this.1
   rw [envV_ldmAddr, h, evalVal_of_isTidOnly (envV_tid L M₀ c i) hA]
   simp
@@ -257,7 +264,7 @@ theorem envV_mmaT (i : Fin 128) (key : Nat × Nat) (As Bs Cs : List SymTerm)
     (∀ (j : Nat) t, As[j]? = some t → t.evalVal (envV L M₀ c i) M₀ = envV L M₀ c i (tcVar key.1 7 j key.2)) ∧
     (∀ (j : Nat) t, Bs[j]? = some t → t.evalVal (envV L M₀ c i) M₀ = envV L M₀ c i (tcVar key.1 8 j key.2)) ∧
     (∀ (j : Nat) t, Cs[j]? = some t → t.evalVal (envV L M₀ c i) M₀ = envV L M₀ c i (tcVar key.1 9 j key.2)) := by
-  have hc := List.all_eq_true.mp Sol.Tc.GemmEnvG.mmaLOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem h)
+  have hc := List.all_eq_true.mp Checks.mmaLOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (mmaL_eq ▸ h))
   simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, Bool.not_eq_true'] at hc
   obtain ⟨⟨⟨hA, hB⟩, hC⟩, hts⟩ := hc
   have hcong : ∀ t, t ∈ As ++ Bs ++ Cs → t.evalVal (envV L M₀ c i) M₀ = t.evalVal (E0 L M₀ c i) M₀ := by

@@ -1,16 +1,12 @@
-import Sol.Tc.GemmGridP0E
-import Sol.Tc.GemmGridP1E
-import Sol.Tc.GemmGridP2E
-import Sol.Tc.GemmGridP3E
-import Sol.Tc.GemmGridWE
+import Sol.Tc.GemmGridDefE
 import Sol.Tc.GemmGridG
 
 /-! # The edge launch's grid theorem
 
 Global writes happen only at the output stores whose branch the thread takes; each is 32-bit,
 unguarded and, by its branch's test (`row < M`, `col < N`), in the C tensor
-`[pC, pC + 2 M N Z)`; every copy that reads, reads A `[pA, pA + 512 M Z)` or B
-`[pB, pB + 512 N Z)`, by its row test. With the CTA obligation `gemmCtaFull` this gives
+`[pC, pC + 2 M N Z)`; every copy that reads, reads A `[pA, pA + (128 * nT) M Z)` or B
+`[pB, pB + (128 * nT) N Z)`, by its row test. With the CTA obligation `gemmCtaFull` this gives
 `sgrid_finished_finalMem_sound_of_noClc` for the launch (`gemm_grid`). -/
 
 namespace Sol.Tc.GemmGridE
@@ -21,12 +17,16 @@ open Sol.Tc.GemmInvG (cpaPos)
 open Sol.Tc.Poly (Poly pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.GridSoundVal (SymGlobalWrite)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 theorem thOK_at {t : Nat} (ht : t < 128) : ((List.range 4).all fun b => wrCert t b) = true ∧ srcCert t = true := by
   have h : thOK (t / 32) = true := by
     have : t / 32 < 4 := by omega
-    interval_cases h : t / 32
-    exacts [thOK_0, thOK_1, thOK_2, thOK_3]
+    exact th_ok _ (by omega)
   have := List.all_eq_true.mp h t (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
   simpa only [Bool.and_eq_true] using this
 
@@ -90,15 +90,14 @@ theorem write_in {m : Nat} (hm : m < 16) {k : Nat} {sw : SymGlobalWrite}
   · rw [hw] at hsw; cases hsw
   have hkE : kE ≤ k := by
     by_contra hkE
-    have hok := Sol.Tc.GemmFootG.stvPlOK_ok
+    have hok := Checks.stvPlOK_ok
     simp only [Sol.Tc.GemmFootG.stvPlOK, Bool.and_eq_true, List.all_eq_true] at hok
     have hsite := hok.1 gi hmem
     rw [hgi] at hsite
-    have hpl := hok.2 k (List.mem_range.mpr (by simp only [kE] at hkE; omega))
+    have hpl := hok.2 k (List.mem_range.mpr (by omega))
     rw [← Sol.Tc.GemmBridgeE.tabAt_eq' m (by omega), htab] at hpl
     simp only at hpl
     simp at hsite hpl
-    simp only [kE] at hkE
     omega
   have hall : (wrOf s).all (wrIn m) = true := by
     rw [show k = kE + (k - kE) by omega, Sol.Tc.GemmFootE.gemmSV_tail] at hs
@@ -252,8 +251,8 @@ theorem runs_at {c : Fin Lg.nctaid.size} {i : Fin 128} {sw : SymGlobalWrite} (h 
 
 /-- A copy that reads, reads the A or the B tensor. -/
 theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h : R_env (aOf Lg c) i a w) :
-    w = .w16 ∧ (((pA : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pA + 512 * M * Lg.nctaid.z) ∨
-      ((pB : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pB + 512 * N * Lg.nctaid.z)) := by
+    w = .w16 ∧ (((pA : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pA + (128 * nT) * M * Lg.nctaid.z) ∨
+      ((pB : ℤ) ≤ a ∧ (a : ℤ) + 2 ≤ pB + (128 * nT) * N * Lg.nctaid.z)) := by
   obtain ⟨rfl, q, hq, hsz, cc, hcc, rfl⟩ := h
   have hA := inB_ok hF c
   refine ⟨rfl, ?_⟩
@@ -276,7 +275,7 @@ theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h
   rcases hok with ⟨rfl, hr0, hr1⟩ | ⟨rfl, hr0, hr1⟩
   · rw [eval_mP hF c] at hlt
     have br := Sol.Tc.Poly.ival_sound hA
-      (sub (srcP i.val q) (add (scale 16 (atom 4)) (scale 512 (add (mul (atom 7) mP) X))))
+      (sub (srcP i.val q) (add (scale 16 (atom 4)) (scale (128 * nT) (add (mul (atom 7) mP) X))))
     simp only [Sol.Tc.Poly.eval_sub, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul,
       eval_mP hF c] at br
     have h4 := eval_a4 hF c
@@ -287,7 +286,7 @@ theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h
     left; constructor <;> nlinarith
   · rw [eval_nP hF c] at hlt
     have br := Sol.Tc.Poly.ival_sound hA
-      (sub (srcP i.val q) (add (scale 16 (atom 5)) (scale 512 (add (mul (atom 7) nP) X))))
+      (sub (srcP i.val q) (add (scale 16 (atom 5)) (scale (128 * nT) (add (mul (atom 7) nP) X))))
     simp only [Sol.Tc.Poly.eval_sub, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul,
       eval_nP hF c] at br
     have h5 := eval_a5 hF c
@@ -301,8 +300,8 @@ theorem reads_in {c : Fin Lg.nctaid.size} {i : Fin 128} {a : Nat} {w : Width} (h
 abbrev Cend : ℤ := pC + 2 * M * N * Lg.nctaid.z
 
 theorem grid_rsi
-    (hregA : (pA : ℤ) + 512 * M * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pA)
-    (hregB : (pB : ℤ) + 512 * N * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pB)
+    (hregA : (pA : ℤ) + (128 * nT) * M * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pA)
+    (hregB : (pB : ℤ) + (128 * nT) * N * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pB)
     (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ y ∨
       ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := Lg) (M := M) (N := N) (pC := pC))) :
     GridReadsSeeInitial (m := Lg.nctaid.size) M₀ (fun c i => envV Lg M₀ c i) (fun c i => W_all (mvL Lg c) i)
@@ -350,8 +349,8 @@ theorem gemm_grid (hF : LaunchE Lg M N pA pB pC)
     (hMb : ∀ (c : Fin Lg.nctaid.size) o q cc, o < 128 → q ∈ cpaPos → szN (aOf Lg c) o q = 16 → cc < 8 →
       ∃ r : 𝕜, M₀.load (srcN (aOf Lg c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
-    (hregA : (pA : ℤ) + 512 * M * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pA)
-    (hregB : (pB : ℤ) + 512 * N * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pB)
+    (hregA : (pA : ℤ) + (128 * nT) * M * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pA)
+    (hregB : (pB : ℤ) + (128 * nT) * N * Lg.nctaid.z ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ pB)
     (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := Lg) (M := M) (N := N) (pC := pC) ≤ y ∨
       ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := Lg) (M := M) (N := N) (pC := pC)))
     (regs : Fin Lg.nctaid.size → Fin 128 → RegFile 𝕜)

@@ -10,15 +10,19 @@ namespace Sol.Tc.GemmInstrE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE
   Sol.Tc.GemmInvE Sol.Tc.GemmAddrE Sol.Tc.GemmEnvE Sol.Tc.GemmFootE Sol.Tc.GemmIexE
 open Sol.Tc.GemmInvG (cpaPos)
-open Sol.Tc.GemmInstrG (Pep tabOK tabOK_ok cta_cluster)
+open Sol.Tc.GemmInstrG (Pep tabOK cta_cluster)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open Sol.Tc.Gemm (body flat)
 open Sol.Tc.Poly (pev ival eval InB)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le tabOK_ok)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-- Thread `i`'s global reads: its copies' 16-bit source cells, for the rows inside the matrix. -/
 def R_env (av : Nat → Int) (i : Fin 128) (x : Nat) (w : Width) : Prop :=
   w = .w16 ∧ ∃ q ∈ cpaPos, szN av i.val q = 16 ∧ ∃ c < 8, x = srcN av i.val q + 2 * c
-
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -92,7 +96,6 @@ theorem foot_sub (hF : Sol.Tc.GemmLaunchE.LaunchE Lg M N pA pB pC) (i : Fin 128)
     omega
   · rw [hr] at hsr; cases hsr
 
-
 /-- The store ranges stay below `2^64`. -/
 theorem stv_ok (hF : Sol.Tc.GemmLaunchE.LaunchE Lg M N pA pB pC) (i : Fin 128) {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} {r : PureExecResult}
     (hmm : mm < 16) (hs : gemmSV mm k = some s) (hc : s.cont = .instr gi :: rest) (hie : iex s.regs gi = some r) :
@@ -143,7 +146,6 @@ theorem fit_ok (hF : Sol.Tc.GemmLaunchE.LaunchE Lg M N pA pB pC) (hM16 : ∀ x v
   obtain ⟨rfl, -⟩ := foot_sub (Lg := Lg) (M₀ := M₀) (c := c) hF i hmm hs hc hie a w hr
   exact hM16 a v hv
 
-
 /-! ## The recorded tables, valued -/
 
 theorem hshfl_ok (i : Fin 128) : ∀ site T, DL.shfls.lookup site = some T →
@@ -152,7 +154,7 @@ theorem hshfl_ok (i : Fin 128) : ∀ site T, DL.shfls.lookup site = some T →
   have hm := Sol.Tc.GemmAddrG.lookup_mem (l := shflsL) h
   have hok := tabOK_ok
   simp only [tabOK, Bool.and_eq_true, List.all_eq_true] at hok
-  have := hok.1 _ hm
+  have := hok.1 _ (shflsL_eq ▸ hm)
   simp only [Bool.and_eq_true, beq_iff_eq] at this
   obtain ⟨rfl, hT⟩ := this
   rw [envV_shflOp]
@@ -164,7 +166,7 @@ theorem hldvT_ok (i : Fin 128) : ∀ site A, TLS.ldv.lookup site = some A →
     A.evalVal (envV Lg M₀ c i) M₀ = envV Lg M₀ c i (.warpValue site 2 1) := by
   intro site A h
   have h' : ldvL.lookup site = some A := h
-  obtain ⟨-, -, hA, -⟩ := Sol.Tc.GemmEpiTabG.ldv_entry h'
+  obtain ⟨-, -, hA, -⟩ := Sol.Tc.GemmEpiTabG.ldv_entry (ldvL_eq ▸ h')
   rw [envV_epi Lg M₀ c i site 2 1 (by omega), evalVal_of_isTidOnly (envV_tid Lg M₀ c i) hA]
   simp [epiV, h']
 
@@ -173,14 +175,14 @@ theorem hstwT_ok (i : Fin 128) : ∀ site A V, TLS.stw.lookup site = some (A, V)
       V.evalVal (envV Lg M₀ c i) M₀ = envV Lg M₀ c i (.warpValue site 3 0) := by
   intro site A V h
   have h' : stwL.lookup site = some (A, V) := h
-  obtain ⟨-, -, hA, -⟩ := Sol.Tc.GemmEpiTabG.stw_entry h'
+  obtain ⟨-, -, hA, -⟩ := Sol.Tc.GemmEpiTabG.stw_entry (stwL_eq ▸ h')
   refine ⟨?_, ?_⟩
   · rw [envV_epi Lg M₀ c i site 3 1 (by omega), evalVal_of_isTidOnly (envV_tid Lg M₀ c i) hA]
     simp [epiV, h']
   · rw [envV_stVal]
     have hok := tabOK_ok
     simp only [tabOK, Bool.and_eq_true, List.all_eq_true] at hok
-    have := hok.2 _ (Sol.Tc.GemmAddrG.lookup_mem h')
+    have := hok.2 _ (Sol.Tc.GemmAddrG.lookup_mem (stwL_eq ▸ h'))
     simp only [Bool.and_eq_true, Bool.not_eq_true'] at this
     have hcg := Sol.WarpEnv.evalVal_congr_P (P := Pep) (e₁ := envV Lg M₀ c i) (e₂ := envP Lg M₀ c i) M₀
       (fun v hv => by
@@ -195,10 +197,10 @@ theorem hstwT_ok (i : Fin 128) : ∀ site A V, TLS.stw.lookup site = some (A, V)
 theorem henv_ok (i : Fin 128) : EnvExtends Lg Sol.Tc.GemmLaunchG.E.ntid c i (envV Lg M₀ c i) :=
   fun v hv => envV_nonwarp Lg M₀ c i v hv
 
-
 /-! ## `hinstr` -/
 
 open Sol.Tc.GemmLaunchE Sol.Tc.GemmLaunchG in
+
 /-- Each instruction of a choice's trace is sound for thread `i`'s valuation, with its reads in
 thread `i`'s copy cells. -/
 theorem hinstr_ok (hF : LaunchE Lg M N pA pB pC) (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)

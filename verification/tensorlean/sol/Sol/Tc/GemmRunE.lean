@@ -1,5 +1,6 @@
-import Sol.Tc.GemmRun
+import Sol.Tc.GemmRunG
 import Sol.Tc.PathExecTS
+import Sol.Tc.CodedTrace
 import Sol.Tc.PolyEval
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 
@@ -7,14 +8,43 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbol
 
 As `Sol.Tc.GemmRunG`, but the last tiles may be partial: `M = 64 (cx + dm) + 1 + r` with
 `r < 64` (any `M`), and `N = 64 (cy + dn) + 8 + 8 s` with `s < 8` (a multiple of 8, so that each
-16-byte copy and store is aligned), `K = 256`, raster 1. The recorder (`run`) runs the whole kernel
+16-byte copy and store is aligned), `K = 64 nT`, raster 1. The recorder (`run`) runs the whole kernel
 on this launch: the copies' source sizes `selp P 16 0` (0 for a row past the matrix) go to `cpaS`,
 the prologue's exit test, which rounds `M / 64` and `N / 64` up, is decided by `decAllE`
 (`gExitE_eval`), and the epilogue's store branches, which lanes answer differently, are recorded
 and left open (`undecG`). -/
 
 namespace Sol.Tc.GemmRunE
-open Sol.Tc.Gemm Sol.Tc.GemmRun Sol.Tc.Poly
+open Sol.Tc.Gemm Sol.Tc.Poly
+open Sol.Tc.GemmRun hiding KK
+open Sol.Tc.GemmRunG (GK InfoL TablesL)
+
+/-- As `TablesL`, with the copies whose size depends on the CTA. -/
+abbrev TablesE := List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
+  List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) ×
+  List ((Nat × Nat) × SymTerm × SymTerm × Int) × List (Nat × SymTerm) × List (Nat × SymTerm × SymTerm) ×
+  List ((Nat × Nat) × SymTerm × SymTerm × SymTerm)
+
+/-- What the proofs for partial edge tiles are given for one K, beyond `GK`: the literals recorded from the shared
+trace, and from its 16 tails, one for each choice of the epilogue's four store branches. -/
+class GKE where
+  recLE : TablesE
+  cksE : List CSt
+  cEndLE : CSt
+  tabsE : List (List InfoL)
+  /-- The four store branches' guards. -/
+  gsE : List SymTerm
+  /-- Each choice's tail length, end state and table. -/
+  lensV : List Nat
+  cEndsV : List CSt
+  tabsV : List (List InfoL)
+
+export GKE (recLE cksE cEndLE tabsE gsE lensV cEndsV tabsV)
+
+/-- The number of steps of the shared trace, up to the epilogue's first store. -/
+scoped notation "kE" => (578 * GK.nT + 887)
+
+variable [GK]
 
 /-- The symbols: 0 `cx`, 1 `cy`, 2 `dm`, 3 `dn`, 4 `pA / 16`, 5 `pB / 16`, 6 `pC / 16`, 7 `cz` (the
 batch), 8 `dz` (the batches after it), 9 `r` (`M`'s last tile, less one), 10 `s` (`N`'s, in
@@ -27,10 +57,10 @@ def nP : Poly := add (scale 64 (add (atom 1) (atom 3))) (add (const 8) (scale 8 
 def zP : Poly := add (atom 7) (add (const 1) (atom 8))
 
 def pvalG : Nat → Width → Option Poly
-  | 0, .w64 => some (scale 16 (atom 4)) | 8, .w32 => some mP | 12, .w32 => some (const KK)
-  | 16, .w32 => some (const 1) | 20, .w32 => some (const KK) | 24, .w32 => some (scale KK mP)
-  | 32, .w64 => some (scale 16 (atom 5)) | 40, .w32 => some nP | 44, .w32 => some (const KK)
-  | 48, .w32 => some (const 1) | 52, .w32 => some (const KK) | 56, .w32 => some (scale KK nP)
+  | 0, .w64 => some (scale 16 (atom 4)) | 8, .w32 => some mP | 12, .w32 => some (const GK.KK)
+  | 16, .w32 => some (const 1) | 20, .w32 => some (const GK.KK) | 24, .w32 => some (scale GK.KK mP)
+  | 32, .w64 => some (scale 16 (atom 5)) | 40, .w32 => some nP | 44, .w32 => some (const GK.KK)
+  | 48, .w32 => some (const 1) | 52, .w32 => some (const GK.KK) | 56, .w32 => some (scale GK.KK nP)
   | 64, .w64 => some (scale 16 (atom 6)) | 80, .w32 => some (const 1) | 84, .w32 => some nP
   | 88, .w32 => some (mul mP nP) | 96, .w32 => some (const 1)
   | _, _ => none
@@ -195,7 +225,6 @@ def run (pr : PureRegs) : Stmt → ME PureExecResult
       if ug.length = 0 then run pr s₂ else run pr s₁
   | .doWhile b c => loopR (fun p => run p b) (fun p => decOfG 0 (p.guard c)) 64 pr
 
-
 def resG : Except String (PureExecResult × (Rec × List SymTerm × CpaS)) := (run initPureRegs0 body).run (({} : Rec), [], [])
 
 def recG : Rec := match resG with | .ok (_, rc) => rc.1 | .error _ => {}
@@ -234,3 +263,4 @@ def decAllE (g : SymTerm) : Option Bool :=
 def TS : TcCfgS := { toTcCfg := recG.T, cpaS := cpaSG }
 
 end Sol.Tc.GemmRunE
+

@@ -15,24 +15,14 @@ namespace Sol.Tc.GemmPosE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunE
 open Sol.Tc.GemmPosG (Kd kdOf subAt_instr_mem frame_instr_mem instrAt sitesUnique sitesUnique_ok find_site_of_mem instrAt_of_mem)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-/-- Entry `k` of the trace's table. -/
-def tabAt (m k : Nat) : (Nat × Nat) × List Frame × Option Int × Option Int :=
-  (tabAtV m k).getD ((0, 0), [], none, none)
-
-/-- The kind of instruction place `k` runs (`other` for a structural step). -/
-def kdAt (m k : Nat) : Kd :=
-  match (tabAt m k).1.1 with
-  | 0 => .other
-  | s + 1 => match instrAt s with
-    | some g => kdOf g.instr
-    | none => .other
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-- The occurrence of place `k`'s instruction. -/
 def occAt (m k : Nat) : Nat := (tabAt m k).1.2
-
-/-- Place `k`'s continuation, by places in the body. -/
-def frAt (m k : Nat) : List Frame := (tabAt m k).2.1
 
 /-- The loop register's constant value at place `k`, where it is a constant. -/
 def c668 (m k : Nat) : Option Int := (tabAt m k).2.2.1
@@ -127,11 +117,11 @@ end Sol.Tc.GemmPosE
 
 namespace Sol.Tc.GemmPosE
 open Sol.Tc.GemmRunE
+open Sol.Tc.GemmRunG (GK nT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-/-- A check of every place of every choice's trace: the shared places once (choice 0's), each
-tail's places by choice. -/
-def allPlaces (f : Nat → Nat → Bool) : Bool :=
-  (List.range kE).all (f 0) && (List.range 16).all fun m => (List.range (lenV m)).all fun j => f m (kE + j)
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-- A check that reads a place of the shared trace the same in every choice holds at every place of
 every choice's trace. -/

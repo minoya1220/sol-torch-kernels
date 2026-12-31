@@ -10,6 +10,11 @@ namespace Sol.Tc.GemmIexE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunE
 open Sol.Tc.GemmIexG (noGLdOK noGLdOK_ok shvCase_res pure_res)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 set_option maxRecDepth 100000 in
 theorem tcCaseS_res {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
@@ -43,7 +48,7 @@ theorem tcCaseS_res {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : Pur
     rcases hn : occOf TLS.K pr gi.site with _ | n <;> simp only [hn, bind, Option.bind] at h
     · cases h
     have hnone : TLS.cpa.lookup (gi.site, n) = none := by
-      rw [show TLS.cpa = cpaL from rfl, Sol.Tc.GemmAddrE.cpaL_nil]; rfl
+      rw [show TLS.cpa = cpaL from rfl, ChecksE.cpaL_nil]; rfl
     rw [hnone] at h
     simp only at h
     rcases hA : TLS.cpaS.lookup (gi.site, n) with _ | ⟨Dt, St, Pt⟩ <;> simp only [hA] at h

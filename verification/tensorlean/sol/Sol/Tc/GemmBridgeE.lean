@@ -11,21 +11,11 @@ tables about places before `kE` hold here. -/
 
 namespace Sol.Tc.GemmBridgeE
 open PtxSem.Symbolic Sol.Tc.GemmRunE Sol.Tc.GemmPosE
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-theorem ldmL_eq : Sol.Tc.GemmRunE.ldmL = Sol.Tc.GemmRunG.ldmL := rfl
-theorem mmaL_eq : Sol.Tc.GemmRunE.mmaL = Sol.Tc.GemmRunG.mmaL := rfl
-theorem shflsL_eq : Sol.Tc.GemmRunE.shflsL = Sol.Tc.GemmRunG.shflsL := rfl
-theorem ldvL_eq : Sol.Tc.GemmRunE.ldvL = Sol.Tc.GemmRunG.ldvL := rfl
-theorem stwL_eq : Sol.Tc.GemmRunE.stwL = Sol.Tc.GemmRunG.stwL := rfl
-
-/-- The copies' places and destination terms. -/
-theorem cpaD_eq : Sol.Tc.GemmRunE.cpaSL.map (fun e => (e.1, e.2.1)) =
-    Sol.Tc.GemmRunG.cpaL.map (fun e => (e.1, e.2.1)) := rfl
-
-def tabChk : Bool := (List.range 3199).all fun k => tabAt 0 k == Sol.Tc.GemmPosG.tabAt k
-
-set_option maxRecDepth 100000 in
-theorem tabChk_ok : tabChk = true := by decide +kernel
+variable [GK] [Checks] [GKE] [ChecksE]
 
 theorem tabAt_eq {k : Nat} (hk : k < kE) : tabAt 0 k = Sol.Tc.GemmPosG.tabAt k := by
   have := List.all_eq_true.mp tabChk_ok k (List.mem_range.mpr hk)
@@ -64,13 +54,6 @@ theorem dstN_eq (t : Nat) {q : Nat} (hq : q < kE) : Sol.Tc.GemmAddrE.dstN t q = 
     tabAt_eq hq]
   revert h
   cases Sol.Tc.GemmRunE.cpaSL.lookup _ <;> cases Sol.Tc.GemmRunG.cpaL.lookup _ <;> simp_all
-
-/-- The tails run no instruction of a kind the CTA proof tracks, and no shuffle. -/
-def tailChk : Bool := (List.range 16).all fun m => (List.range (lenV m)).all fun j =>
-  kdAt m (kE + j) == .other && (tabAt m (kE + j)).1.1 != Sol.Tc.GemmRun.shflSite + 1
-
-set_option maxRecDepth 100000 in
-theorem tailChk_ok : tailChk = true := by decide +kernel
 
 theorem tail_chk {m : Nat} (hm : m < 16) {j : Nat} (hj : j < lenV m) :
     kdAt m (kE + j) = .other ∧ (tabAt m (kE + j)).1.1 ≠ Sol.Tc.GemmRun.shflSite + 1 := by

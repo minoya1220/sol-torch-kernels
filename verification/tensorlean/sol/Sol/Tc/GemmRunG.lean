@@ -15,6 +15,13 @@ namespace Sol.Tc.GemmRunG
 open Sol.Tc.Gemm Sol.Tc.Poly
 open Sol.Tc.GemmRun hiding KK
 
+/-- The tables of one recording run: shuffle, `ldmatrix`, `mma`, `cp.async`, shared loads and stores. -/
+abbrev TablesL := List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
+  List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) ×
+  List ((Nat × Nat) × SymTerm × SymTerm × Int) × List (Nat × SymTerm) × List (Nat × SymTerm × SymTerm)
+/-- What a place runs (`ginfo`). -/
+abbrev InfoL := (Nat × Nat) × List Frame × Option Int × Option Int
+
 /-- What the proofs are given for one K: `nT = K / 64` k-tiles, K, and literals recorded from one run of the
 trace. The checks in `GemmChecksG` tie each literal to the trace. -/
 class GK where
@@ -22,16 +29,13 @@ class GK where
   KK : Int
   /-- A bound on the height of an output's add tree. -/
   nH : Nat
-  /-- The tables of one recording run: shuffle, `ldmatrix`, `mma`, `cp.async`, shared loads and stores. -/
-  recLG : List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
-    List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) ×
-    List ((Nat × Nat) × SymTerm × SymTerm × Int) × List (Nat × SymTerm) × List (Nat × SymTerm × SymTerm)
+  recLG : TablesL
   /-- The trace's states at steps 0, 200, 400, ... -/
   cksG : List CSt
   /-- The trace's last state. -/
   cEndLG : CSt
   /-- What each place runs (`ginfo`), by stretches of 200. -/
-  tabsG : List (List ((Nat × Nat) × List Frame × Option Int × Option Int))
+  tabsG : List (List InfoL)
   /-- The places of the `ldmatrix` and of the `mma`. -/
   ldmPosL : List Nat
   mmaPosL : List Nat

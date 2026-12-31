@@ -1,5 +1,4 @@
-import Sol.Tc.GemmTailE0
-import Sol.Tc.GemmTailE1
+import Sol.Tc.GemmTraceE
 
 /-! # The GEMM's per-thread traces on a launch with partial edge tiles
 
@@ -9,11 +8,13 @@ the trace of its own answers. Here: each one's structural facts, and its table o
 
 namespace Sol.Tc.GemmRunE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-theorem tailOK_all {m : Nat} (hm : m < 16) : tailOK m = true := by
-  by_cases h : m < 8
-  · exact tailOK_0 m (by omega) h
-  · exact tailOK_1 m (by omega) hm
+variable [GK] [Checks] [GKE] [ChecksE]
+
+theorem tailOK_all {m : Nat} (hm : m < 16) : tailOK m = true := tail_ok m hm
 
 theorem decV_ext (m : Nat) : ∀ g b, decAllE g = some b → decV m g = some b := by
   intro g b h
@@ -36,10 +37,6 @@ theorem runV : cstepN Sol.Tc.Gemm.body iex (decV m) (endV m) cs0 = some (cEndV m
   refine ⟨?_, (tailV hm).2⟩
   rw [endV, cstepN_add, cstepN_ext (decV_ext m) kE gemm_run.1, Option.bind_some]
   exact (stretchTabOK_eq (tailV hm).1).1
-
-/-- The place table of choice `m`'s trace: the shared one before step 3,199, the tail's after. -/
-def tabAtV (m k : Nat) : Option ((Nat × Nat) × List Frame × Option Int × Option Int) :=
-  if k < kE then (tab (k / 200))[k % 200]? else (tabV m)[k - kE]?
 
 theorem gemm_tabV : ∀ k, k < endV m → ∃ c, cstepN Sol.Tc.Gemm.body iex (decV m) k cs0 = some c ∧
     tabAtV m k = some (ginfo c) := by
@@ -86,5 +83,10 @@ theorem gemmSV_zero (m : Nat) : gemmSV m 0 = some ⟨[Sol.Tc.Gemm.body], initPur
 end Sol.Tc.GemmRunE
 
 namespace Sol.Tc.GemmRunE
+open Sol.Tc.GemmRunG (GK nT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 export Sol.Tc.GemmRun (block ps K lanes shflSite KK isShfl sitesOf loopSites lsites Rec D)
 end Sol.Tc.GemmRunE

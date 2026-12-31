@@ -18,6 +18,11 @@ open PtxSem.Symbolic.Reconstruct.FootprintCert (group_mem_waiting group_shfl_ful
 open PtxSem.Symbolic.Reconstruct.FootprintCertExt (group_mem_sync_pairs)
 open Sol.Tc.Gemm (body flat)
 open Sol.Tc.GemmEnvG (shfl_site pairs_shfl)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -25,7 +30,7 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 theorem shfl_pos {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (h : (tabAt m k).1.1 = shflSite + 1) : k < 312 := by
   by_cases hkE : k < kE
   · rw [Sol.Tc.GemmBridgeE.tabAt_eq' m hkE] at h
-    exact Sol.Tc.GemmEnvG.shfl_pos (by simp only [kE] at hkE; omega) h
+    exact Sol.Tc.GemmEnvG.shfl_pos (by omega) h
   · have := (Sol.Tc.GemmBridgeE.tail_chk hm (j := k - kE) (by simp only [endV] at hk; omega)).2
     rw [show kE + (k - kE) = k by omega] at this
     exact absurd h this
@@ -86,11 +91,11 @@ theorem shfl_data
     · rcases hG.stand t with ⟨-, hle, hst⟩ | ⟨-, -, hbar⟩
       · rcases hst with h | ⟨hend, -⟩
         · rw [h] at hex; cases hex
-        · simp only [kE] at hend; omega
+        · omega
       · rw [hbar] at hex; cases hex
     · rcases hG.pos t with ⟨-, h0⟩ | ⟨s1, hS1, hcont1, -, -, -, -⟩
       · rw [hnil] at h0; cases h0
-      · exact Sol.Tc.GemmThreadE.gemmS_ne_nil (hG.var t) hS1 (by simp only [endV, kE]; omega) (hcont1 ▸ hnil)
+      · exact Sol.Tc.GemmThreadE.gemmS_ne_nil (hG.var t) hS1 (by simp only [endV]; omega) (hcont1 ▸ hnil)
   -- every lane of the warp waits at the shuffle
   have hsh : w₀.instr = .shfl .idx d none a (.imm 0) (.imm 31) (.imm z) := by rw [hw₀, hg]
   have hz : z % 2 ^ 32 = 2 ^ 32 - 1 := by

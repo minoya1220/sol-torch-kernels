@@ -1,3 +1,4 @@
+import Sol.Tc.GemmThreadE
 import Sol.Tc.GemmBridgeE
 import Sol.Tc.GemmCpaE
 import Sol.Tc.GemmReadG
@@ -12,20 +13,24 @@ inside the matrix, zeros where it is past it. -/
 namespace Sol.Tc.GemmAddrE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.GemmRunE Sol.Tc.GemmPosE Sol.Tc.GemmInvE Sol.Tc.SymTc
 open Sol.Tc.GemmInvG (cpaPos keyOf barsL ph cm lw epiStart Latest)
-open Sol.Tc.GemmAddrG (ldmPosL ldEnt ldAddr ld_cond lw_mono ph_low lw_le_cm bar6)
+open Sol.Tc.GemmAddrG (ldEnt ldAddr ld_cond lw_mono ph_low lw_le_cm bar6)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+open scoped Sol.Tc.GemmRunG
+
+variable [GK] [Checks] [GKE] [ChecksE]
 variable {a : Nat → Int}
 
 theorem cpaPos_lt : ∀ {q : Nat}, q ∈ cpaPos → q < kE := by
-  intro q hq
-  have : (cpaPos.all fun q => decide (q < 3199)) = true := by decide
-  exact of_decide_eq_true (List.all_eq_true.mp this q hq)
+  intro q hq; exact (Sol.Tc.GemmThreadE.cpa_lt hq).2
 
 /-- The table's conditions, with the edge launch's copy destinations. -/
-theorem ld_condE {pi t : Nat} (hpi : pi < 68) (ht : t < 128) :
+theorem ld_condE {pi t : Nat} (hpi : pi < (16 * nT + 4)) (ht : t < 128) :
     let k := ldmPosL.getD pi 0
     let o := (ldEnt pi t).1
     let q := cpaPos.getD (ldEnt pi t).2 0
-    o < 128 ∧ q ∈ cpaPos ∧ dstN o q = ldAddr k t ∧ 1 ≤ ph k ∧ ph k ≤ 6 ∧ q < barsL.getD (ph k - 1) 0 ∧
+    o < 128 ∧ q ∈ cpaPos ∧ dstN o q = ldAddr k t ∧ 1 ≤ ph k ∧ ph k ≤ (nT + 2) ∧ q < barsL.getD (ph k - 1) 0 ∧
       cm q < lw (barsL.getD (ph k - 1) 0 + 1) ∧
       ∀ q' ∈ cpaPos, keyOf q' = keyOf q → q < q' → barsL.getD (ph k) 0 < q' := by
   obtain ⟨ho, hq, hd, hrest⟩ := ld_cond hpi ht
@@ -37,13 +42,13 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 variable {L : Launch 𝕜} {envV : Fin 128 → Var → Option (Val 𝕜)} {M₀ : Mem 𝕜}
   {W_all : Fin 128 → List SymGlobalWrite} {mv : Fin 128 → Nat}
 
-/-- Where a thread can stand in phase `p`, `1 ≤ p ≤ 6`: past barrier `p - 1`, at most just past
+/-- Where a thread can stand in phase `p`, `1 ≤ p ≤ (nT + 2)`: past barrier `p - 1`, at most just past
 barrier `p`. -/
-theorem stand_range {p k : Nat} {st : Status} (hp1 : 1 ≤ p) (hp6 : p ≤ 6) (h : Stand p k st) :
+theorem stand_range {p k : Nat} {st : Status} (hp1 : 1 ≤ p) (hp6 : p ≤ (nT + 2)) (h : Stand p k st) :
     barsL.getD (p - 1) 0 < k ∧ k ≤ barsL.getD p 0 + 1 := by
   rcases h with ⟨hph, hle, -⟩ | ⟨-, hk, -⟩
   · have hle' := hle (by omega)
-    have hk3 : k ≤ 3276 := by
+    have hk3 : k ≤ nEnd := by
       have := Sol.Tc.GemmCtaE.bar_le (p := p) (by omega); omega
     have := ph_low hk3 (by omega)
     rw [hph] at this
@@ -57,7 +62,7 @@ copy, and it holds what that copy left. -/
 theorem ld_holds {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
     (hG : GInv L envV M₀ W_all (fun o q => srcN a o.val q) (fun o q => dstN o.val q)
       (fun o q => szN a o.val q) mv ths loc ks δ p)
-    {pi t : Nat} (hpi : pi < 68) (ht : t < 128) (hpk : ph (ldmPosL.getD pi 0) = p) :
+    {pi t : Nat} (hpi : pi < (16 * nT + 4)) (ht : t < 128) (hpk : ph (ldmPosL.getD pi 0) = p) :
     let o := (ldEnt pi t).1
     let q := cpaPos.getD (ldEnt pi t).2 0
     dstN o q = ldAddr (ldmPosL.getD pi 0) t ∧
@@ -78,7 +83,7 @@ theorem ld_holds {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ :
     intro q' hq' h1 h2 hkey
     have := hlast q' hq' hkey h1
     omega
-  have hko : ks oo < 3276 := by have := bar6 hp6; omega
+  have hko : ks oo < nEnd := by have := bar6 hp6; omega
   have hlwk : cm q < lw (ks oo) := lt_of_lt_of_le hlw (lw_mono (by omega) (by omega))
   have hnot : opOf (fun o q => srcN a o.val q) (fun o q => dstN o.val q) (fun o q => szN a o.val q) δ oo q (ks oo)
       ∉ loc.inflight := by

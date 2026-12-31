@@ -13,11 +13,14 @@ open Sol.Tc.Poly PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal S
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.GemmAddrG (exec_cpa_inv symStmtT_cpa_inv occIs_uniq lookup_mem size_at)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
-
-theorem cpaL_nil : cpaL = [] := by decide +kernel
 
 set_option maxRecDepth 100000 in
 theorem tcCaseS_cpa {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
