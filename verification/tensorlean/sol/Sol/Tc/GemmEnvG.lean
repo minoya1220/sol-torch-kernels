@@ -129,6 +129,10 @@ theorem envV_P (i : Fin 128) (s p m : Nat) (hp : p ≠ 2 ∧ p ≠ 3) :
     envV L M₀ c i (.warpValue s p m) = envP L M₀ c i (.warpValue s p m) := by
   simp only [envV]; rw [if_neg (by omega)]
 
+theorem envV_epi (i : Fin 128) (s p m : Nat) (hp : p = 2 ∨ p = 3) :
+    envV L M₀ c i (.warpValue s p m) = epiV L M₀ c i s p m := by
+  simp only [envV]; rw [if_pos hp]
+
 /-! ## The items' values -/
 
 theorem tcVar_p (role j n : Nat) (hr : role < 16) (hj : j < 16) :

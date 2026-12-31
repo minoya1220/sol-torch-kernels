@@ -89,6 +89,36 @@ theorem write_out {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite}
   · exact .inl (.inr (key 942 (by decide) l3 h3 h))
   · exact .inr (key 962 (by decide) l4 h4 h)
 
+set_option maxRecDepth 100000 in
+/-- What the check says of one output write. -/
+theorem out_facts {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} {k : Nat}
+    (h : sw ∈ writesAt iex decAllG gemmS k) :
+    sw.width = .w32 ∧ sw.guard = .const 1 ∧ ∀ t < 128, ∃ p, pev (CT t) sw.addr = some p ∧ inC p = true := by
+  obtain ⟨l1, l2, l3, l4, h1, h2, h3, h4, hm⟩ := write_out h
+  have hok : ∀ a < 4, wrCheck a (l1 ++ l2 ++ l3 ++ l4) = true := by
+    intro a ha
+    have h0 := (wrOK_ok a ha).1
+    unfold wrOK at h0
+    rw [h1, h2, h3, h4] at h0
+    exact h0
+  have hok0 := hok 0 (by omega)
+  unfold wrCheck at hok0
+  simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok0
+  obtain ⟨_hlen, hall⟩ := hok0
+  obtain ⟨⟨hw, hg⟩, -⟩ := hall sw hm
+  refine ⟨hw, ?_, fun t ht => ?_⟩
+  · split at hg
+    · assumption
+    · cases hg
+  · have hk := hok (t / 32) (by omega)
+    unfold wrCheck at hk
+    simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hk
+    have hT := (hk.2 sw hm).2
+    have := hT t (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
+    split at this
+    · exact ⟨_, ‹_›, this⟩
+    · cases this
+
 /-! ## The grid -/
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
@@ -97,6 +127,11 @@ variable {Lg : Launch 𝕜} {M₀ : Mem 𝕜} {pA pB pC : Nat}
 
 open Sol.Tc.GemmEnvG Sol.Tc.GemmInstrG Sol.Tc.GemmLaunchG PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.GridBridge
+
+theorem w_all_facts {i : Fin 128} {sw : SymGlobalWrite} (h : sw ∈ W_all i) :
+    sw.width = .w32 ∧ sw.guard = .const 1 ∧ ∀ t < 128, ∃ p, pev (CT t) sw.addr = some p ∧ inC p = true := by
+  obtain ⟨k, hk⟩ := hWc_ok i sw h
+  exact out_facts hk
 
 section
 variable (hF : LaunchG Lg pA pB pC)

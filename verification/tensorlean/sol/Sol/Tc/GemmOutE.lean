@@ -237,34 +237,43 @@ theorem cover (c : Fin L.nctaid.size) (r cc : Nat) (hr : r < 64) (hcc : cc < 64)
     obtain ⟨v, hv⟩ : 2 ∣ (64 * (L.nctaid.pos c.val).x + r) * N := Dvd.dvd.mul_left hN2 _
     omega
 
+theorem aBase_eq (c : Fin L.nctaid.size) :
+    (aBase (aOf L c) : ℤ) = pA + (8192 * nT) * (L.nctaid.pos c.val).x + (128 * nT) * M * (L.nctaid.pos c.val).z := by
+  have h4 := eval_a4 hF c
+  have hm := eval_mP hF c
+  have hx0 : aOf L c 0 = (L.nctaid.pos c.val).x := rfl
+  have hz7 : aOf L c 7 = (L.nctaid.pos c.val).z := rfl
+  simp only [Sol.Tc.Poly.eval_atom] at h4
+  unfold aBase baseAP
+  simp only [Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_atom, hm,
+    hx0, hz7]
+  have : (0 : ℤ) ≤ (128 * nT) * ((M : ℤ) * (L.nctaid.pos c.val).z) := by positivity
+  rw [Int.toNat_of_nonneg (by rw [h4]; push_cast; positivity)]
+  linarith
+
+theorem bBase_eq (c : Fin L.nctaid.size) :
+    (bBase (aOf L c) : ℤ) = pB + (8192 * nT) * (L.nctaid.pos c.val).y + (128 * nT) * N * (L.nctaid.pos c.val).z := by
+  have h5 := eval_a5 hF c
+  have hn := eval_nP hF c
+  have hy0 : aOf L c 1 = (L.nctaid.pos c.val).y := rfl
+  have hz7 : aOf L c 7 = (L.nctaid.pos c.val).z := rfl
+  simp only [Sol.Tc.Poly.eval_atom] at h5
+  unfold bBase baseBP
+  simp only [Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_atom, hn,
+    hy0, hz7]
+  have : (0 : ℤ) ≤ (128 * nT) * ((N : ℤ) * (L.nctaid.pos c.val).z) := by positivity
+  rw [Int.toNat_of_nonneg (by rw [h5]; push_cast; positivity)]
+  linarith
+
 /-- The CTA's product at an in-matrix cell is C's element. -/
 theorem CvalT_eq (c : Fin L.nctaid.size) {r cc : Nat} (hR : 64 * (L.nctaid.pos c.val).x + r < M)
     (hC : 64 * (L.nctaid.pos c.val).y + cc < N) :
     CvalT L M₀ c r cc = CvalE M₀ M N pA pB (L.nctaid.pos c.val).z (64 * (L.nctaid.pos c.val).x + r)
       (64 * (L.nctaid.pos c.val).y + cc) := by
-  have h4 := eval_a4 hF c
-  have h5 := eval_a5 hF c
   have hn := eval_nP hF c
   have hm := eval_mP hF c
-  obtain ⟨h70, -⟩ := eval_a7 hF c
   have hx0 : aOf L c 0 = (L.nctaid.pos c.val).x := rfl
   have hy0 : aOf L c 1 = (L.nctaid.pos c.val).y := rfl
-  have hz7 : aOf L c 7 = (L.nctaid.pos c.val).z := rfl
-  simp only [Sol.Tc.Poly.eval_atom] at h4 h5
-  have hAB : (aBase (aOf L c) : ℤ) = pA + (8192 * nT) * (L.nctaid.pos c.val).x + (128 * nT) * M * (L.nctaid.pos c.val).z := by
-    unfold aBase baseAP
-    simp only [Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_atom, hm,
-      hx0, hz7]
-    have : (0 : ℤ) ≤ (128 * nT) * ((M : ℤ) * (L.nctaid.pos c.val).z) := by positivity
-    rw [Int.toNat_of_nonneg (by rw [h4]; push_cast; positivity)]
-    linarith
-  have hBB : (bBase (aOf L c) : ℤ) = pB + (8192 * nT) * (L.nctaid.pos c.val).y + (128 * nT) * N * (L.nctaid.pos c.val).z := by
-    unfold bBase baseBP
-    simp only [Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_atom, hn,
-      hy0, hz7]
-    have : (0 : ℤ) ≤ (128 * nT) * ((N : ℤ) * (L.nctaid.pos c.val).z) := by positivity
-    rw [Int.toNat_of_nonneg (by rw [h5]; push_cast; positivity)]
-    linarith
   unfold CvalT CvalE
   congr 1
   apply List.map_congr_left
@@ -274,10 +283,10 @@ theorem CvalT_eq (c : Fin L.nctaid.size) {r cc : Nat} (hR : 64 * (L.nctaid.pos c
   simp only [Aval, Bval, if_pos hmA, if_pos hmB]
   have e1 : aBase (aOf L c) + 2 * ((64 * nT) * r + k) =
       pA + 2 * ((64 * nT) * (M * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).x + r)) + k) := by
-    zify; rw [hAB]; ring
+    zify; rw [aBase_eq hF]; ring
   have e2 : bBase (aOf L c) + 2 * ((64 * nT) * cc + k) =
       pB + 2 * ((64 * nT) * (N * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).y + cc)) + k) := by
-    zify; rw [hBB]; ring
+    zify; rw [bBase_eq hF]; ring
   rw [e1, e2]
 
 omit hF in
@@ -312,20 +321,11 @@ theorem hMb_of (hF : LaunchE L M N pA pB pC)
       rw [Nat.mul_assoc 64]; omega)) (Nat.mod_lt _ (by have := nT_ge; omega))
 
 omit hF in
-/-- **The GEMM kernel computes `C_b = A_b·B_bᵀ` for any `M × N` with `N` a multiple of 8, `K = (64 * nT)`.**
-Take a grid of `⌈M/64⌉ × ⌈N/64⌉ × l` CTAs (at most 128 each), `l` batches stored one after another:
-A row-major `M × (64 * nT)` per batch at `pA`, B row-major `N × (64 * nT)` per batch at `pB`, C row-major
-`M × N` per batch at `pC`, the bases 16-byte aligned (`LaunchE`). Once every thread of every CTA has
-finished, batch `b`'s C cell at row `R < M`, columns `Cc`, `Cc + 1 < N` (even `Cc`) holds the pair of
-bf16 values: row `R` of batch `b` of A against rows `Cc` and `Cc + 1` of batch `b` of B, summed over
-the (64 * nT) columns in the exact arithmetic of TensorLean's semantics (`CvalE`). The edge tiles' threads
-skip their stores past `M` and `N`, and their copies past the matrix read nothing and fill zeros.
-Hypotheses on global memory at launch: 16-bit loads fit 16 bits, A and B hold finite bf16 values,
-cells are disjoint and at most 8 bytes, A and B lie outside C, and no cell straddles C's bounds. -/
-theorem gemm_correctE_all (hF : LaunchE L M N pA pB pC)
+/-- `gemm_correctE_all`, asking for finite bf16 values only in the cells the copies read. -/
+theorem gemm_memE (hF : LaunchE L M N pA pB pC)
     (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
-    (hA : ∀ R k, R < M * L.nctaid.z → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pA + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
-    (hB : ∀ R k, R < N * L.nctaid.z → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pB + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hMb : ∀ (c : Fin L.nctaid.size) o q cc, o < 128 → q ∈ Sol.Tc.GemmInvG.cpaPos → szN (aOf L c) o q = 16 → cc < 8 →
+      ∃ r : 𝕜, M₀.load (srcN (aOf L c) o q + 2 * cc) .w16 = some (.num .bf16 (r : ExtReal 𝕜)))
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hregA : (pA : ℤ) + (128 * nT) * M * L.nctaid.z ≤ pC ∨ Cend (Lg := L) (M := M) (N := N) (pC := pC) ≤ pA)
     (hregB : (pB : ℤ) + (128 * nT) * N * L.nctaid.z ≤ pC ∨ Cend (Lg := L) (M := M) (N := N) (pC := pC) ≤ pB)
@@ -354,7 +354,7 @@ theorem gemm_correctE_all (hF : LaunchE L M N pA pB pC)
     simp only [cAddrE, hpos, cid]
     rw [show 64 * (R / 64) + R % 64 = R by omega, show 64 * (Cc / 64) + Cc % 64 = Cc by omega]
   rw [haddr] at hrun0
-  obtain ⟨-, hw, -⟩ := gemm_grid hF hM16 (hMb_of hF hA hB) hdisj hle8 hregA hregB hcut regs hrun hfin
+  obtain ⟨-, hw, -⟩ := gemm_grid hF hM16 hMb hdisj hle8 hregA hregB hcut regs hrun hfin
   obtain ⟨c', i', sw', v, hsw', hwd, hrun', hrd, hag⟩ := hw c0 i sw _ hsw hrun0
   obtain ⟨hw32, -, -, -⟩ := runs_at hF hsw hrun0
   obtain ⟨r', cc', hr', hcc', he', hR', hC', ha', hval⟩ := out_val hF c' i' hsw' hrun'
@@ -374,6 +374,36 @@ theorem gemm_correctE_all (hF : LaunchE L M N pA pB pC)
     show 64 * (L.nctaid.pos c'.val).y + (cc' + 1) = Cc + 1 by omega, h2] at hval
   rw [hw32] at hrd hag
   rw [hrd, (hag _ hval).eq_of_pair]
+
+omit hF in
+/-- **The GEMM kernel computes `C_b = A_b·B_bᵀ` for any `M × N` with `N` a multiple of 8, `K = (64 * nT)`.**
+Take a grid of `⌈M/64⌉ × ⌈N/64⌉ × l` CTAs (at most 128 each), `l` batches stored one after another:
+A row-major `M × (64 * nT)` per batch at `pA`, B row-major `N × (64 * nT)` per batch at `pB`, C row-major
+`M × N` per batch at `pC`, the bases 16-byte aligned (`LaunchE`). Once every thread of every CTA has
+finished, batch `b`'s C cell at row `R < M`, columns `Cc`, `Cc + 1 < N` (even `Cc`) holds the pair of
+bf16 values: row `R` of batch `b` of A against rows `Cc` and `Cc + 1` of batch `b` of B, summed over
+the (64 * nT) columns in the exact arithmetic of TensorLean's semantics (`CvalE`). The edge tiles' threads
+skip their stores past `M` and `N`, and their copies past the matrix read nothing and fill zeros.
+Hypotheses on global memory at launch: 16-bit loads fit 16 bits, A and B hold finite bf16 values,
+cells are disjoint and at most 8 bytes, A and B lie outside C, and no cell straddles C's bounds. -/
+theorem gemm_correctE_all (hF : LaunchE L M N pA pB pC)
+    (hM16 : ∀ x v, M₀.load x .w16 = some v → v.IntFits .w16)
+    (hA : ∀ R k, R < M * L.nctaid.z → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pA + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hB : ∀ R k, R < N * L.nctaid.z → k < (64 * nT) → ∃ v : 𝕜, M₀.load (pB + 2 * ((64 * nT) * R + k)) .w16 = some (.num .bf16 (v : ExtReal 𝕜)))
+    (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
+    (hregA : (pA : ℤ) + (128 * nT) * M * L.nctaid.z ≤ pC ∨ Cend (Lg := L) (M := M) (N := N) (pC := pC) ≤ pA)
+    (hregB : (pB : ℤ) + (128 * nT) * N * L.nctaid.z ≤ pC ∨ Cend (Lg := L) (M := M) (N := N) (pC := pC) ≤ pB)
+    (hcut : ∀ y cl, M₀.rd y = some cl → (y : ℤ) + cl.w.bytes ≤ pC ∨ Cend (Lg := L) (M := M) (N := N) (pC := pC) ≤ y ∨
+      ((pC : ℤ) ≤ y ∧ (y : ℤ) + cl.w.bytes ≤ Cend (Lg := L) (M := M) (N := N) (pC := pC)))
+    (regs : Fin L.nctaid.size → Fin 128 → RegFile 𝕜)
+    {g_f : SGridConfig 𝕜 L.nctaid.size 128}
+    (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init Sol.Tc.Gemm.body L regs M₀) g_f)
+    (hfin : g_f.Finished) :
+    ∀ b R Cc : Nat, b < L.nctaid.z → R < M → Cc < N → Cc % 2 = 0 →
+      g_f.global.rd (pC + 2 * (M * N * b + R * N + Cc)) =
+        some ⟨.w32, .pair (.num .bf16 ((CvalE M₀ M N pA pB b R Cc : 𝕜) : ExtReal 𝕜))
+          (.num .bf16 ((CvalE M₀ M N pA pB b R (Cc + 1) : 𝕜) : ExtReal 𝕜))⟩ :=
+  gemm_memE hF hM16 (hMb_of hF hA hB) hdisj hle8 hregA hregB hcut regs hrun hfin
 
 end
 

@@ -193,6 +193,66 @@ theorem valVars_eq {v : SymTerm} {s1 m1 s2 m2 : Nat} (h : valVars v = some ((s1,
     · cases h
   · cases h
 
+theorem leafVals (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
+    ∀ v ∈ leaves T, envP Lg M₀ c o v = some (.num .fp32 ((prodF Lg M₀ c o v : 𝕜) : ExtReal 𝕜)) := by
+  intro v hv
+  obtain ⟨s, p, rfl, hp⟩ := leaves_prod hT v hv
+  simp [envP, hp, prodF]
+
+/-- An epilogue store's value: the pair of its two trees' sums. -/
+theorem stwV_eq (o : Fin 128) {site : Nat} {A T0 T1 : SymTerm}
+    (hl : stwL.lookup site = some (A, .app2 (.pack .b64) T0 T1)) :
+    stwV Lg M₀ c o site = some (.pair (.num .fp32 ((((leaves T0).map (prodF Lg M₀ c o)).sum : 𝕜) : ExtReal 𝕜))
+      (.num .fp32 ((((leaves T1).map (prodF Lg M₀ c o)).sum : 𝕜) : ExtReal 𝕜))) := by
+  have hok := List.all_eq_true.mp stwTreesOK_ok _ (lookup_mem hl)
+  simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hok
+  obtain ⟨⟨⟨h0, h1⟩, n0⟩, n1⟩ := hok
+  simp only [stwV, hl, Option.bind_some, SymTerm.evalVal, Option.bind_eq_bind]
+  rw [tree_num h0 (leafVals Lg M₀ c o h0) n0, Option.bind_some, tree_num h1 (leafVals Lg M₀ c o h1) n1,
+    Option.bind_some, pack_num]
+
+/-- An epilogue load element of thread `i`: the sum of the tree the check names. -/
+theorem load_val (i : Fin 128) {s m : Nat} (h1 : 749 ≤ s) (h2 : s < 757) (h3 : 2 ≤ m) (h4 : m < 6)
+    {o : Nat} {T : SymTerm} (hsrc : srcTree i.val s m = some (o, T)) (ho : o < 128) :
+    envV Lg M₀ c i (.warpValue s 2 m) =
+      some (.num .fp32 ((((leaves T).map (prodF Lg M₀ c ⟨o, ho⟩)).sum : 𝕜) : ExtReal 𝕜)) := by
+  rw [envV_epi Lg M₀ c i s 2 m (Or.inl rfl)]
+  have hx : 4 * (s - 749) + (m - 2) < 32 := by omega
+  unfold srcTree at hsrc
+  simp only [wrT2_get i.isLt hx] at hsrc
+  generalize he : wrT.getD (32 * i.val + (4 * (s - 749) + (m - 2))) 0 = e at hsrc
+  have he' : wrT.getD (32 * i.val + 4 * (s - 749) + (m - 2)) 0 = e := by rw [← he, Nat.add_assoc]
+  split at hsrc
+  · rename_i A T0 T1 hl
+    simp only [Option.some.injEq, Prod.mk.injEq] at hsrc
+    obtain ⟨rfl, rfl⟩ := hsrc
+    simp only [epiV, show ¬ (2 = 3 ∧ m = 1) by omega, show ¬ (2 = 3 ∧ m = 0) by omega, show ¬ (2 = 2 ∧ m = 1) by omega,
+      if_false, show (2 = 2 ∧ 2 ≤ m ∧ m < 6 ∧ 749 ≤ s ∧ s < 757) by omega, if_true, he']
+    rw [if_neg (by omega), if_pos (by simp), stwV_eq Lg M₀ c _ hl, Option.bind_some]
+    have hh : (GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4 < 2 := by omega
+    rcases Nat.lt_or_ge ((GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4) 1 with hh0 | hh1
+    · have : (GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4 = 0 := by omega
+      rw [this]; simp [Val.partAt]
+    · have : (GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4 = 1 := by omega
+      rw [this]; simp [Val.partAt]
+  · cases hsrc
+
+/-- An output half: the bf16 of its column's sum. -/
+theorem half_val (ha : InB Bd (aOf Lg c)) (i : Fin 128) {t : SymTerm} {s m r cc : Nat} (hv : ldVar t = some (s, m))
+    (h1 : 749 ≤ s) (h2 : s < 757) (h3 : 2 ≤ m) (h4 : m < 6) (hc : cellOK i.val s m r cc = true) :
+    t.evalVal (envV Lg M₀ c i) M₀ = some (.num .bf16 ((CvalT Lg M₀ c r cc : 𝕜) : ExtReal 𝕜)) := by
+  obtain ⟨md, hmd, rfl⟩ := ldVar_eq hv
+  have hc' := hc
+  simp only [cellOK] at hc'
+  rcases hsrc : srcTree i.val s m with _ | ⟨o, T⟩
+  · rw [hsrc] at hc'; cases hc'
+  have ho := srcTree_o hsrc
+  have hl := load_val Lg M₀ c i h1 h2 h3 h4 hsrc ho
+  rw [cell_sum Lg M₀ c ha hc hsrc ho] at hl
+  simp only [SymTerm.evalVal, Option.bind_eq_bind, hl, Option.bind_some]
+  rw [PtxSem.Symbolic.Reconstruct.Bridge.Fn1.evalVal_cvtData_flt_nosat M₀ md hmd .bf16 .f32 rfl rfl rfl rfl]
+  simp [FP.scalar, FTy.packed, FTy.fmt, FP.ofVal]
+
 set_option maxRecDepth 100000 in
 /-- Every output write is one of `wrLitG`. -/
 theorem in_wrLit {k : Nat} {sw : PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} (h : sw ∈ writesAt iex decAllG gemmS k) :
@@ -221,6 +281,48 @@ section
 variable {Lg M₀}
 variable {pA pB pC : Nat}
 open Sol.Tc.GemmLaunchG Sol.Tc.GemmInstrG PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.GridBridge
+
+theorem wrAt_writes {j : Nat} (hj : j ≤ 964) {l : List PtxSem.Symbolic.GridSoundVal.SymGlobalWrite} (h : wrAt' j = some l) :
+    writesAt iex decAllG gemmS (578 * nT + j) = l := by
+  unfold wrAt' at h
+  unfold writesAt
+  rw [gemmS_late hj]
+  rcases hcs : cstepN Sol.Tc.Gemm.body iex decAllG ((578 * nT + j) % 200) (ck ((578 * nT + j) / 200)) with _ | c'
+  · simp only [hcs] at h; cases h
+  simp only [hcs] at h
+  simp only [Option.bind_some]
+  rcases hd : cdecode Sol.Tc.Gemm.body c' with _ | s
+  · simp only [hd] at h; cases h
+  simp only [hd, Option.bind_some] at h ⊢
+  rcases ht : tstep iex decAllG s with _ | ⟨s', r⟩
+  · rw [ht] at h; cases h
+  rw [ht] at h
+  simp only [Option.map_some, Option.some.injEq] at h
+  exact h
+
+set_option maxRecDepth 100000 in
+/-- Each of `wrLitG` is a write some step of the trace records. -/
+theorem of_wrLit {p : SymTerm × SymTerm} (hp : p ∈ wrLitG) :
+    ∃ k sw, sw ∈ writesAt iex decAllG gemmS k ∧ k < (578 * nT + 965) ∧ sw.addr = p.1 ∧ sw.val = p.2 := by
+  have hok := wrAtOK_ok
+  unfold wrAtOK at hok
+  rcases h1 : wrAt' 896 with _ | l1 <;> rcases h2 : wrAt' 919 with _ | l2 <;>
+    rcases h3 : wrAt' 942 with _ | l3 <;> rcases h4 : wrAt' 962 with _ | l4 <;>
+    simp only [h1, h2, h3, h4, Bool.false_eq_true] at hok
+  rw [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok
+  obtain ⟨hlen, hall⟩ := hok
+  obtain ⟨q, hq, rfl⟩ := List.mem_iff_getElem.mp hp
+  have := hall (wrLitG[q], (l1 ++ l2 ++ l3 ++ l4)[q]'(by omega))
+    (List.mem_iff_getElem.mpr ⟨q, by simp only [List.length_zip]; omega, by simp⟩)
+  simp only [Bool.and_eq_true, symTermEq_iff] at this
+  have hm : (l1 ++ l2 ++ l3 ++ l4)[q]'(by omega) ∈ l1 ++ l2 ++ l3 ++ l4 := List.getElem_mem _
+  generalize (l1 ++ l2 ++ l3 ++ l4)[q]'(by omega) = sw at hm this
+  simp only [List.mem_append] at hm
+  rcases hm with ((hm | hm) | hm) | hm
+  · rw [← wrAt_writes (by decide) h1] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h2] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h3] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
+  · rw [← wrAt_writes (by decide) h4] at hm; exact ⟨_, _, hm, by omega, this.1.symm, this.2.symm⟩
 
 /-- C's element at global row `R`, column `Cc`: row `R` of A against row `Cc` of B over the (64 * nT)
 columns, exactly. A is row-major `M × (64 * nT)` at `pA`, B row-major `N × (64 * nT)` at `pB`. -/
@@ -302,6 +404,90 @@ theorem eval_of_sub_nil {a : Nat → Int} {p q : Sol.Tc.Poly.Poly} (h : sub p q 
   have := congrArg (eval a) h
   rw [Sol.Tc.Poly.eval_sub, Sol.Tc.Poly.eval_nil] at this
   omega
+
+/-- An output write of thread `i` of CTA `c`: its cell is C's row `64 cx + r`, columns `64 cy + cc`
+and `64 cy + cc + 1`, and it writes those two elements' sums, as bf16. -/
+theorem out_val (c : Fin Lg.nctaid.size) (i : Fin 128) {sw : SymGlobalWrite} (hsw : sw ∈ W_all i)
+    {a : Nat} (hr : sw.RunsAt (envV Lg M₀ c i) M₀ a) :
+    ∃ r cc : Nat, r < 64 ∧ cc + 1 < 64 ∧ cc % 2 = 0 ∧
+      a = cAddr Lg pC c r cc ∧
+      sw.val.evalVal (envV Lg M₀ c i) M₀ =
+        some (.pair (.num .bf16 ((CvalT Lg M₀ c r cc : 𝕜) : ExtReal 𝕜))
+          (.num .bf16 ((CvalT Lg M₀ c r (cc + 1) : 𝕜) : ExtReal 𝕜))) := by
+  have hA := inB_ok hF c
+  obtain ⟨k, hk⟩ := hWc_ok i sw hsw
+  have hmem := in_wrLit hk
+  obtain ⟨-, ha, -⟩ := hr
+  have hp := List.all_eq_true.mp (outPart_all (i.val / 16) (by omega)) _ hmem
+  simp only at hp
+  split at hp
+  · rename_i s1 m1 s2 m2 hvv
+    have ht := List.all_eq_true.mp hp i.val (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
+    try simp only at ht
+    split at ht
+    · rename_i p hpv
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ht
+      obtain ⟨⟨⟨⟨⟨hsub, hr64⟩, heven⟩, hc1⟩, hc2⟩, b1, b2, b3, b4, b5, b6, b7, b8⟩ := ht
+      generalize hrc : decRC p = rc at hsub hr64 heven hc1 hc2
+      obtain ⟨r, cc⟩ := rc
+      have hcc : cc < 64 := by
+        have : cc = (decRC p).2 := by rw [hrc]
+        rw [this]; simp only [decRC]; omega
+      rw [evalV_of (conc_ok hF M₀ c i) (Sol.Tc.Poly.pev_sound (good_CT i.val hA) _ hpv)] at ha
+      simp only [Option.some.injEq, Val.int.injEq] at ha
+      rw [eval_of_sub_nil hsub, outP_eval hF c] at ha
+      refine ⟨r, cc, hr64, by omega, heven, by exact_mod_cast ha.symm, ?_⟩
+      obtain ⟨ta, tb, hv, hta, htb⟩ := valVars_eq hvv
+      rw [hv]
+      simp only [SymTerm.evalVal, Option.bind_eq_bind]
+      rw [half_val Lg M₀ c hA i hta b1 b2 b3 b4 hc1, Option.bind_some, half_val Lg M₀ c hA i htb b5 b6 b7 b8 hc2,
+        Option.bind_some, pack_num]
+    · cases ht
+  · cases hp
+
+/-- Every 4-byte cell of CTA `c`'s C tile is written by some thread. -/
+theorem cover (c : Fin Lg.nctaid.size) (r cc : Nat) (hr : r < 64) (hcc : cc < 64) (he : cc % 2 = 0) :
+    ∃ (i : Fin 128) (sw : SymGlobalWrite), sw ∈ W_all i ∧
+      sw.RunsAt (envV Lg M₀ c i) M₀ (cAddr Lg pC c r cc) := by
+  have hA := inB_ok hF c
+  have hok := coverOK_ok
+  simp only [coverOK, beq_iff_eq] at hok
+  have hin : 64 * r + cc ∈ outCodes := by
+    rw [← (msort_perm 12 outCodes).mem_iff, hok]
+    exact List.mem_map.mpr ⟨(64 * r + cc) / 2, List.mem_range.mpr (by omega), by omega⟩
+  obtain ⟨pr, hpr, ht⟩ := List.mem_flatMap.mp hin
+  obtain ⟨t, htr, hta⟩ := List.mem_map.mp ht
+  have ht128 := List.mem_range.mp htr
+  obtain ⟨k, sw, hk, hk3, ha, hva⟩ := of_wrLit hpr
+  obtain ⟨hw, hg, -⟩ := out_facts hk
+  have hp := List.all_eq_true.mp (outPart_all (t / 16) (by omega)) _ hpr
+  rcases pr with ⟨ad, vv⟩
+  simp only at hp hta ha hva
+  rw [← ha, ← hva] at hp
+  rw [← ha] at hta
+  split at hp
+  · rename_i s1 m1 s2 m2 hvv
+    have ht' := List.all_eq_true.mp hp t (List.mem_range'_1.mpr ⟨by omega, by omega⟩)
+    try simp only at ht'
+    split at ht'
+    · rename_i p hpv
+      simp only [hpv] at hta
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ht'
+      obtain ⟨⟨⟨⟨⟨hsub, hr64⟩, heven⟩, -⟩, -⟩, -⟩ := ht'
+      have hc2 : (decRC p).2 < 64 := by simp only [decRC]; omega
+      have h1 : (decRC p).1 = r := by omega
+      have h2 : (decRC p).2 = cc := by omega
+      rw [h1, h2] at hsub
+      refine ⟨⟨t, ht128⟩, sw, List.mem_flatMap.mpr ⟨k, List.mem_range.mpr hk3, hk⟩, ?_, ?_, ?_⟩
+      · rw [hg]; rfl
+      · rw [evalV_of (conc_ok hF M₀ c ⟨t, ht128⟩) (Sol.Tc.Poly.pev_sound (good_CT t hA) _ hpv),
+          eval_of_sub_nil hsub, outP_eval hF c]
+      · rw [hw]
+        simp only [Width.bytes, cAddr, Nat.mul_assoc 64]
+        have := hF.pC16
+        omega
+    · cases ht'
+  · cases hp
 
 omit hF in
 theorem split_eq {N A B R C : Nat} (hB : B < N) (hC : C < N) (h : N * A + B = N * R + C) : A = R ∧ B = C := by

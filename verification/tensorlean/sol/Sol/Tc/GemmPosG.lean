@@ -44,7 +44,11 @@ theorem frame_instr_mem {f : Frame} {gi : GInstr} (h : f.dec body = some (.instr
     split at h <;> simp at h
   | skip => simp [Frame.dec] at h
 
-theorem sitesUnique_ok : sitesUnique = true := by decide +kernel
+/-- The body's sites increase, which is a check of 200 pairs, not of all of them. -/
+theorem sitesUnique_ok : sitesUnique = true := by
+  have h : ((flat body).map (·.site)).IsChain (· < ·) := by decide +kernel
+  simp only [sitesUnique, decide_eq_true_eq]
+  exact (List.isChain_iff_pairwise.mp h).imp Nat.ne_of_lt
 
 theorem find_site_of_mem {l : List GInstr} (hu : (l.map (·.site)).Nodup) {gi : GInstr} (hm : gi ∈ l) :
     l.find? (·.site = gi.site) = some gi := by

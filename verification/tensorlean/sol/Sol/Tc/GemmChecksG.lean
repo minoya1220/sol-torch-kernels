@@ -1,4 +1,4 @@
-import Sol.Tc.GemmDefsG
+import Sol.Tc.GemmCoverG
 
 /-! # The facts the kernel checks, for each K
 
@@ -68,6 +68,8 @@ class Checks [GK] : Prop where
   rowTOK_ok : rowTOK = true
   wrT2OK_ok : wrT2OK = true
   wrLitOK_ok : wrLitOK = true
+  wrAtOK_ok : wrAtOK = true
+  coverOK_ok : coverOK = true
   stwTreesOK_ok : stwTreesOK = true
   range256 : List.range (64 * nT) = (List.range (4 * nT)).flatMap fun ch => (List.range 16).map (16 * ch + ·)
   treesOK_ok : treesOK = true
