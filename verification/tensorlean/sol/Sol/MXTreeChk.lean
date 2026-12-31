@@ -32,6 +32,7 @@ open Sol.RowSum (foldC3 foldC3_eval)
 open PtxSem.Symbolic.Reconstruct.PureCert
 
 namespace Sol.MX
+open Sol.Red128.Kernel (bflySrc findOwn findPull findOwn_mem findPull_mem lt256 ceT_sound2 envR2)
 
 set_option linter.unusedSectionVars false
 set_option maxRecDepth 100000
@@ -133,8 +134,8 @@ def specVars : List Var :=
 
 /-- Lane `j`'s named value `v`: a step every lane runs, whose term folds to `X` at lane `j`. -/
 def ownHas (j : Nat) (v : Var) (X : SymTerm) : Bool :=
-  match findOwn v stgs with
-  | some (act, T) => act j && Sol.AddConc.teq (foldC3 (ceT j) T) X
+  match findOwn v K.stgs with
+  | some (act, T) => act j && Sol.AddConc.teq (foldC3 (K.ceT j) T) X
   | none => false
 
 set_option maxHeartbeats 0 in
@@ -143,7 +144,7 @@ theorem lets_ok : (List.range 256).all (fun j => specVars.all fun v => ownHas j 
 
 /-- Shuffle site `x`: its own value is `T` at every lane, and lane `t` pulls it from lane `sf t`. -/
 def pairHas (x : Nat) (T : SymTerm) (sf : Nat → Nat) : Bool :=
-  match findOwn (.warpValue x 1 0) stgs, findPull (.warpValue x 0 0) stgs with
+  match findOwn (.warpValue x 1 0) K.stgs, findPull (.warpValue x 0 0) K.stgs with
   | some (_, T₁), some (src, T₂) => Sol.AddConc.teq T₁ T && Sol.AddConc.teq T₂ T &&
       (List.range 256).all fun t => src t == sf t
   | _, _ => false
@@ -153,7 +154,7 @@ def ldSrc (t : Nat) : Nat := 32 * (4 * (t / 128) + t % 4)
 
 /-- Shared load site `x` pulls `V` from lane `ldSrc t`. -/
 def ldHas (x : Nat) (V : SymTerm) : Bool :=
-  match findPull (.warpValue x 2 0) stgs with
+  match findPull (.warpValue x 2 0) K.stgs with
   | some (src, V₁) => Sol.AddConc.teq V₁ V && (List.range 256).all fun t => src t == ldSrc t
   | none => false
 
@@ -167,7 +168,7 @@ theorem xchg_ok : ((List.range 5).all fun t =>
     ldHas 340 (lv 324 0) = true ∧ ldHas 341 (lv 325 0) = true ∧
     pairHas 342 (ldv 340) (bflySrc 1) = true ∧ pairHas 343 (ldv 341) (bflySrc 1) = true ∧
     pairHas 356 (lv 354 0) (bflySrc 2) = true ∧ pairHas 357 (lv 355 0) (bflySrc 2) = true ∧
-    Sol.AddConc.teq wA.val (lv 368 0) = true ∧ Sol.AddConc.teq wB.val (.app1 cvtF (lv 369 0)) = true := by
+    Sol.AddConc.teq (K.out 0).val (lv 368 0) = true ∧ Sol.AddConc.teq (K.out 1).val (.app1 cvtF (lv 369 0)) = true := by
   decide +kernel
 
 end Sol.MX

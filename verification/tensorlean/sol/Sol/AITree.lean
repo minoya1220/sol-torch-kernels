@@ -15,6 +15,7 @@ open Sol.RowSum (foldC3 foldC3_eval)
 open PtxSem.Symbolic.Reconstruct.PureCert
 
 namespace Sol.AI
+open Sol.Red128.Kernel (bflySrc findOwn findPull findOwn_mem findPull_mem lt256 ceT_sound2 envR2)
 
 set_option linter.unusedSectionVars false
 set_option maxRecDepth 100000
@@ -22,7 +23,7 @@ set_option maxRecDepth 100000
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-attribute [local irreducible] stgs
+attribute [local irreducible] Sol.Red128.Kernel.stgs
 
 /-! ## The merges on values -/
 
@@ -168,7 +169,7 @@ def team (M₀ : Mem 𝕜) (r : Nat) (hr : r < 2) : Option (Val 𝕜) :=
 
 theorem own_val {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid)
     {v : Var} (hv : v ∈ specVars) :
-    envR2 L M₀ c j v = (expT j.val v).evalVal (envR2 L M₀ c j) M₀ := by
+    K.envR2 L M₀ c j v = (expT j.val v).evalVal (K.envR2 L M₀ c j) M₀ := by
   obtain ⟨hwf, hvars, hb, -⟩ := stgs_ok
   have hce := ceT_sound2 hwf hvars hb hF M₀ c j
   have h := List.all_eq_true.mp (List.all_eq_true.mp lets_ok j.val (List.mem_range.mpr (lt256 j))) v hv
@@ -186,7 +187,7 @@ theorem srcFin_congr {n : Nat} {src src' : Nat → Nat} {j : Fin n} (h : src j.v
   unfold srcFin; simp only [h]
 
 theorem pairHas_spec {x : Nat} {T : SymTerm} {sf : Nat → Nat} (h : pairHas x T sf = true) :
-    ∃ act src, Stg.own (.warpValue x 1 0) act T ∈ stgs ∧ Stg.pull (.warpValue x 0 0) src T ∈ stgs ∧
+    ∃ act src, Stg.own (.warpValue x 1 0) act T ∈ K.stgs ∧ Stg.pull (.warpValue x 0 0) src T ∈ K.stgs ∧
       ∀ t < 256, src t = sf t := by
   unfold pairHas at h
   split at h
@@ -201,7 +202,7 @@ theorem pairHas_spec {x : Nat} {T : SymTerm} {sf : Nat → Nat} (h : pairHas x T
 /-- A shuffle's incoming value is its source term at the partner lane. -/
 theorem pull_val {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) {x : Nat}
     {T : SymTerm} {sf : Nat → Nat} (h : pairHas x T sf = true) :
-    envR2 L M₀ c j (.warpValue x 0 0) = T.evalVal (envR2 L M₀ c (srcFin sf j)) M₀ := by
+    K.envR2 L M₀ c j (.warpValue x 0 0) = T.evalVal (K.envR2 L M₀ c (srcFin sf j)) M₀ := by
   obtain ⟨hwf, -⟩ := stgs_ok
   obtain ⟨_, src, _, hp, hsrc⟩ := pairHas_spec h
   rw [envR2, stgEnvs_pull M₀ hwf hp, ← envR2, srcFin_congr (hsrc j.val (lt256 j))]
@@ -209,7 +210,7 @@ theorem pull_val {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j 
 /-- A shared load's value is the stored term at lane `ldSrc j`. -/
 theorem ld_val {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) {x : Nat}
     {V : SymTerm} (h : ldHas x V = true) :
-    envR2 L M₀ c j (.warpValue x 2 0) = V.evalVal (envR2 L M₀ c (srcFin ldSrc j)) M₀ := by
+    K.envR2 L M₀ c j (.warpValue x 2 0) = V.evalVal (K.envR2 L M₀ c (srcFin ldSrc j)) M₀ := by
   obtain ⟨hwf, -⟩ := stgs_ok
   unfold ldHas at h
   split at h
@@ -223,16 +224,16 @@ theorem ld_val {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : 
 
 /-- Lane `j`'s state after the four slots and their merges. -/
 theorem lane_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    (envR2 L M₀ c j (.warpValue 253 4 0), envR2 L M₀ c j (.warpValue 254 4 0)) = laneSt M₀ j.val := by
+    (K.envR2 L M₀ c j (.warpValue 253 4 0), K.envR2 L M₀ c j (.warpValue 254 4 0)) = laneSt M₀ j.val := by
   have hv := fun (v : Var) (h : v ∈ specVars) => own_val hF M₀ c j h
-  have S0 : ∀ k, k < 4 → (envR2 L M₀ c j (.warpValue (vsite k) 4 0), envR2 L M₀ c j (.warpValue (isite k) 4 0)) =
+  have S0 : ∀ k, k < 4 → (K.envR2 L M₀ c j (.warpValue (vsite k) 4 0), K.envR2 L M₀ c j (.warpValue (isite k) 4 0)) =
       m0 e0 M₀ (xv M₀ (j.val / 128) (4 * (j.val % 128) + k)) ((4 * (j.val % 128) + k : Nat) : ℤ) := by
     intro k hk
     have x1 : expT j.val (.warpValue (vsite k) 4 0) = slotT j.val k 0 false := by interval_cases k <;> rfl
     have x2 : expT j.val (.warpValue (isite k) 4 0) = slotT j.val k 0 true := by interval_cases k <;> rfl
     rw [hv _ (by interval_cases k <;> decide), hv (.warpValue (isite k) 4 0) (by interval_cases k <;> decide),
       x1, x2, slot0_eval, m0_congr _ e0, xel_congr _ e0]; rfl
-  have S1 : ∀ k, k < 4 → (envR2 L M₀ c j (.warpValue (vsite k) 4 1), envR2 L M₀ c j (.warpValue (isite k) 4 1)) =
+  have S1 : ∀ k, k < 4 → (K.envR2 L M₀ c j (.warpValue (vsite k) 4 1), K.envR2 L M₀ c j (.warpValue (isite k) 4 1)) =
       mL e0 M₀ (m0 e0 M₀ (xv M₀ (j.val / 128) (4 * (j.val % 128) + k)) ((4 * (j.val % 128) + k : Nat) : ℤ))
         (xv M₀ (j.val / 128) (512 + 4 * (j.val % 128) + k)) ((512 + 4 * (j.val % 128) + k : Nat) : ℤ) := by
     intro k hk
@@ -240,20 +241,20 @@ theorem lane_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : 
     have x2 : expT j.val (.warpValue (isite k) 4 1) = slotT j.val k 1 true := by interval_cases k <;> rfl
     rw [hv _ (by interval_cases k <;> decide), hv (.warpValue (isite k) 4 1) (by interval_cases k <;> decide),
       x1, x2, slot1_eval, mL_congr _ e0, xel_congr _ e0]
-    show mL e0 M₀ (envR2 L M₀ c j (.warpValue (vsite k) 4 0), envR2 L M₀ c j (.warpValue (isite k) 4 0)) _ _ = _
+    show mL e0 M₀ (K.envR2 L M₀ c j (.warpValue (vsite k) 4 0), K.envR2 L M₀ c j (.warpValue (isite k) 4 0)) _ _ = _
     rw [S0 k hk]; rfl
   have A : ∀ k₁ k₂, (k₁ = 0 ∧ k₂ = 2) ∨ (k₁ = 1 ∧ k₂ = 3) →
-      (envR2 L M₀ c j (.warpValue (229 + 12 * k₁) 4 0), envR2 L M₀ c j (.warpValue (230 + 12 * k₁) 4 0)) =
-      mA e0 M₀ (envR2 L M₀ c j (.warpValue (vsite k₁) 4 1), envR2 L M₀ c j (.warpValue (isite k₁) 4 1))
-        (envR2 L M₀ c j (.warpValue (vsite k₂) 4 1), envR2 L M₀ c j (.warpValue (isite k₂) 4 1)) := by
+      (K.envR2 L M₀ c j (.warpValue (229 + 12 * k₁) 4 0), K.envR2 L M₀ c j (.warpValue (230 + 12 * k₁) 4 0)) =
+      mA e0 M₀ (K.envR2 L M₀ c j (.warpValue (vsite k₁) 4 1), K.envR2 L M₀ c j (.warpValue (isite k₁) 4 1))
+        (K.envR2 L M₀ c j (.warpValue (vsite k₂) 4 1), K.envR2 L M₀ c j (.warpValue (isite k₂) 4 1)) := by
     intro k₁ k₂ hk
     rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
     · rw [hv _ (by decide), hv _ (by decide)]
       rw [show expT j.val _ = mrgAT _ _ false from rfl, show expT j.val _ = mrgAT _ _ true from rfl,
         mrgA_eval, mA_congr _ e0]; rfl
-  have B : (envR2 L M₀ c j (.warpValue 253 4 0), envR2 L M₀ c j (.warpValue 254 4 0)) =
-      mB e0 M₀ (envR2 L M₀ c j (.warpValue 229 4 0), envR2 L M₀ c j (.warpValue 230 4 0))
-        (envR2 L M₀ c j (.warpValue 241 4 0), envR2 L M₀ c j (.warpValue 242 4 0)) := by
+  have B : (K.envR2 L M₀ c j (.warpValue 253 4 0), K.envR2 L M₀ c j (.warpValue 254 4 0)) =
+      mB e0 M₀ (K.envR2 L M₀ c j (.warpValue 229 4 0), K.envR2 L M₀ c j (.warpValue 230 4 0))
+        (K.envR2 L M₀ c j (.warpValue 241 4 0), K.envR2 L M₀ c j (.warpValue 242 4 0)) := by
     rw [hv _ (by decide), hv _ (by decide)]
     rw [show expT j.val (.warpValue 253 4 0) = mrgBT (lv 229 0) (lv 230 0) (lv 241 0) (lv 242 0) false from rfl,
       show expT j.val (.warpValue 254 4 0) = mrgBT (lv 229 0) (lv 230 0) (lv 241 0) (lv 242 0) true from rfl,
@@ -275,7 +276,7 @@ theorem lane_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : 
 /-- The warp butterflies: stage `t`'s state at lane `j`. -/
 theorem T_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) :
     ∀ t, t ≤ 5 → ∀ j : Fin E.ntid,
-      (envR2 L M₀ c j (.warpValue (253 + 14 * t) 4 0), envR2 L M₀ c j (.warpValue (254 + 14 * t) 4 0)) =
+      (K.envR2 L M₀ c j (.warpValue (253 + 14 * t) 4 0), K.envR2 L M₀ c j (.warpValue (254 + 14 * t) 4 0)) =
         tv M₀ t j
   | 0, _, j => lane_eval hF M₀ c j
   | t + 1, ht, j => by
@@ -297,20 +298,20 @@ theorem T_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin
     rw [x1] at e1; rw [x2] at e2
     rw [show 253 + 14 * (t + 1) = 253 + 14 * (t + 1) + 0 from rfl,
       show 254 + 14 * (t + 1) = 253 + 14 * (t + 1) + 1 by omega, e1, e2, mrgB_eval, mB_congr _ e0]
-    show mB e0 M₀ (envR2 L M₀ c j (.warpValue (253 + 14 * t) 4 0), envR2 L M₀ c j (.warpValue (254 + 14 * t) 4 0))
-      (envR2 L M₀ c j (.warpValue (255 + 14 * t) 0 0), envR2 L M₀ c j (.warpValue (256 + 14 * t) 0 0)) = _
+    show mB e0 M₀ (K.envR2 L M₀ c j (.warpValue (253 + 14 * t) 4 0), K.envR2 L M₀ c j (.warpValue (254 + 14 * t) 4 0))
+      (K.envR2 L M₀ c j (.warpValue (255 + 14 * t) 0 0), K.envR2 L M₀ c j (.warpValue (256 + 14 * t) 0 0)) = _
     rw [pull_val M₀ c j hx.1, pull_val M₀ c j hx.2]
-    show mB e0 M₀ _ (envR2 L M₀ c _ (.warpValue (253 + 14 * t) 4 0), envR2 L M₀ c _ (.warpValue (254 + 14 * t) 4 0)) = _
+    show mB e0 M₀ _ (K.envR2 L M₀ c _ (.warpValue (253 + 14 * t) 4 0), K.envR2 L M₀ c _ (.warpValue (254 + 14 * t) 4 0)) = _
     rw [ih j, ih]
     rfl
 
 /-- After the barrier: the loaded state and the butterfly with lane `j xor 1`. -/
 theorem U_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    (envR2 L M₀ c j (.warpValue 339 2 0), envR2 L M₀ c j (.warpValue 340 2 0)) = uv M₀ 0 j ∧
-    (envR2 L M₀ c j (.warpValue 353 4 0), envR2 L M₀ c j (.warpValue 354 4 0)) = uv M₀ 1 j := by
+    (K.envR2 L M₀ c j (.warpValue 339 2 0), K.envR2 L M₀ c j (.warpValue 340 2 0)) = uv M₀ 0 j ∧
+    (K.envR2 L M₀ c j (.warpValue 353 4 0), K.envR2 L M₀ c j (.warpValue 354 4 0)) = uv M₀ 1 j := by
   obtain ⟨-, hl0, hl1, hp2, hp3, -⟩ := xchg_ok
   have L0 : ∀ j : Fin E.ntid,
-      (envR2 L M₀ c j (.warpValue 339 2 0), envR2 L M₀ c j (.warpValue 340 2 0)) = uv M₀ 0 j := by
+      (K.envR2 L M₀ c j (.warpValue 339 2 0), K.envR2 L M₀ c j (.warpValue 340 2 0)) = uv M₀ 0 j := by
     intro j
     rw [ld_val M₀ c j hl0, ld_val M₀ c j hl1]
     exact T_eval hF M₀ c 5 le_rfl _
@@ -319,10 +320,10 @@ theorem U_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin
     show expT j.val (.warpValue 353 4 0) = mrgBT (ldv 339) (ldv 340) (pl 341) (pl 342) false from rfl,
     show expT j.val (.warpValue 354 4 0) = mrgBT (ldv 339) (ldv 340) (pl 341) (pl 342) true from rfl,
     mrgB_eval, mB_congr _ e0]
-  show mB e0 M₀ (envR2 L M₀ c j (.warpValue 339 2 0), envR2 L M₀ c j (.warpValue 340 2 0))
-    (envR2 L M₀ c j (.warpValue 341 0 0), envR2 L M₀ c j (.warpValue 342 0 0)) = _
+  show mB e0 M₀ (K.envR2 L M₀ c j (.warpValue 339 2 0), K.envR2 L M₀ c j (.warpValue 340 2 0))
+    (K.envR2 L M₀ c j (.warpValue 341 0 0), K.envR2 L M₀ c j (.warpValue 342 0 0)) = _
   rw [pull_val M₀ c j hp2, pull_val M₀ c j hp3]
-  show mB e0 M₀ _ (envR2 L M₀ c _ (.warpValue 339 2 0), envR2 L M₀ c _ (.warpValue 340 2 0)) = _
+  show mB e0 M₀ _ (K.envR2 L M₀ c _ (.warpValue 339 2 0), K.envR2 L M₀ c _ (.warpValue 340 2 0)) = _
   rw [L0 j, L0]
   rfl
 
@@ -334,14 +335,14 @@ theorem var_ev (e : Var → Option (Val 𝕜)) (M₀ : Mem 𝕜) (v : Var) : (Sy
 
 /-- The last merge's index at lane `j`. -/
 theorem F_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    envR2 L M₀ c j (.warpValue 367 4 0) = mF e0 M₀ (uv M₀ 1 j) (uv M₀ 1 (srcFin (bflySrc 2) j)) := by
+    K.envR2 L M₀ c j (.warpValue 367 4 0) = mF e0 M₀ (uv M₀ 1 j) (uv M₀ 1 (srcFin (bflySrc 2) j)) := by
   obtain ⟨-, -, -, -, -, hp6, hp7, -⟩ := xchg_ok
   have hv := fun (v : Var) (h : v ∈ specVars) => own_val hF M₀ c j h
   have hU := Prod.mk.inj (U_eval hF M₀ c j).2
   have hU' := Prod.mk.inj (U_eval hF M₀ c (srcFin (bflySrc 2) j)).2
-  have eb : envR2 L M₀ c j (.warpValue 355 0 0) = (uv M₀ 1 (srcFin (bflySrc 2) j)).1 := by
+  have eb : K.envR2 L M₀ c j (.warpValue 355 0 0) = (uv M₀ 1 (srcFin (bflySrc 2) j)).1 := by
     rw [pull_val M₀ c j hp6]; exact hU'.1
-  have eib : envR2 L M₀ c j (.warpValue 356 0 0) = (uv M₀ 1 (srcFin (bflySrc 2) j)).2 := by
+  have eib : K.envR2 L M₀ c j (.warpValue 356 0 0) = (uv M₀ 1 (srcFin (bflySrc 2) j)).2 := by
     rw [pull_val M₀ c j hp7]; exact hU'.2
   rw [hv (.warpValue 367 4 0) (by decide)]
   simp only [show expT j.val (.warpValue 367 4 0) = sel (.app2 fnanU fb fb) (lv 366 0) (lv 364 0) from rfl,
@@ -356,9 +357,9 @@ theorem F_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin
   rw [hv (.warpValue 363 4 0) (by decide)]
   simp only [show expT j.val (.warpValue 363 4 0) = fin1 fa fia fb fib from rfl, fin1,
     sel_ev, app2_ev, fa, fia, fb, fib, lv, pl, var_ev]
-  rw [hU.1, hU.2, eb, eib, ap2_congr (envR2 L M₀ c j) e0 M₀ (f := fnanU) rfl,
-    ap2_congr (envR2 L M₀ c j) e0 M₀ (f := fnum) rfl, ap2_congr (envR2 L M₀ c j) e0 M₀ (f := flt) rfl,
-    ap2_congr (envR2 L M₀ c j) e0 M₀ (f := feq) rfl, ap2_congr (envR2 L M₀ c j) e0 M₀ (f := ilt) rfl]
+  rw [hU.1, hU.2, eb, eib, ap2_congr (K.envR2 L M₀ c j) e0 M₀ (f := fnanU) rfl,
+    ap2_congr (K.envR2 L M₀ c j) e0 M₀ (f := fnum) rfl, ap2_congr (K.envR2 L M₀ c j) e0 M₀ (f := flt) rfl,
+    ap2_congr (K.envR2 L M₀ c j) e0 M₀ (f := feq) rfl, ap2_congr (K.envR2 L M₀ c j) e0 M₀ (f := ilt) rfl]
   rfl
 
 /-! ## The last merge is the plain merge's index -/
@@ -393,7 +394,7 @@ theorem argmin128_f32_tree (L : Launch 𝕜) (hF : FixedLaunch L) (M₀ : Mem �
   obtain ⟨v, hrd, hag⟩ := hv r hr
   refine ⟨v, hrd, fun u hu => hag u ?_⟩
   rw [Sol.AddConc.eq_of_teq hwa]
-  show (envR2 L M₀ (c0 hF) _ (.warpValue 367 4 0)).bind (Fn1.evalVal M₀ cvtF) = some u
+  show (K.envR2 L M₀ (c0 hF) _ (.warpValue 367 4 0)).bind (Fn1.evalVal M₀ cvtF) = some u
   rw [F_eval hF M₀ (c0 hF)]; exact hu
 
 end Sol.AI

@@ -22,6 +22,6 @@ def bt (x y z : SymTerm) : SymTerm := (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.l
 /-- The value stored in a full window for the three operands `x`, `y`, `z`. -/
 def vt (x y z : SymTerm) : SymTerm := (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.lt) false (FTy.f32) false) (.app1 (Fn1.fun1 (FUn.abs) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) z) (.const (1056964608))) (.app3 (Fn3.ffma { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) z (.app2 (Fn2.fbin (FBin.sub) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) y x) x) (.app2 (Fn2.fbin (FBin.sub) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) y (.app2 (Fn2.fbin (FBin.mul) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) (.app2 (Fn2.fbin (FBin.sub) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) (.const (1065353216)) z) (.app2 (Fn2.fbin (FBin.sub) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) y x))))
 
-instance_of ternx_f32_every_element bt vt kernel
+instance_of ternx_f32_every_element bt vt
 
 end Sol.XLerpF32CCS

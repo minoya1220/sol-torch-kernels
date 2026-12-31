@@ -26,6 +26,7 @@ open Sol.RowSum (foldC3 foldC3_eval)
 open Sol.VarTpl
 
 namespace Sol.AL
+open Sol.Red128.Kernel (bflySrc findOwn findPull findOwn_mem findPull_mem lt256 ceT_sound2 envR2)
 
 set_option linter.unusedSectionVars false
 set_option maxRecDepth 100000
@@ -151,9 +152,9 @@ theorem TT_closed : ∀ s j k, Sol.closedT0 (TT s j k) = true
 
 /-! ## The kernel's terms, checked against the templates -/
 
-def ownAt (x : Nat) : SymTerm := match findOwn (.warpValue x 1 0) stgs with | some (_, T) => T | none => .unknown
+def ownAt (x : Nat) : SymTerm := match findOwn (.warpValue x 1 0) K.stgs with | some (_, T) => T | none => .unknown
 
-def stVal (k : Nat) : SymTerm := match findOwn (.warpValue (387 + k) 3 0) stgs with
+def stVal (k : Nat) : SymTerm := match findOwn (.warpValue (387 + k) 3 0) K.stgs with
   | some (_, T) => T | none => .unknown
 
 def site (s : Nat) : Nat := [359, 362, 367, 372, 377].getD s 0
@@ -166,7 +167,7 @@ def vars (x : Nat) (i : Nat) : SymTerm := .var (.warpValue (x + i) 0 0)
 def ldVar (k : Nat) : SymTerm := .var (.warpValue (395 + k) 2 0)
 
 def pullHas (v : Var) (T : SymTerm) (sf : Nat → Nat) : Bool :=
-  match findPull v stgs with
+  match findPull v K.stgs with
   | some (src, T') => symTermEq T' T && (List.range 256).all fun t => src t == sf t
   | none => false
 
@@ -183,22 +184,22 @@ theorem shape_ok :
       symTermEq (ownAt (401 + k)) (ap mx1 ldVar (vars 396) k) &&
       pullHas (.warpValue (396 + k) 0 0) (ldVar k) (bflySrc 1) &&
       pullHas (.warpValue (401 + k) 0 0) (ownAt (401 + k)) (bflySrc 2)) = true ∧
-    symTermEq wA.val (.app1 trunc8Fn (.app1 cvtF (Sol.fill kArgs (mx1 0)))) = true := by decide +kernel
+    symTermEq (K.out 0).val (.app1 trunc8Fn (.app1 cvtF (Sol.fill kArgs (mx1 0)))) = true := by decide +kernel
 
-attribute [local irreducible] stgs
+attribute [local irreducible] Sol.Red128.Kernel.stgs
 
 set_option maxHeartbeats 0 in
 theorem specP_ok : ((List.range 256).all fun j => (List.range 1).all fun k =>
-    Sol.AddConc.teq (foldC3 (ceT j) (ownAt (359 + k))) (specP j k)) = true := by decide +kernel
+    Sol.AddConc.teq (foldC3 (K.ceT j) (ownAt (359 + k))) (specP j k)) = true := by decide +kernel
 
 /-! ## Evaluation -/
 
 theorem srcFin_val {src : Nat → Nat} {j : Fin E.ntid} (h : src j.val < 256) : (srcFin src j).val = src j.val := by
   unfold srcFin; rw [dif_pos (show src j.val < E.ntid from h)]
 
-theorem pullHas_eval (hwf : stgWF stgs = true) {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
+theorem pullHas_eval (hwf : stgWF K.stgs = true) {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     {v : Var} {T : SymTerm} {sf : Nat → Nat} (h : pullHas v T sf = true) (j : Fin E.ntid) (hsf : sf j.val < 256) :
-    envR2 L M₀ c j v = T.evalVal (envR2 L M₀ c ⟨sf j.val, hsf⟩) M₀ := by
+    K.envR2 L M₀ c j v = T.evalVal (K.envR2 L M₀ c ⟨sf j.val, hsf⟩) M₀ := by
   unfold pullHas at h
   split at h
   · rename_i src T' hf
@@ -222,10 +223,10 @@ theorem all3 {p : Nat → Bool} (h : (List.range 1).all p = true) {k : Nat} (hk 
 
 theorem Tk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) :
     ∀ s, s ≤ 5 → ∀ (j : Fin E.ntid) k, k < 1 →
-      (Tk s k).evalVal (envR2 L M₀ c j) M₀ = (TT s j.val k).evalVal (fun _ => none) M₀
+      (Tk s k).evalVal (K.envR2 L M₀ c j) M₀ = (TT s j.val k).evalVal (fun _ => none) M₀
   | 0, _, j, k, hk => by
     obtain ⟨hwf, hv, hb, -⟩ := stgs_ok
-    have hce := ceT_sound2 hwf hv hb hF M₀ c j
+    have hce := ceT_sound2 hwf hv hb hF.toK M₀ c j
     have h := all3 (List.all_eq_true.mp specP_ok j.val (List.mem_range.mpr (lt256 j))) hk
     show (ownAt (359 + k)).evalVal _ M₀ = _
     simp only [TT]
@@ -242,19 +243,19 @@ theorem Tk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fi
     simp only [Bool.and_eq_true] at hp
     replace hp := hp.2
     have hlt := bfly_lt (2 ^ s) j.val (Nat.pow_lt_pow_right (by omega) (by omega : s < 5) |>.trans_le (by norm_num)) (lt256 j)
-    show envR2 L M₀ c j (.warpValue (site s + i) 0 0) = _
+    show K.envR2 L M₀ c j (.warpValue (site s + i) 0 0) = _
     rw [pullHas_eval hwf M₀ c hp j hlt, Tk_eval hF M₀ c s (by omega) _ i hi]
 
 theorem Uk1_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (j : Fin E.ntid) (k : Nat) (hk : k < 1) :
-    (ownAt (401 + k)).evalVal (envR2 L M₀ c j) M₀ = (UU1 j.val k).evalVal (fun _ => none) M₀ := by
+    (ownAt (401 + k)).evalVal (K.envR2 L M₀ c j) M₀ = (UU1 j.val k).evalVal (fun _ => none) M₀ := by
   obtain ⟨hwf, -⟩ := stgs_ok
   have hld : ∀ (j : Fin E.ntid) i, i < 1 →
-      (ldVar i).evalVal (envR2 L M₀ c j) M₀ = (TT 5 (ldSrc j.val) i).evalVal (fun _ => none) M₀ := by
+      (ldVar i).evalVal (K.envR2 L M₀ c j) M₀ = (TT 5 (ldSrc j.val) i).evalVal (fun _ => none) M₀ := by
     intro j i hi
     have h := all3 shape_ok.2.1 hi
     simp only [Bool.and_eq_true] at h
-    show envR2 L M₀ c j (.warpValue (395 + i) 2 0) = _
+    show K.envR2 L M₀ c j (.warpValue (395 + i) 2 0) = _
     rw [pullHas_eval hwf M₀ c h.1.1.1 j (ldSrc_lt _ (lt256 j))]
     exact Tk_eval hF M₀ c 5 le_rfl _ i hi
   have h := all3 shape_ok.2.1 hk
@@ -266,12 +267,12 @@ theorem Uk1_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : F
   simp only [Bool.and_eq_true] at hp
   replace hp := hp.1.2
   have hlt := bfly_lt 1 j.val (by omega) (lt256 j)
-  show envR2 L M₀ c j (.warpValue (396 + i) 0 0) = _
+  show K.envR2 L M₀ c j (.warpValue (396 + i) 0 0) = _
   rw [pullHas_eval hwf M₀ c hp j hlt, hld _ i hi]
 
 theorem args_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (r : Nat) (hr : r < 2) (i : Nat) :
-    (kArgs i).evalVal (envR2 L M₀ c ⟨128 * r, by show _ < 256; omega⟩) M₀ =
+    (kArgs i).evalVal (K.envR2 L M₀ c ⟨128 * r, by show _ < 256; omega⟩) M₀ =
       (lastArgs r i).evalVal (fun _ => none) M₀ := by
   obtain ⟨hwf, -⟩ := stgs_ok
   unfold kArgs lastArgs
@@ -284,7 +285,7 @@ theorem args_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : 
       replace hp := hp.2
       have hb : bflySrc 2 (128 * r) = 128 * r + 2 := by
         unfold bflySrc; rw [show 128 * r % 32 = 0 by omega]; simp; omega
-      show envR2 L M₀ c _ (.warpValue (401 + (i - 1)) 0 0) = _
+      show K.envR2 L M₀ c _ (.warpValue (401 + (i - 1)) 0 0) = _
       rw [pullHas_eval hwf M₀ c hp _ (by rw [hb]; show _ < 256; omega)]
       have := Uk1_eval hF M₀ c ⟨bflySrc 2 (128 * r), by rw [hb]; show _ < 256; omega⟩ (i - 1) (by omega)
       simp only [hb] at this ⊢
@@ -293,7 +294,7 @@ theorem args_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : 
 
 theorem outA_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (r : Nat) (hr : r < 2) :
-    wA.val.evalVal (envR2 L M₀ c ⟨128 * r, by show _ < 256; omega⟩) M₀ = (allOut r).evalVal (fun _ => none) M₀ := by
+    (K.out 0).val.evalVal (K.envR2 L M₀ c ⟨128 * r, by show _ < 256; omega⟩) M₀ = (allOut r).evalVal (fun _ => none) M₀ := by
   rw [symTermEq_iff _ _ |>.mp shape_ok.2.2]
   unfold allOut
   simp only [SymTerm.evalVal]

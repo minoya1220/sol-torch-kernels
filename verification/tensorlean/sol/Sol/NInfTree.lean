@@ -19,6 +19,7 @@ open Sol.RowSum (foldC3 foldC3_eval)
 open PtxSem.Symbolic.Reconstruct.PureCert
 
 namespace Sol.NInf
+open Sol.Red128.Kernel (bflySrc findOwn findPull findOwn_mem findPull_mem lt256 ceT_sound2 envR2)
 
 set_option linter.unusedSectionVars false
 set_option maxRecDepth 100000
@@ -41,7 +42,7 @@ def fabsF : Fn1 := .fun1 .abs { rnd := none, ftz := false, sat := false, approx 
 def fabs (x : SymTerm) : SymTerm := .app1 fabsF x
 
 /-- Lane `j`'s partial value, as the kernel's term (the first butterfly's source). -/
-def P : SymTerm := match findOwn (.warpValue 183 1 0) stgs with | some (_, T) => T | none => .const 0
+def P : SymTerm := match findOwn (.warpValue 183 1 0) K.stgs with | some (_, T) => T | none => .const 0
 
 def site (s : Nat) : Nat := 183 + 5 * s
 
@@ -56,7 +57,7 @@ def Uk : Nat → SymTerm
   | s + 1 => C (Uk s) (.var (.warpValue (222 + 5 * s) 0 0))
 
 def pairHas (x : Nat) (T : SymTerm) (sf : Nat → Nat) : Bool :=
-  match findOwn (.warpValue x 1 0) stgs, findPull (.warpValue x 0 0) stgs with
+  match findOwn (.warpValue x 1 0) K.stgs, findPull (.warpValue x 0 0) K.stgs with
   | some (_, T₁), some (src, T₂) => Sol.AddConc.teq T₁ T && Sol.AddConc.teq T₂ T &&
       (List.range 256).all fun t => src t == sf t
   | _, _ => false
@@ -64,20 +65,23 @@ def pairHas (x : Nat) (T : SymTerm) (sf : Nat → Nat) : Bool :=
 /-- The warp lane whose sum lane `t` loads: lane 0 of warp `4 (t / 128) + t % 4`. -/
 def ldSrc (t : Nat) : Nat := 32 * (4 * (t / 128) + t % 4)
 
+/-- The value that the shared load reads. -/
+def ldV : SymTerm :=
+  match findPull (.warpValue 221 2 0) K.stgs with | some (_, V) => V | none => .unknown
+
 def ldHas : Bool :=
-  ldInfo.1 == 221 &&
-  match findPull (.warpValue 221 2 0) stgs with
+  match findPull (.warpValue 221 2 0) K.stgs with
   | some (src, _) => (List.range 256).all fun t => src t == ldSrc t
   | none => false
 
 set_option maxHeartbeats 0 in
 theorem shape_ok : ((List.range 5).all fun s => pairHas (site s) (Tk s) (bflySrc (2 ^ s))) = true ∧
-    Sol.AddConc.teq stInfo.2.2 (Tk 5) = true ∧
+    Sol.AddConc.teq ldV (Tk 5) = true ∧
     pairHas 222 (Uk 0) (bflySrc 1) = true ∧ pairHas 227 (Uk 1) (bflySrc 2) = true ∧
-    Sol.AddConc.teq wOut.val (Uk 2) = true ∧ ldHas = true ∧
-    envFreeT P = true ∧ P.mentions (inVars (stgs.map Stg.var)) = false := by decide +kernel
+    Sol.AddConc.teq (K.out 0).val (Uk 2) = true ∧ ldHas = true ∧
+    envFreeT P = true ∧ P.mentions (inVars (K.stgs.map Stg.var)) = false := by decide +kernel
 
-attribute [local irreducible] stgs P stInfo ldInfo
+attribute [local irreducible] Sol.Red128.Kernel.stgs P ldV
 
 /-- Element `c` of row `r` of `x` (row-major fp32 at byte 4096, rows of 1024): half `c % 2` of the
 64-bit cell at `4096 + 4096 r + 8 (c / 2)`. -/
@@ -94,10 +98,10 @@ def specP2 (j : Nat) : SymTerm :=
 
 set_option maxHeartbeats 0 in
 theorem spec_free : (List.range 256).all (fun j => envFreeT (specP2 j) &&
-    !((specP2 j).mentions (inVars (stgs.map Stg.var)))) = true := by decide +kernel
+    !((specP2 j).mentions (inVars (K.stgs.map Stg.var)))) = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
-theorem specP2_ok : (List.range 256).all (fun j => Sol.AddConc.teq (foldC3 (ceT j) P) (specP2 j)) = true := by
+theorem specP2_ok : (List.range 256).all (fun j => Sol.AddConc.teq (foldC3 (K.ceT j) P) (specP2 j)) = true := by
   decide +kernel
 
 theorem srcFin_congr {n : Nat} {src src' : Nat → Nat} {j : Fin n} (h : src j.val = src' j.val) :
@@ -105,7 +109,7 @@ theorem srcFin_congr {n : Nat} {src src' : Nat → Nat} {j : Fin n} (h : src j.v
   unfold srcFin; simp only [h]
 
 theorem pairHas_spec {x : Nat} {T : SymTerm} {sf : Nat → Nat} (h : pairHas x T sf = true) :
-    ∃ act src, Stg.own (.warpValue x 1 0) act T ∈ stgs ∧ Stg.pull (.warpValue x 0 0) src T ∈ stgs ∧
+    ∃ act src, Stg.own (.warpValue x 1 0) act T ∈ K.stgs ∧ Stg.pull (.warpValue x 0 0) src T ∈ K.stgs ∧
       ∀ t < 256, src t = sf t := by
   unfold pairHas at h
   split at h
@@ -118,16 +122,16 @@ theorem pairHas_spec {x : Nat} {T : SymTerm} {sf : Nat → Nat} (h : pairHas x T
   · cases h
 
 theorem specP2_env {L : Launch 𝕜} (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    (specP2 j.val).evalVal (envR2 L M₀ c j) M₀ = (specP2 j.val).evalVal (gridEnvV L E.ntid c j) M₀ := by
+    (specP2 j.val).evalVal (K.envR2 L M₀ c j) M₀ = (specP2 j.val).evalVal (gridEnvV L E.ntid c j) M₀ := by
   have h := List.all_eq_true.mp spec_free j.val (List.mem_range.mpr (lt256 j))
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-  exact evalVal_congr_P (P := inVars (stgs.map Stg.var)) M₀
-    (fun v hv => stgEnvs_other M₀ stgs _ j v (by simpa [inVars] using hv)) _ h.1 h.2
+  exact evalVal_congr_P (P := inVars (K.stgs.map Stg.var)) M₀
+    (fun v hv => stgEnvs_other M₀ K.stgs _ j v (by simpa [inVars] using hv)) _ h.1 h.2
 
 theorem P_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (j : Fin E.ntid) :
-    P.evalVal (envR2 L M₀ c j) M₀ = (specP2 j.val).evalVal (gridEnvV L E.ntid c j) M₀ := by
+    P.evalVal (K.envR2 L M₀ c j) M₀ = (specP2 j.val).evalVal (gridEnvV L E.ntid c j) M₀ := by
   obtain ⟨hwf, hv, hb, -⟩ := stgs_ok
-  have hce := ceT_sound2 hwf hv hb hF M₀ c j
+  have hce := ceT_sound2 hwf hv hb hF.toK M₀ c j
   have h := List.all_eq_true.mp specP2_ok j.val (List.mem_range.mpr (lt256 j))
   rw [← foldC3_eval hce P, Sol.AddConc.eq_of_teq h, specP2_env]
 
@@ -156,7 +160,7 @@ noncomputable def tv (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
   | s + 1, j => Cv (gridEnvV L E.ntid c j) M₀ (tv L M₀ c s j) (tv L M₀ c s (srcFin (bflySrc (2 ^ s)) j))
 
 theorem Tk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) :
-    ∀ s, s ≤ 5 → ∀ j, (Tk s).evalVal (envR2 L M₀ c j) M₀ = tv L M₀ c s j
+    ∀ s, s ≤ 5 → ∀ j, (Tk s).evalVal (K.envR2 L M₀ c j) M₀ = tv L M₀ c s j
   | 0, _, j => P_eval hF M₀ c j
   | s + 1, hs, j => by
     obtain ⟨hwf, -⟩ := stgs_ok
@@ -164,7 +168,7 @@ theorem Tk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fi
     obtain ⟨act, src, _, hp, hsrc⟩ := pairHas_spec (List.all_eq_true.mp shape_ok.1 s (List.mem_range.mpr (by omega)))
     have hpull := stgEnvs_pull M₀ hwf hp (gridEnvV L E.ntid c) j
     simp only [Tk, tv, C_eval, SymTerm.evalVal]
-    rw [show envR2 L M₀ c j (.warpValue (site s) 0 0) = _ from hpull, ← envR2, ih, ih,
+    rw [show K.envR2 L M₀ c j (.warpValue (site s) 0 0) = _ from hpull, ← envR2, ih, ih,
       srcFin_congr (hsrc j.val (lt256 j))]
     exact Cv_congr _ _ M₀ _ _
 
@@ -175,26 +179,20 @@ noncomputable def uv (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
   | s + 1, j => Cv (gridEnvV L E.ntid c j) M₀ (uv L M₀ c s j) (uv L M₀ c s (srcFin (bflySrc (2 ^ s)) j))
 
 theorem Uk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) :
-    ∀ s, s ≤ 2 → ∀ j, (Uk s).evalVal (envR2 L M₀ c j) M₀ = uv L M₀ c s j
+    ∀ s, s ≤ 2 → ∀ j, (Uk s).evalVal (K.envR2 L M₀ c j) M₀ = uv L M₀ c s j
   | 0, _, j => by
-    obtain ⟨hwf, hv, hb, ha, hs, h1, hsa, hl, hsh⟩ := stgs_ok
+    obtain ⟨hwf, -⟩ := stgs_ok
     have hld := shape_ok.2.2.2.2.2.1
-    unfold ldHas at hld
-    simp only [Bool.and_eq_true, beq_iff_eq] at hld
-    obtain ⟨hsite, hld⟩ := hld
-    unfold okLd at hl
-    rw [hsite] at hl
-    split at hl
+    have hV := shape_ok.2.1
+    unfold ldHas at hld; unfold ldV at hV
+    split at hld
     · rename_i src V hf
-      simp only [Bool.and_eq_true, symTermEq_iff, List.all_eq_true] at hl
-      obtain ⟨rfl, -⟩ := hl
-      rw [hf] at hld
+      rw [hf] at hV; dsimp only at hV
       simp only [List.all_eq_true, beq_iff_eq] at hld
       simp only [Uk, SymTerm.evalVal, uv]
-      rw [envR2, stgEnvs_pull M₀ hwf (findPull_mem hf), ← envR2,
-        Sol.AddConc.eq_of_teq shape_ok.2.1, Tk_eval hF M₀ c 5 le_rfl,
-        srcFin_congr (hld j.val (List.mem_range.mpr (lt256 j)))]
-    · cases hl
+      rw [envR2, stgEnvs_pull M₀ hwf (findPull_mem hf), ← envR2, Sol.AddConc.eq_of_teq hV,
+        Tk_eval hF M₀ c 5 le_rfl, srcFin_congr (hld j.val (List.mem_range.mpr (lt256 j)))]
+    · cases hld
   | s + 1, hs, j => by
     obtain ⟨hwf, -⟩ := stgs_ok
     have ih := Uk_eval hF M₀ c s (by omega)
@@ -205,7 +203,7 @@ theorem Uk_eval {L : Launch 𝕜} (hF : FixedLaunch L) (M₀ : Mem 𝕜) (c : Fi
     obtain ⟨act, src, _, hp, hsrc⟩ := pairHas_spec hpair
     have hpull := stgEnvs_pull M₀ hwf hp (gridEnvV L E.ntid c) j
     simp only [Uk, uv, C_eval, SymTerm.evalVal]
-    rw [show envR2 L M₀ c j (.warpValue (222 + 5 * s) 0 0) = _ from hpull, ← envR2, ih, ih,
+    rw [show K.envR2 L M₀ c j (.warpValue (222 + 5 * s) 0 0) = _ from hpull, ← envR2, ih, ih,
       srcFin_congr (hsrc j.val (lt256 j))]
     exact Cv_congr _ _ M₀ _ _
 

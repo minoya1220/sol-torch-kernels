@@ -22,6 +22,6 @@ def ut (x y z : SymTerm) : SymTerm := (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.n
 (high half) of `a`, `b` and `e`. -/
 def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := (.app2 (Fn2.packD (PackTy.b32)) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) z0 z0) z0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.ge) false (FTy.bf16) false) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y0 y0) y0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) x0 y0) y0 x0)) z0) z0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y0 y0) y0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) x0 y0) y0 x0)))) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) z1 z1) z1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.ge) false (FTy.bf16) false) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y1 y1) y1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) x1 y1) y1 x1)) z1) z1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y1 y1) y1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) x1 y1) y1 x1)))))
 
-instance_of ternss_b16_every_element ut ht kernel
+instance_of ternss_b16_every_element ut ht
 
 end Sol.S3ClampBF16

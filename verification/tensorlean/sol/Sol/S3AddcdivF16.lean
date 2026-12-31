@@ -22,6 +22,6 @@ def ut (x y z : SymTerm) : SymTerm := (.app1 (Fn1.cvtData none { rnd := none, ft
 (high half) of `a`, `b` and `e`. -/
 def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := (.app2 (Fn2.cvtPack (FTy.f16x2)) (.app3 (Fn3.ffmaMix { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32) (FTy.f16)) x1 (.const (15360)) (.app2 (Fn2.fbin (FBin.div) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.f16)) (Width.w32) (Width.w16)) y1) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.f16)) (Width.w32) (Width.w16)) z1))) (.app3 (Fn3.ffmaMix { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32) (FTy.f16)) x0 (.const (15360)) (.app2 (Fn2.fbin (FBin.div) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.f16)) (Width.w32) (Width.w16)) y0) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.f16)) (Width.w32) (Width.w16)) z0))))
 
-instance_of ternss_b16_every_element ut ht kernel
+instance_of ternss_b16_every_element ut ht
 
 end Sol.S3AddcdivF16

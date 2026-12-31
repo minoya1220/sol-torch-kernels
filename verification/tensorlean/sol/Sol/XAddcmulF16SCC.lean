@@ -24,6 +24,6 @@ def ut (x y z : SymTerm) : SymTerm := (.app1 (Fn1.cvtData none { rnd := none, ft
 a contiguous input's 32-bit cell in both of its places, low half used in the first). -/
 def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := (.app2 (Fn2.cvtPack (FTy.f16x2)) (.app3 (Fn3.ffmaMix { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32) (FTy.f16)) (.app1 (Fn1.hi PackTy.b32) y1) (.app1 (Fn1.hi PackTy.b32) z1) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.f16)) (Width.w32) (Width.w16)) x1)) (.app3 (Fn3.ffmaMix { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32) (FTy.f16)) (.app1 (Fn1.lo PackTy.b32) y0) (.app1 (Fn1.lo PackTy.b32) z0) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.f16)) (Width.w32) (Width.w16)) x0)))
 
-instance_of ternx_b16_every_element ut ht kernel
+instance_of ternx_b16_every_element ut ht
 
 end Sol.XAddcmulF16SCC

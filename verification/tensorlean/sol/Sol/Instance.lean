@@ -34,9 +34,8 @@ def addTheorem (name : Name) (type : Expr) (tac : TSyntax `tactic) : TermElabM U
 def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
 /-- `instance_of T u₁ … uₙ` adds `uᵢ_congr`, `pathsOk` and `every_element` for the template theorem `T`,
-the kernel `body` and the value functions `uᵢ` of the current namespace. With `kernel` at the end,
-`pathsOk` evaluates its checks in the Lean kernel only. -/
-elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* krn:(&" kernel")? : command => do
+the kernel `body` and the value functions `uᵢ` of the current namespace. -/
+elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* : command => do
   let ns ← getCurrNamespace
   let paths := ns ++ `pathsOk
   let main := ns ++ `every_element
@@ -54,8 +53,7 @@ elab "instance_of " tmpl:ident vals:(ppSpace colGt ident)* krn:(&" kernel")? : c
       let fill (e : Expr) : Expr := e.replaceFVars vars (#[body] ++ vals)
       let mut old := vars.push hP
       let mut new := (#[body] ++ vals).push (Lean.mkConst paths)
-      addTheorem paths (fill (← inferType hP)) (← if krn.isSome then `(tactic| (constructor <;> decide +kernel))
-        else `(tactic| (constructor <;> decide)))
+      addTheorem paths (fill (← inferType hP)) (← `(tactic| (constructor <;> decide +kernel)))
       for x in hyps do
         let ty ← inferType x
         let some u := if ty.isApp then vars.idxOf? ty.appArg! else none | continue

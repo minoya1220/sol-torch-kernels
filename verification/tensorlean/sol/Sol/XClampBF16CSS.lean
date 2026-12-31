@@ -24,6 +24,6 @@ def ut (x y z : SymTerm) : SymTerm := (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.n
 a contiguous input's 32-bit cell in both of its places, low half used in the first). -/
 def ht (x0 y0 z0 x1 y1 z1 : SymTerm) : SymTerm := (.app2 (Fn2.packD (PackTy.b32)) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) z0 z0) z0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.ge) false (FTy.bf16) false) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y0 y0) y0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) (.app1 (Fn1.lo PackTy.b32) x0) y0) y0 (.app1 (Fn1.lo PackTy.b32) x0))) z0) z0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y0 y0) y0 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) (.app1 (Fn1.lo PackTy.b32) x0) y0) y0 (.app1 (Fn1.lo PackTy.b32) x0))))) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) z1 z1) z1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.ge) false (FTy.bf16) false) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y1 y1) y1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) (.app1 (Fn1.hi PackTy.b32) x1) y1) y1 (.app1 (Fn1.hi PackTy.b32) x1))) z1) z1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.bf16) false) y1 y1) y1 (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.bf16) false) (.app1 (Fn1.hi PackTy.b32) x1) y1) y1 (.app1 (Fn1.hi PackTy.b32) x1))))))
 
-instance_of ternx_b16_every_element ut ht kernel
+instance_of ternx_b16_every_element ut ht
 
 end Sol.XClampBF16CSS

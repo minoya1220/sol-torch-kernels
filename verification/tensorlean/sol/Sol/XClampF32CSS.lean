@@ -22,6 +22,6 @@ def bt (x y z : SymTerm) : SymTerm := (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.n
 /-- The value stored in a full window for the three operands `x`, `y`, `z`. -/
 def vt (x y z : SymTerm) : SymTerm := (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.f32) false) z z) z (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.ge) false (FTy.f32) false) (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.f32) false) y y) y (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.f32) false) x y) y x)) z) z (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.nan) true (FTy.f32) false) y y) y (.app3 (Fn3.selp) (.app2 (Fn2.fsetp (Cmp.le) false (FTy.f32) false) x y) y x))))
 
-instance_of ternx_f32_every_element bt vt kernel
+instance_of ternx_f32_every_element bt vt
 
 end Sol.XClampF32CSS

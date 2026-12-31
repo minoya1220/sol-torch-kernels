@@ -22,6 +22,6 @@ def bt (x y z : SymTerm) : SymTerm := (.app2 (Fn2.fbin (FBin.add) { rnd := none,
 /-- The value stored in a full window for the three operands `x`, `y`, `z`. -/
 def vt (x y z : SymTerm) : SymTerm := (.app2 (Fn2.fbin (FBin.add) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) x (.app2 (Fn2.fbin (FBin.div) { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32)) y z))
 
-instance_of ternx_f32_every_element bt vt kernel
+instance_of ternx_f32_every_element bt vt
 
 end Sol.XAddcdivF32CSC

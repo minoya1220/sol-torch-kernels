@@ -20,6 +20,6 @@ def ut (x y z : SymTerm) : SymTerm := (.app1 (Fn1.cvtData none { rnd := none, ft
 /-- The value stored for 32-bit input pairs `x` (of `a`), `y` (of `b`) and `z` (of `e`). -/
 def vt (x y z : SymTerm) : SymTerm := (.app2 (Fn2.cvtPack (FTy.bf16x2)) (.app3 (Fn3.ffmaMix { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32) (FTy.bf16)) (.app1 (Fn1.hi (PackTy.b32)) y) (.app1 (Fn1.hi (PackTy.b32)) z) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.bf16)) (Width.w32) (Width.w16)) (.app1 (Fn1.hi (PackTy.b32)) x))) (.app3 (Fn3.ffmaMix { rnd := none, ftz := false, sat := false, approx := false, full := false } (FTy.f32) (FTy.bf16)) (.app1 (Fn1.lo (PackTy.b32)) y) (.app1 (Fn1.lo (PackTy.b32)) z) (.app1 (Fn1.cvtData none { rnd := none, ftz := false, sat := false, approx := false, full := false } (CTy.flt (FTy.f32)) (CTy.flt (FTy.bf16)) (Width.w32) (Width.w16)) (.app1 (Fn1.lo (PackTy.b32)) x))))
 
-instance_of ternop16_every_element ut vt kernel
+instance_of ternop16_every_element ut vt
 
 end Sol.TernAddcmulBF16

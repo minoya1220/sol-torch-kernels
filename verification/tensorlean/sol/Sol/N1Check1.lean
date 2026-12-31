@@ -1,4 +1,4 @@
-import Sol.N1Theorem
+import Sol.N1Run
 
 namespace Sol.N1
 
@@ -6,6 +6,6 @@ set_option maxRecDepth 100000
 
 set_option maxHeartbeats 0 in
 /-- Kernel-decided: the run of lane class 1 passes every check. -/
-theorem check_1 : check 1 = true := by decide +kernel
+theorem check_1 : K.check 1 = true := by decide +kernel
 
 end Sol.N1
