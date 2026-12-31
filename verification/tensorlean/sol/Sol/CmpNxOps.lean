@@ -24,8 +24,7 @@ def cGe : Fn2 := .fsetp .ge false .f32 false
 
 set_option maxRecDepth 100000
 
-macro "paths_ok" : term => `(⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-  by decide +kernel, by decide +kernel, by decide +kernel⟩)
+macro "paths_ok" : term => `(⟨by decide +kernel⟩)
 
 theorem eq_paths : PathsOk Sol.CmpNxBody.eq cEq := paths_ok
 theorem ne_paths : PathsOk Sol.CmpNxBody.ne cNe := paths_ok

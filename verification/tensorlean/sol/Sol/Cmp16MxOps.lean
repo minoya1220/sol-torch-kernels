@@ -30,9 +30,7 @@ def cGeF16 : Fn2 := .fsetp .ge false .f16 false
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000
 
-macro "paths_ok" : term => `(⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-  by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-  by decide +kernel, by decide +kernel⟩)
+macro "paths_ok" : term => `(⟨by decide +kernel⟩)
 
 theorem eq_paths : PathsOk Sol.Cmp16MxBody.eq cEq := paths_ok
 theorem ne_paths : PathsOk Sol.Cmp16MxBody.ne cNe := paths_ok

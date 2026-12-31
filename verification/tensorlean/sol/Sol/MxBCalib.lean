@@ -1,5 +1,6 @@
 import Sol.MxAdd
 import Sol.MxSub
+import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
 /-! Calibration of the 16-bit two-input proof with a contiguous first input and a strided second input:
@@ -9,20 +10,20 @@ tail element is stored one element too far) and on the sub kernel paired with ad
 Every `theorem` below must fail to build. -/
 namespace Sol.MxBCalib
 
-def addLane : Stmt := stmt_of% (include_str "add_bf16_cs_mut_lane.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def addTail : Stmt := stmt_of% (include_str "add_bf16_cs_mut_tail.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addLane : Stmt := stmt_of% (mutate (include_str "add_bf16_cs.ptx") 112 "%rs34, [%rd70]" "%rs34, [%rd70+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addTail : Stmt := stmt_of% (mutate (include_str "add_bf16_cs.ptx") 174 "[%rd8+2], %rs6" "[%rd8+4], %rs6") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
 
 set_option maxRecDepth 100000
 
-#eval AddSym.checkRun (B16M.runWith Sol.MxAdd.body B16M.vecTbl) (B16M.N.vecW Sol.MxAdd.vt) B16M.N.vecR B16M.N.vecB B16M.N.vecG
-#eval AddSym.checkRun (B16M.runWith addLane B16M.vecTbl) (B16M.N.vecW Sol.MxAdd.vt) B16M.N.vecR B16M.N.vecB B16M.N.vecG
-#eval AddSym.checkRun (B16M.runWith addTail (B16M.tailTbl 2)) ((B16M.N.tail7W Sol.MxAdd.bt).take 2) (B16M.N.tail7R.take 4) [] []
-#eval AddSym.checkRun (B16M.runWith Sol.MxSub.body B16M.vecTbl) (B16M.N.vecW Sol.MxAdd.vt) B16M.N.vecR B16M.N.vecB B16M.N.vecG
+#eval (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs Sol.MxAdd.body (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).vec
+#eval (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs addLane (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).vec
+#eval (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs addTail ((B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).tailP 2)
+#eval (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs Sol.MxSub.body (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).vec
 
-theorem add_lane : AddSym.checkRun (B16M.runWith addLane B16M.vecTbl) (B16M.N.vecW Sol.MxAdd.vt) B16M.N.vecR B16M.N.vecB B16M.N.vecG = true := by
+theorem add_lane : (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs addLane (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).vec = true := by
   decide
-theorem add_tail : AddSym.checkRun (B16M.runWith addTail (B16M.tailTbl 2)) ((B16M.N.tail7W Sol.MxAdd.bt).take 2) (B16M.N.tail7R.take 4) [] [] = true := by
+theorem add_tail : (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs addTail ((B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).tailP 2) = true := by
   decide
-theorem sub_as_add : AddSym.checkRun (B16M.runWith Sol.MxSub.body B16M.vecTbl) (B16M.N.vecW Sol.MxAdd.vt) B16M.N.vecR B16M.N.vecB B16M.N.vecG = true := by
+theorem sub_as_add : (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).runs Sol.MxSub.body (B16M.kernel Sol.MxAdd.bt Sol.MxAdd.vt).vec = true := by
   decide
 end Sol.MxBCalib

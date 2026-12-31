@@ -1,48 +1,40 @@
 import Sol.MXTree
+import Sol.Mutate
 
 /-!
 # Build calibration for the 128-lane row maximum-with-index proof (fails by design)
 
 Three broken copies of the kernel. Each theorem below is the check `Sol.MX.lets_ok` (every named
 value of the run is the merge of the right states at all 256 lanes), run on a broken kernel; each
-is false, so this module fails to build. `mx_mut_ilt.ptx` compares the indices with `setp.gt.s32`
+is false, so this module fails to build. `bodyIlt` compares the indices with `setp.gt.s32`
 instead of `setp.lt.s32` in the first warp butterfly (line 304), so ties go to the larger index.
-`mx_mut_fgt.ptx` compares the values with `setp.lt.f32` instead of `setp.gt.f32` in slot 0's
-step (line 188). `mx_mut_sel.ptx` swaps the index `selp`'s operands in the first warp butterfly
+`bodyFgt` compares the values with `setp.lt.f32` instead of `setp.gt.f32` in slot 0's
+step (line 188). `bodySel` swaps the index `selp`'s operands in the first warp butterfly
 (line 314), so the index no longer follows the value.
 -/
 
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend Sol.WarpEnv2
+open PtxSem.Semantics PtxSem.Symbolic Frontend Sol.WarpEnv2
 
 namespace Sol.MXCalib
 
 open Sol.MX
-open Sol.RowSum (foldC3)
 
-def bodyIlt : Stmt := stmt_of% (include_str "mx_mut_ilt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
-def bodyFgt : Stmt := stmt_of% (include_str "mx_mut_fgt.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
-def bodySel : Stmt := stmt_of% (include_str "mx_mut_sel.ptx") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyIlt : Stmt := stmt_of% (mutate (include_str "red128_max.ptx") 304 "setp.lt.s32" "setp.gt.s32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodyFgt : Stmt := stmt_of% (mutate (include_str "red128_max.ptx") 188 "setp.gt.f32" "setp.lt.f32") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
+def bodySel : Stmt := stmt_of% (mutate (include_str "red128_max.ptx") 314 "%r77, %r75, %r73, %p123" "%r77, %r73, %r75, %p123") "kernel_cutlass_inner_kernel_cutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_Int_0"
 
-def stgsOf (b : Stmt) : List Stg := ((recRun initPureRegs0 ⟨[], []⟩ b).map (·.2.stgs)).getD []
-
-def ownHasOf (st : List Stg) (j : Nat) (v : Var) (X : SymTerm) : Bool :=
-  match findOwn v st with
-  | some (act, T) => act j && Sol.AddConc.teq (foldC3 (ceT j) T) X
-  | none => false
-
-def letsOkOf (b : Stmt) : Bool :=
-  let st := stgsOf b
-  (List.range 256).all fun j => specVars.all fun v => ownHasOf st j v (expT j v)
+/-- The kernel with body `b`. -/
+def KOf (b : Stmt) : Red128.Kernel := { K with body := b }
 
 set_option maxRecDepth 100000
 
 set_option maxHeartbeats 0 in
-theorem calib_ilt : letsOkOf bodyIlt = true := by decide +kernel
+theorem calib_ilt : (KOf bodyIlt).argLets A = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
-theorem calib_fgt : letsOkOf bodyFgt = true := by decide +kernel
+theorem calib_fgt : (KOf bodyFgt).argLets A = true := by decide +kernel
 
 set_option maxHeartbeats 0 in
-theorem calib_sel : letsOkOf bodySel = true := by decide +kernel
+theorem calib_sel : (KOf bodySel).argLets A = true := by decide +kernel
 
 end Sol.MXCalib

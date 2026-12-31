@@ -1,44 +1,36 @@
-import Sol.F32ANodes
-import Sol.F32Paths
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
-open PtxSem.Symbolic.Reconstruct.StmtCert
+import Sol.Record
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
+open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The fp32 kernel's paths, first input broadcast along the row
-
-As for the two-input kernel (`F32Paths.lean`): each path is a run of `pathExec` with a decision table
-for the branch guards it meets. -/
+/-! # The fp32 kernel's paths, first input broadcast along the row -/
 
 namespace Sol.F32A
-open N
 
-def block : Dim3 := ⟨256, 1, 1⟩
-def ps : List ParamSpec :=
-  [(0, .w64, true), (8, .w64, true), (16, .w64, true), (24, .w32, true), (28, .w32, true),
-   (32, .w32, true), (36, .w32, true), (40, .w32, true), (44, .w32, true), (48, .w32, true)]
+/-- The launch parameters, by offset. -/
+def params (a b o n W T p36 sa sb so : ℤ) : Params :=
+  [(0, .w64, b), (8, .w64, a), (16, .w64, o), (24, .w32, n), (28, .w32, W), (32, .w32, T),
+   (36, .w32, p36), (40, .w32, sb), (44, .w32, sa), (48, .w32, so)]
 
-/-- The 4 element guards of the tail path, element `j` first. -/
-def tailGs : List SymTerm := [n70, n75, n80, n86]
+/-- The kernel that the paths are recorded from. -/
+def sample : Sample where
+  body := stmt_of% (include_str "add_f32_bc01.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+  ps := (params 0 0 0 0 0 0 0 0 0 0).specs
+  offW := 28
+  offT := 32
+  K := 4
 
-def exitTbl : List (SymTerm × Bool) := [(n6, true)]
-def vecTbl : List (SymTerm × Bool) := [(n6, false), (n45, false), (n55, false)]
-def tailTbl (m : Nat) : List (SymTerm × Bool) :=
-  [(n6, false), (n45, true)] ++ (List.range 4).map fun j => (tailGs.getD j n6, decide (m ≤ j))
+/-- What such a kernel does on each path. Recorded from `sample`. -/
+record_paths kernel
+    (ut : SymTerm → SymTerm → SymTerm := fun x y => .app2 (.fbin .add {} .f32) y x)
+    (vf : Nat → SymTerm → SymTerm → SymTerm := fun
+    | 0 => fun x y => (.app2 (.fbin .add {} .f32) y x)
+    | 1 => fun x y => (.app2 (.fbin .add {} .f32) y x)
+    | 2 => fun x y => (.app2 (.fbin .add {} .f32) y x)
+    | _ => fun x y => (.app2 (.fbin .add {} .f32) y x))
+    full vf tail ut from sample
 
-/-- The window count is the parameter at offset 28. -/
-def runWith (bd : Stmt) (tbl : List (SymTerm × Bool)) : Option PureExecResult :=
-  pathExec block ps (nzRewrite 28) (F32.mkDec tbl) initPureRegs0 bd
-
-/-- What the generic proof needs from one fp32 kernel `bd` with a broadcast first input, whose stored
-values are `ut` of the second input's element and the row's first-input element (`vf j` in vector
-lane `j`): its 6 paths give the recorded writes, reads, store bases and no leftover guards,
-and it has no cluster-collective or async instructions. -/
+/-- What the template needs from one kernel `bd`: every path does what `kernel` records. -/
 structure PathsOk (bd : Stmt) (ut : SymTerm → SymTerm → SymTerm) (vf : Nat → SymTerm → SymTerm → SymTerm) : Prop where
-  exit : F32.checkRun (runWith bd exitTbl) exitW exitR exitB exitG = true
-  vec : F32.checkRun (runWith bd vecTbl) (vecW vf) vecR vecB vecG = true
-  tail0 : F32.checkRun (runWith bd (tailTbl 0)) ((tailW ut).take 0) (tailR.take 0) [] [] = true
-  tail1 : F32.checkRun (runWith bd (tailTbl 1)) ((tailW ut).take 1) (tailR.take 2) [] [] = true
-  tail2 : F32.checkRun (runWith bd (tailTbl 2)) ((tailW ut).take 2) (tailR.take 4) [] [] = true
-  tail3 : F32.checkRun (runWith bd (tailTbl 3)) ((tailW ut).take 3) (tailR.take 6) [] [] = true
-  nc : PtxSem.Symbolic.Reconstruct.StepVal.stmtIsNoCollAsync bd = true
+  check : (kernel ut vf).check bd = true
 
 end Sol.F32A

@@ -1,37 +1,30 @@
-import Sol.V1TNodes
-import Sol.F32Paths
-open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
-open PtxSem.Symbolic.Reconstruct.StmtCert
+import Sol.Record
+open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Frontend
+open PtxSem.Symbolic.Reconstruct.StmtCert PtxSem.Symbolic.Reconstruct.PureCert
 
-/-! # The vector-width-1 fp32 kernel's paths
-
-Three paths: the thread has no row (`t ≥ T`), its element is in the row (`0 ≤ r < n`), or it is not.
-Each is a run of `pathExec` with a decision table for the branch guards it meets. -/
+/-! # The vector-width-1 fp32 kernel's paths -/
 
 namespace Sol.V1T
-open N
 
-def block : Dim3 := ⟨256, 1, 1⟩
-def ps : List ParamSpec :=
-  [(0, .w64, true), (8, .w64, true), (16, .w64, true), (24, .w64, true), (32, .w32, true),
-   (36, .w32, true), (40, .w32, true), (44, .w32, true), (48, .w32, true), (52, .w32, true),
-   (56, .w32, true), (60, .w32, true)]
+/-- The launch parameters, by offset. -/
+def params (a b e o n W T p44 sa sb se so : ℤ) : Params :=
+  [(0, .w64, a), (8, .w64, b), (16, .w64, e), (24, .w64, o), (32, .w32, n), (36, .w32, W), (40, .w32, T),
+   (44, .w32, p44), (48, .w32, sa), (52, .w32, sb), (56, .w32, se), (60, .w32, so)]
 
-def exitTbl : List (SymTerm × Bool) := [(n6, true)]
-def workTbl : List (SymTerm × Bool) := [(n6, false), (n19, false)]
-def skipTbl : List (SymTerm × Bool) := [(n6, false), (n19, true)]
+/-- The kernel that the paths are recorded from. -/
+def sample : Sample where
+  body := stmt_of% (include_str "clamp_f32_v1.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+  ps := (params 0 0 0 0 0 0 0 0 0 0 0 0).specs
+  offW := 36
+  offT := 40
+  K := 1
 
-/-- The window count is the parameter at offset 36. -/
-def runWith (bd : Stmt) (tbl : List (SymTerm × Bool)) : Option PureExecResult :=
-  pathExec block ps (nzRewrite 36) (F32.mkDec tbl) initPureRegs0 bd
+/-- What such a kernel does on each path. Recorded from `sample`. -/
+record_paths kernel
+    (u : SymTerm → SymTerm → SymTerm → SymTerm := fun x y z => .app3 (.selp) (.app2 (.fsetp .nan true .f32 false) z z) z (.app3 (.selp) (.app2 (.fsetp .ge false .f32 false) (.app3 (.selp) (.app2 (.fsetp .nan true .f32 false) y y) y (.app3 (.selp) (.app2 (.fsetp .le false .f32 false) x y) y x)) z) z (.app3 (.selp) (.app2 (.fsetp .nan true .f32 false) y y) y (.app3 (.selp) (.app2 (.fsetp .le false .f32 false) x y) y x)))) from sample
 
-/-- What the generic proof needs from one vector-width-1 fp32 kernel `bd` whose stored value is `u`
-of the three input elements: its 3 paths give the recorded writes and reads, no store bases and no
-leftover guards, and it has no cluster-collective or async instructions. -/
+/-- What the template needs from one kernel `bd`: every path does what `kernel` records. -/
 structure PathsOk (bd : Stmt) (u : SymTerm → SymTerm → SymTerm → SymTerm) : Prop where
-  exit : F32.checkRun (runWith bd exitTbl) [] [] [] [] = true
-  work : F32.checkRun (runWith bd workTbl) (workW u) workR [] [] = true
-  skip : F32.checkRun (runWith bd skipTbl) [] [] [] [] = true
-  nc : PtxSem.Symbolic.Reconstruct.StepVal.stmtIsNoCollAsync bd = true
+  check : (kernel u).check bd = true
 
 end Sol.V1T
