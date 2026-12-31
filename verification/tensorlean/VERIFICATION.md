@@ -1252,7 +1252,14 @@ fail, each built alone and only on its own `decide`, and the only other failures
 screens and probes.
 
 Re-check (after the simplification): the proofs were rewritten on shared templates, with the kernels, launch
-assumptions and reference specifications unchanged. RECHECK
+assumptions and reference specifications unchanged. Every module was built with the options in `lakefile.toml`,
+the large ones alone. All 838 modules that should build do, and the 64 calibration modules fail, each only on its
+own `decide`. A script hashed each theorem's statement in the old and the new tree, with every `Sol` definition
+replaced by its content and proofs inside terms ignored, and listed the axioms: the 447 elementwise
+`every_element` theorems, the 481 facts in the `*Specs` modules, the 18 reductions' tree theorems and the first add
+proof have the same statement as before, and nothing uses an axiom beyond the three standard ones.
+`PathsOk`, the bundle of path checks that each instance proves, and the reductions' `*_fixed_launch` lemmas are
+stated in a new form.
 
 ## How it works
 
