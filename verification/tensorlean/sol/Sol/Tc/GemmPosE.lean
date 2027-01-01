@@ -6,7 +6,7 @@ import Sol.Tc.GemmPosG
 Thread-independent facts about the places of the GEMM's trace, read off the kernel-checked table
 (`gemm_tab`): which kind of instruction each place runs (`kdAt`), how many barriers, commits and
 waits come before it, and so on. A thread's simulation state is its place, so the CTA invariant
-(`Sol.Tc.GemmInvG`) states where the threads stand by these. -/
+(`Sol.Tc.GemmInvE`) states where the threads stand by these. -/
 
 set_option linter.unusedSectionVars false
 
@@ -15,30 +15,11 @@ namespace Sol.Tc.GemmPosE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc Sol.Tc.GemmRunE
 open Sol.Tc.GemmPosG (Kd kdOf subAt_instr_mem frame_instr_mem instrAt sitesUnique sitesUnique_ok find_site_of_mem instrAt_of_mem)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-/-- Entry `k` of the trace's table. -/
-def tabAt (m k : Nat) : (Nat × Nat) × List Frame × Option Int × Option Int :=
-  (tabAtV m k).getD ((0, 0), [], none, none)
-
-/-- The kind of instruction place `k` runs (`other` for a structural step). -/
-def kdAt (m k : Nat) : Kd :=
-  match (tabAt m k).1.1 with
-  | 0 => .other
-  | s + 1 => match instrAt s with
-    | some g => kdOf g.instr
-    | none => .other
-
-/-- The occurrence of place `k`'s instruction. -/
-def occAt (m k : Nat) : Nat := (tabAt m k).1.2
-
-/-- Place `k`'s continuation, by places in the body. -/
-def frAt (m k : Nat) : List Frame := (tabAt m k).2.1
-
-/-- The loop register's constant value at place `k`, where it is a constant. -/
-def c668 (m k : Nat) : Option Int := (tabAt m k).2.2.1
-
-/-- `%r664`'s constant value at place `k`, where it is a constant. -/
-def c664 (m k : Nat) : Option Int := (tabAt m k).2.2.2
+variable [GK] [Checks] [GKE] [ChecksE]
 
 section
 variable {m : Nat} (hm : m < 16)
@@ -72,20 +53,9 @@ theorem pos_info {k : Nat} {s : TSt} (h : gemmSV m k = some s) (hk : k < endV m)
 
 end
 
-theorem cdecode_regs {c : CSt} {s : TSt} (h : cdecode body c = some s) : s.regs = c.regs := by
-  simp only [cdecode, Option.map_eq_some_iff] at h
-  obtain ⟨_, _, rfl⟩ := h; rfl
-
 section
 variable {m : Nat} (hm : m < 16)
 include hm
-
-/-- The loop registers' constants, as the table has them, are the trace state's. -/
-theorem pos_consts {k : Nat} {s : TSt} (h : gemmSV m k = some s) (hk : k < endV m) :
-    c668 m k = cstOf (s.regs.get B32 668) ∧ c664 m k = cstOf (s.regs.get B32 664) := by
-  obtain ⟨c, hd, ht⟩ := pos_info hm h hk
-  rw [cdecode_regs hd]
-  simp [c668, c664, ht, ginfo]
 
 /-- What the table says of a place whose head is an instruction: the instruction's site and
 occurrence, its kind, and that it is the body's. -/
@@ -127,11 +97,11 @@ end Sol.Tc.GemmPosE
 
 namespace Sol.Tc.GemmPosE
 open Sol.Tc.GemmRunE
+open Sol.Tc.GemmRunG (GK nT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-/-- A check of every place of every choice's trace: the shared places once (choice 0's), each
-tail's places by choice. -/
-def allPlaces (f : Nat → Nat → Bool) : Bool :=
-  (List.range kE).all (f 0) && (List.range 16).all fun m => (List.range (lenV m)).all fun j => f m (kE + j)
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-- A check that reads a place of the shared trace the same in every choice holds at every place of
 every choice's trace. -/

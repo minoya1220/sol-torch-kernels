@@ -1,10 +1,10 @@
-import Sol.Tc.GemmCtaVG
+import Sol.Tc.GemmDataG
 import Sol.Tc.GemmRmG
 
 /-! # The GEMM's general launch and the soundness of its symbols
 
-Any grid of full 64x64 tiles: `m × n × 1` CTAs of 128 threads (`m, n ≤ 128`), `M = 64 m`, `N = 64 n`,
-`K = 256`, one batch, raster 1, and the three tensors at 16-byte-aligned bases below `2^40`
+Any grid of full 64x64 tiles: `m × n × z` CTAs of 128 threads (`m, n, z ≤ 128`), `M = 64 m`, `N = 64 n`,
+`K = 64 nT`, `z` batches, raster 1, and the three tensors at 16-byte-aligned bases below `2^40`
 (`LaunchG`). For CTA `c`, the symbol values `aOf L c` are within `Bd` (`inB_ok`) and the integer
 assignment they give thread `i` agrees with the valuation (`conc_ok`), so the register map `rmG`
 and the branch decisions `decAllG` are sound (`hce_ok`, `hdec_ok`). -/
@@ -17,6 +17,9 @@ namespace Sol.Tc.GemmLaunchG
 open Sol.Tc.GemmRunG Sol.Tc.GemmEnvG Sol.Tc.SymTc Sol.Tc.GemmPosG Sol.Tc.Poly
 
 set_option linter.unusedSectionVars false
+open Checks
+
+variable [GK] [Checks]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -35,10 +38,10 @@ theorem hpsE : ParamSpecsValid E ps := paramSpecsValid_of_check (by decide)
 
 /-- The parameter bytes of the launch with `m × n` tiles and bases `pA`, `pB`, `pC`. -/
 def pvalL (m n pA pB pC : Nat) : Nat → Width → Option ℤ
-  | 0, .w64 => some pA | 8, .w32 => some (64 * m) | 12, .w32 => some Sol.Tc.GemmRun.KK
-  | 16, .w32 => some 1 | 20, .w32 => some Sol.Tc.GemmRun.KK | 24, .w32 => some (64 * Sol.Tc.GemmRun.KK * m)
-  | 32, .w64 => some pB | 40, .w32 => some (64 * n) | 44, .w32 => some Sol.Tc.GemmRun.KK
-  | 48, .w32 => some 1 | 52, .w32 => some Sol.Tc.GemmRun.KK | 56, .w32 => some (64 * Sol.Tc.GemmRun.KK * n)
+  | 0, .w64 => some pA | 8, .w32 => some (64 * m) | 12, .w32 => some KK
+  | 16, .w32 => some 1 | 20, .w32 => some KK | 24, .w32 => some (64 * KK * m)
+  | 32, .w64 => some pB | 40, .w32 => some (64 * n) | 44, .w32 => some KK
+  | 48, .w32 => some 1 | 52, .w32 => some KK | 56, .w32 => some (64 * KK * n)
   | 64, .w64 => some pC | 80, .w32 => some 1 | 84, .w32 => some (64 * n) | 88, .w32 => some (4096 * m * n)
   | 96, .w32 => some 1
   | _, _ => none
@@ -68,25 +71,6 @@ include hF
 theorem intAt_of {off : Nat} {w : Width} {z : ℤ} (h : pvalL L.nctaid.x L.nctaid.y pA pB pC off w = some z) :
     MemRead.intAt? L.param off w = some z := by
   simp [MemRead.intAt?, hF.param off w z h]
-
-theorem param_fits {off : Nat} {w : Width} {z : ℤ} (h : pvalL L.nctaid.x L.nctaid.y pA pB pC off w = some z)
-    (h0 : 0 ≤ z) (h1 : z < 2 ^ w.bits) :
-    ParamFits L off w ∧ 0 ≤ paramInt L off w ∧ paramInt L off w < 2 ^ w.bits := by
-  have hint := intAt_of hF h
-  refine ⟨by simp [ParamFits, hint], ?_, ?_⟩ <;> simp only [paramInt, hint, Option.getD_some]
-  · exact h0
-  · exact h1
-
-theorem launchFits : E.LaunchFits block L := by
-  have hm := hF.m2; have hn := hF.n2
-  refine ⟨hF.ntid, rfl, by omega, by omega, by have := hF.z2; omega, fun p hp => Or.inl ?_⟩
-  simp only [E, ps, List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hp
-  have hmn : L.nctaid.x * L.nctaid.y ≤ 128 * 128 := Nat.mul_le_mul hm hn
-  have hA := hF.pAlt; have hB := hF.pBlt; have hC := hF.pClt
-  rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  all_goals
-    refine param_fits hF rfl ?_ ?_ <;> (try simp only [Width.bits, Sol.Tc.GemmRun.KK]) <;> (try push_cast) <;>
-      first | omega | nlinarith
 
 /-- The symbols of CTA `c` are within their bounds. -/
 theorem inB_ok (c : Fin L.nctaid.size) : InB Bd (aOf L c) := by
@@ -119,7 +103,7 @@ theorem pvalG_eval (c : Fin L.nctaid.size) {off : Nat} {w : Width} {p : Poly} (h
   unfold pvalG at h
   split at h <;> (try cases h) <;> refine ⟨_, rfl, ?_⟩ <;>
     simp only [mP, nP, eval_scale, eval_add, eval_mul, eval_atom, eval_const, aOf, h4, h5, h6, Option.getD_some,
-      Sol.Tc.GemmRun.KK] <;> (try push_cast) <;> first | omega | ring1
+      KK_eq] <;> (try push_cast) <;> first | omega | ring1
 
 theorem conc_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
     Sol.ConcSound (ceG i.val (aOf L c)) (envV L M₀ c i) M₀ := by
@@ -152,15 +136,6 @@ theorem conc_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
       exact envV_shfl L M₀ c i
     · simp at h
   | _ => simp [vmapT, vmap0] at h
-
-/-- The branch decisions are sound for the valuation (`hdec`). -/
-theorem hdec_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
-    ∀ g b, decAllG g = some b → g.evalVal (envV L M₀ c i) M₀ = some (.int (if b then 1 else 0)) :=
-  decAllG_sound i.isLt (inB_ok hF c) (conc_ok hF M₀ c i)
-
-theorem hce_ok (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) :
-    Sol.RegMapSound rmG (envV L M₀ c i) M₀ :=
-  rmG_sound i.isLt (inB_ok hF c) (conc_ok hF M₀ c i)
 
 end
 

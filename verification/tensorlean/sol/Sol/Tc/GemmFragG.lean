@@ -10,63 +10,30 @@ namespace Sol.Tc.GemmFragG
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmInvG
 open PtxSem.Symbolic.Reconstruct.TermEquiv
 open Sol.Tc.Poly (pev ival eval InB allDvd sub add scale mul atom const asConst)
+open Checks
 
--- The copies' recorded keys, by copy place index.
-set_option maxRecDepth 100000 in
-#lit cpaKeyL : List (Nat × Nat) := (List.range 32).map fun i => keyAt (cpaPos.getD i 0)
+variable [GK] [Checks]
 
-def cpaKeyOK : Bool := (List.range 32).all fun i => cpaKeyL.getD i (0, 0) == keyAt (cpaPos.getD i 0)
-
-set_option maxRecDepth 100000 in
-theorem cpaKeyOK_ok : cpaKeyOK = true := by decide +kernel
-
-/-- The A tile's base for the CTA (`pA + 2 · 256 · 64 cx`) and the B tile's (`pB + 2 · 256 · 64 cy`). -/
-def baseAP : Sol.Tc.Poly.Poly := add (scale 16 (atom 4)) (add (scale 32768 (atom 0)) (scale 32768 (mul mP (atom 7))))
-def baseBP : Sol.Tc.Poly.Poly := add (scale 16 (atom 5)) (add (scale 32768 (atom 1)) (scale 32768 (mul nP (atom 7))))
 def aBase (a : Nat → Int) : Nat := (eval a baseAP).toNat
+
 def bBase (a : Nat → Int) : Nat := (eval a baseBP).toNat
 
-/-- A copy source by tile and offset: `(true, o)` for the A tile's base plus `o`, `(false, o)` for B's. -/
-def locOf (p : Sol.Tc.Poly.Poly) : Bool × Nat :=
-  match asConst (sub p baseAP) with
-  | some o => (true, o.toNat)
-  | none => match asConst (sub p baseBP) with
-    | some o => (false, o.toNat)
-    | none => (true, 0)
-
-/-- `srcP` by the recorded key. -/
-def srcPK (t i : Nat) : Sol.Tc.Poly.Poly :=
-  match cpaL.lookup (cpaKeyL.getD i (0, 0)) with | some (_, S, _) => (pev (CT t) S).getD [] | none => []
-
-theorem srcPK_eq {t i : Nat} (hi : i < 32) : srcPK t i = srcP t (cpaPos.getD i 0) := by
+theorem srcPK_eq {t i : Nat} (hi : i < (8 * nT)) : srcPK t i = srcP t (cpaPos.getD i 0) := by
   have h := List.all_eq_true.mp cpaKeyOK_ok i (List.mem_range.mpr hi)
   simp only [beq_iff_eq] at h
   unfold srcPK srcP cpaAt
   rw [h]
   rfl
 
--- The copies' global sources by tile and offset, at `[t][i]` for `q` the `i`-th copy place.
-set_option maxRecDepth 100000 in
-#lit srcLT : List (List (Bool × Nat)) := (List.range 128).map fun t => (List.range 32).map fun i => locOf (srcPK t i)
-
-/-- The table, and each source exactly its tile's base plus the offset. -/
-def srcTOK : Bool := srcLT == ((List.range 128).map fun t => (List.range 32).map fun i => locOf (srcPK t i)) &&
-  (List.range 128).all fun t => (List.range 32).all fun i =>
-    let lo := locOf (srcPK t i)
-    sub (srcPK t i) (add (if lo.1 then baseAP else baseBP) (const lo.2)) == []
-
-set_option maxRecDepth 100000 in
-theorem srcTOK_ok : srcTOK = true := by decide +kernel
-
 theorem base_nonneg {a : Nat → Int} (ha : InB Bd a) : 0 ≤ eval a baseAP ∧ 0 ≤ eval a baseBP := by
   have h4 := (ha 4).1; have h5 := (ha 5).1; have h0 := (ha 0).1; have h1 := (ha 1).1
   have h2 := (ha 2).1; have h3 := (ha 3).1; have h7 := (ha 7).1
   simp only [baseAP, baseBP, mP, nP, Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_atom,
     Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_const]
-  constructor <;> nlinarith
+  constructor <;> push_cast <;> positivity
 
 /-- A copy's source: its tile's base plus the table's offset. -/
-theorem srcT_eq {a : Nat → Int} (ha : InB Bd a) {t i : Nat} (ht : t < 128) (hi : i < 32) :
+theorem srcT_eq {a : Nat → Int} (ha : InB Bd a) {t i : Nat} (ht : t < 128) (hi : i < (8 * nT)) :
     (if ((srcLT.getD t []).getD i (true, 0)).1 then aBase a else bBase a) + ((srcLT.getD t []).getD i (true, 0)).2 =
       srcN a t (cpaPos.getD i 0) := by
   have hok := srcTOK_ok
@@ -84,76 +51,14 @@ theorem srcT_eq {a : Nat → Int} (ha : InB Bd a) {t i : Nat} (ht : t < 128) (hi
   rw [← srcPK_eq hi]
   rcases hf : (locOf (srcPK t i)).1 <;> simp only [hf, if_true, if_false, Bool.false_eq_true] at he ⊢ <;> omega
 
-/-- The tile and offset of row `t` (`32 w + jj`) of the `ldmatrix` at place index `pi`. -/
-def rowLoc (pi t : Nat) : Bool × Nat := let e := ldEnt pi t; (srcLT.getD e.1 []).getD e.2 (true, 0)
 /-- Its global address. -/
 def rowAddr (a : Nat → Int) (pi t : Nat) : Nat :=
   (if (rowLoc pi t).1 then aBase a else bBase a) + (rowLoc pi t).2
-
-/-- Row and column offsets of an `ldmatrix.x4` lane's row: A's 16×16 block (matrices by rows, then
-columns), B's two 8×16 blocks (rows 0-7 and 16-23 of a 32-row strip, by columns). -/
-def roA (u : Nat) : Nat := u % 16
-def coA (u : Nat) : Nat := 8 * (u / 16)
-def roB (u : Nat) : Nat := u % 8 + 16 * (u / 16)
-def coB (u : Nat) : Nat := 8 * (u % 16 / 8)
-
-def isAPlace (pi : Nat) : Bool := (rowLoc pi 0).1
-
-/-- Each `ldmatrix` row's tile and offset, from its warp's first. -/
-def rowOK : Bool := (List.range 68).all fun pi => (List.range 128).all fun t =>
-  (rowLoc pi t).1 == isAPlace pi &&
-  (rowLoc pi t).2 == (rowLoc pi (t / 32 * 32)).2 +
-    2 * (if isAPlace pi then 256 * roA (t % 32) + coA (t % 32) else 256 * roB (t % 32) + coB (t % 32))
-
-set_option maxRecDepth 100000 in
-theorem rowOK_ok : rowOK = true := by decide +kernel
-
--- The `ldmatrix` places' recorded keys.
-set_option maxRecDepth 100000 in
-#lit ldKeyL : List (Nat × Nat) := ldmPosL.map keyAt
-
-def ldKeyOK : Bool := ldKeyL == ldmPosL.map keyAt
-
-set_option maxRecDepth 100000 in
-theorem ldKeyOK_ok : ldKeyOK = true := by decide +kernel
 
 theorem ldIdx_eq (s n : Nat) : ldIdx s n = ldKeyL.findIdx (· == (s, n)) := by
   have h : ldKeyL = ldmPosL.map keyAt := by simpa [ldKeyOK] using ldKeyOK_ok
   rw [h, ldIdx, List.findIdx_map]
   rfl
-
-/-- The `ldmatrix` place index of a key, by the table. -/
-def ldI (s n : Nat) : Nat := ldKeyL.findIdx (· == (s, n))
-
-/-- The variable an operand term reads. -/
-def chosen (t : SymTerm) : Option Var := (selVar t).map fun (x, y, hi) => if hi then y else x
-
-/-- The k-chunk an `mma` covers: 16 columns, `4 n` plus its position in the loop body. -/
-def chunk (s n : Nat) : Nat := 4 * n + (if s < 490 then 0 else if s < 540 then 1 else if s < 600 then 2 else 3)
-
-/-- The A and B `ldmatrix` keys an `mma` reads, and B's first register. -/
-def opKeys (As Bs : List SymTerm) : Option ((Nat × Nat) × (Nat × Nat) × Nat) :=
-  match (As.head?.bind chosen), (Bs.head?.bind chosen) with
-  | some (.warpValue sa pa 0), some (.warpValue sb pb 0) => some ((sa, pa / 256), (sb, pb / 256), pb / 16 % 16)
-  | _, _ => none
-
-/-- Every `mma`'s operands: A the four registers of one `ldmatrix`, B two consecutive ones of
-another; the A rows' block at A's row `RA` and column `16 chunk`, B's at B's row `RB`. -/
-def opOK : Bool := mmaL.all fun ((s, n), As, Bs, _) =>
-  match opKeys As Bs with
-  | some ((sa, na), (sb, nb), bo) =>
-    As.length == 4 && Bs.length == 2 && (bo == 0 || bo == 2) &&
-    (List.range 4).all (fun j => (As[j]?.bind chosen) == some (tcVar sa 4 j na)) &&
-    (List.range 2).all (fun j => (Bs[j]?.bind chosen) == some (tcVar sb 4 (bo + j) nb)) &&
-    isAPlace (ldI sa na) && !isAPlace (ldI sb nb) && decide (ldI sa na < 68) && decide (ldI sb nb < 68) &&
-    (List.range 4).all fun w =>
-      let a := (rowLoc (ldI sa na) (32 * w)).2
-      let b := (rowLoc (ldI sb nb) (32 * w)).2
-      a % 2 == 0 && a / 2 % 256 == 16 * chunk s n && b % 2 == 0 && b / 2 % 256 == 16 * chunk s n
-  | none => false
-
-set_option maxRecDepth 100000 in
-theorem opOK_ok : opOK = true := by decide +kernel
 
 /-! ## Fragment elements as global elements -/
 
@@ -163,12 +68,12 @@ variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜
 /-- The real a bf16 cell of global memory holds (0 if none). -/
 def bfR (M₀ : Mem 𝕜) (a : Nat) : 𝕜 := realOf (FP.ofVal .bf16 ((M₀.load a .w16).getD (.int 0)))
 
-theorem rowLoc_flag {pi t : Nat} (hpi : pi < 68) (ht : t < 128) : (rowLoc pi t).1 = isAPlace pi := by
+theorem rowLoc_flag {pi t : Nat} (hpi : pi < (16 * nT + 4)) (ht : t < 128) : (rowLoc pi t).1 = isAPlace pi := by
   have := List.all_eq_true.mp (List.all_eq_true.mp rowOK_ok pi (List.mem_range.mpr hpi)) t (List.mem_range.mpr ht)
   simp only [Bool.and_eq_true, beq_iff_eq] at this
   exact this.1
 
-theorem rowAddr_eq (a : Nat → Int) {pi t : Nat} (hpi : pi < 68) (ht : t < 128) :
+theorem rowAddr_eq (a : Nat → Int) {pi t : Nat} (hpi : pi < (16 * nT + 4)) (ht : t < 128) :
     rowAddr a pi t = (if isAPlace pi then aBase a else bBase a) + (rowLoc pi t).2 := by
   simp only [rowAddr, rowLoc_flag hpi ht]
 
@@ -219,11 +124,11 @@ theorem op_info {s n : Nat} {As Bs Cs : List SymTerm} (hl : mmaL.lookup (s, n) =
     ∃ sa na sb nb bo, opKeys As Bs = some ((sa, na), (sb, nb), bo) ∧ (bo = 0 ∨ bo = 2) ∧
       (∀ j < 4, ∃ t, As[j]? = some t ∧ chosen t = some (tcVar sa 4 j na)) ∧
       (∀ j < 2, ∃ t, Bs[j]? = some t ∧ chosen t = some (tcVar sb 4 (bo + j) nb)) ∧
-      isAPlace (ldI sa na) = true ∧ isAPlace (ldI sb nb) = false ∧ ldI sa na < 68 ∧ ldI sb nb < 68 ∧
+      isAPlace (ldI sa na) = true ∧ isAPlace (ldI sb nb) = false ∧ ldI sa na < (16 * nT + 4) ∧ ldI sb nb < (16 * nT + 4) ∧
       ∀ w < 4, (rowLoc (ldI sa na) (32 * w)).2 % 2 = 0 ∧
-        (rowLoc (ldI sa na) (32 * w)).2 / 2 % 256 = 16 * chunk s n ∧
+        (rowLoc (ldI sa na) (32 * w)).2 / 2 % (64 * nT) = 16 * chunk s n ∧
         (rowLoc (ldI sb nb) (32 * w)).2 % 2 = 0 ∧
-        (rowLoc (ldI sb nb) (32 * w)).2 / 2 % 256 = 16 * chunk s n := by
+        (rowLoc (ldI sb nb) (32 * w)).2 / 2 % (64 * nT) = 16 * chunk s n := by
   have hok := List.all_eq_true.mp opOK_ok _ (lookup_mem hl)
   simp only at hok
   split at hok
@@ -281,6 +186,7 @@ theorem fragB_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha
   · simp only [h2, PtxSem.Semantics.Tc.elemOfCell, Val.half, show ¬ (0 = 1) by omega, decide_false,
       Bool.false_eq_true, if_false, Option.bind_some, rowV_eq ha, bfR, Nat.add_zero]
   · simp only [h2, PtxSem.Semantics.Tc.elemOfCell, Val.half, decide_true, if_true, Option.bind_some, rowV_eq ha, bfR]
+
 /-- The accumulator operands are 0. -/
 theorem fragC_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (i : Fin 128) {s n : Nat}
     {As Bs Cs : List SymTerm} (hl : mmaL.lookup (s, n) = some (As, Bs, Cs)) {l e : Nat} (he : e < 4) :
@@ -315,9 +221,9 @@ theorem b_arith : ∀ bo, bo = 0 ∨ bo = 2 → ∀ cc, cc < 8 → ∀ k, k < 16
     8 * (bo + idxB k cc / 2) + laneB k cc / 4 < 32 := by
   intro bo hbo; rcases hbo with rfl | rfl <;> decide
 
-theorem row_at (a : Nat → Int) {pi w u : Nat} (hpi : pi < 68) (hw : w < 4) (hu : u < 32) :
+theorem row_at (a : Nat → Int) {pi w u : Nat} (hpi : pi < (16 * nT + 4)) (hw : w < 4) (hu : u < 32) :
     rowAddr a pi (w * 32 + u) =
-      rowAddr a pi (32 * w) + 2 * (if isAPlace pi then 256 * roA u + coA u else 256 * roB u + coB u) := by
+      rowAddr a pi (32 * w) + 2 * (if isAPlace pi then (64 * nT) * roA u + coA u else (64 * nT) * roB u + coB u) := by
   have := List.all_eq_true.mp (List.all_eq_true.mp rowOK_ok pi (List.mem_range.mpr hpi)) (w * 32 + u)
     (List.mem_range.mpr (by omega))
   simp only [Bool.and_eq_true, beq_iff_eq] at this
@@ -326,9 +232,10 @@ theorem row_at (a : Nat → Int) {pi w u : Nat} (hpi : pi < 68) (hw : w < 4) (hu
   omega
 
 /-- The A element `(r, k)` of the problem: row `r` of A, column `k`, as global memory holds it. -/
-def Aval (M₀ : Mem 𝕜) (base r k : Nat) : 𝕜 := bfR M₀ (base + 2 * (256 * r + k))
+def Aval (M₀ : Mem 𝕜) (base r k : Nat) : 𝕜 := bfR M₀ (base + 2 * ((64 * nT) * r + k))
+
 /-- The B element `(cc, k)`: row `cc` of B (column `cc` of the product), column `k`. -/
-def Bval (M₀ : Mem 𝕜) (base cc k : Nat) : 𝕜 := bfR M₀ (base + 2 * (256 * cc + k))
+def Bval (M₀ : Mem 𝕜) (base cc k : Nat) : 𝕜 := bfR M₀ (base + 2 * ((64 * nT) * cc + k))
 
 theorem foldl_congr' {α β : Type} {f g : α → β → α} : ∀ (l : List β) (a : α),
     (∀ acc x, x ∈ l → f acc x = g acc x) → l.foldl f a = l.foldl g a
@@ -337,26 +244,6 @@ theorem foldl_congr' {α β : Type} {f g : α → β → α} : ∀ (l : List β)
     simp only [List.foldl_cons]
     rw [h a x (by simp)]
     exact foldl_congr' l _ (fun acc y hy => h acc y (by simp [hy]))
-
-theorem base_eq {x b ch : Nat} (h1 : b ≤ x) (h2 : (x - b) % 2 = 0) (h3 : (x - b) / 2 % 256 = 16 * ch) :
-    x = b + 2 * (256 * ((x - b) / 2 / 256) + 16 * ch) := by omega
-
-/-- An `mma`'s operand keys and B's first register, by its key. -/
-def keysOf (s n : Nat) : Option ((Nat × Nat) × (Nat × Nat) × Nat) :=
-  (mmaL.lookup (s, n)).bind fun x => opKeys x.1 x.2.1
-
-/-- The A row of warp `w`'s block at `mma` key `(s, n)`. -/
-def RAf (s n w : Nat) : Nat := match keysOf s n with
-  | some ((sa, na), _, _) => (rowLoc (ldI sa na) (32 * w)).2 / 2 / 256
-  | none => 0
-/-- The B row of the block. -/
-def RBf (s n w : Nat) : Nat := match keysOf s n with
-  | some (_, (sb, nb), _) => (rowLoc (ldI sb nb) (32 * w)).2 / 2 / 256
-  | none => 0
-/-- B's first register: 0 or 2. -/
-def boF (s n : Nat) : Nat := match keysOf s n with
-  | some (_, _, bo) => bo
-  | none => 0
 
 /-- An `mma`'s product: row `RA + r` of the CTA's A tile against row `RB + cc + 8 bo` of its B tile,
 over the 16 columns of its k-chunk. -/
@@ -389,18 +276,22 @@ theorem prod_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (ha 
     hia, hib, rowAddr_eq (aOf L c) hla (by omega), rowAddr_eq (aOf L c) hlb (by omega), hia, hib]
   simp only [if_true, Bool.false_eq_true, if_false]
   simp only [Aval, Bval]
-  have hch : 16 * chunk s n < 256 := by rw [← a3]; exact Nat.mod_lt _ (by omega)
+  have hch : 16 * chunk s n < (64 * nT) := by rw [← a3]; exact Nat.mod_lt _ (by have := nT_ge; omega)
   generalize (rowLoc (ldI sa na) (32 * (i.val / 32))).2 = oa at a2 a3 ⊢
   generalize (rowLoc (ldI sb nb) (32 * (i.val / 32))).2 = ob at b2 b3 ⊢
   generalize aBase (aOf L c) = a0
   generalize bBase (aOf L c) = b0
   generalize chunk s n = ch at hch a3 b3 ⊢
   rw [show a0 + oa +
-      2 * (256 * roA (8 * (idxA r k / 2) + laneA r k / 4) + coA (8 * (idxA r k / 2) + laneA r k / 4)) +
-      2 * (2 * (laneA r k % 4) + idxA r k % 2) = a0 + 2 * (256 * (oa / 2 / 256 + r) + (16 * ch + k)) by rw [ra]; omega]
+      2 * ((64 * nT) * roA (8 * (idxA r k / 2) + laneA r k / 4) + coA (8 * (idxA r k / 2) + laneA r k / 4)) +
+      2 * (2 * (laneA r k % 4) + idxA r k % 2) = a0 + 2 * ((64 * nT) * (oa / 2 / (64 * nT) + r) + (16 * ch + k)) by
+        have := Nat.div_add_mod (oa / 2) (64 * nT)
+        rw [ra, Nat.mul_add (64 * nT) (oa / 2 / (64 * nT))]; omega]
   rw [show b0 + ob +
-      2 * (256 * roB (8 * (bo + idxB k cc / 2) + laneB k cc / 4) + coB (8 * (bo + idxB k cc / 2) + laneB k cc / 4)) +
-      2 * (2 * (laneB k cc % 4) + idxB k cc % 2) = b0 + 2 * (256 * (ob / 2 / 256 + cc + 8 * bo) + (16 * ch + k)) by
-    rw [rb]; omega]
+      2 * ((64 * nT) * roB (8 * (bo + idxB k cc / 2) + laneB k cc / 4) + coB (8 * (bo + idxB k cc / 2) + laneB k cc / 4)) +
+      2 * (2 * (laneB k cc % 4) + idxB k cc % 2) = b0 + 2 * ((64 * nT) * (ob / 2 / (64 * nT) + cc + 8 * bo) + (16 * ch + k)) by
+    have := Nat.div_add_mod (ob / 2) (64 * nT)
+    rw [rb, Nat.add_assoc (ob / 2 / (64 * nT)), Nat.mul_add (64 * nT) (ob / 2 / (64 * nT))]
+    rw [show 64 * nT * (cc + 8 * bo) = 64 * nT * (8 * bo + cc) by ring] at *; omega]
 
 end Sol.Tc.GemmFragG

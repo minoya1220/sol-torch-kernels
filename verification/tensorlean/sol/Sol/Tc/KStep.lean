@@ -1,19 +1,30 @@
-import Sol.Tc.GemmSpec
-import Sol.Tc.KStepW0S0
-import Sol.Tc.KStepW0S1
-import Sol.Tc.KStepW0S2
-import Sol.Tc.KStepW1S0
-import Sol.Tc.KStepW1S1
-import Sol.Tc.KStepW1S2
-import Sol.Tc.KStepW2S0
-import Sol.Tc.KStepW2S1
-import Sol.Tc.KStepW2S2
-import Sol.Tc.KStepW3S0
-import Sol.Tc.KStepW3S1
-import Sol.Tc.KStepW3S2
+import Sol.Tc.KRun
 open PtxSem.Semantics
 
+/-! # The GEMM's k-step block, for every warp and stage
+
+The table before the block, the entries the theorem is about after it, one run of the block over the
+table by the kernel (`block_run`), and `run_sound`. -/
 namespace Sol.Tc.Gemm
+
+/-- What the block's inputs hold: the zero, A's and B's fragments of k-step 1, the accumulators
+and the row addresses. -/
+def before : Tab :=
+  (234, .zero) :: ((List.range 2).flatMap fun i => (List.range 4).map fun m => (76 + 4 * i + m, .frag false 1 i (3 - m))) ++
+  ((List.range 2).flatMap fun i => (List.range 4).map fun m => (84 + 4 * i + m, .frag true 1 i (3 - m))) ++
+  ((List.range 2).flatMap fun i => (List.range 4).flatMap fun j => (List.range 4).map fun e =>
+    (239 + 32 * i + 8 * j + e, .acc i j e [])) ++
+  [(666, .int (.adr true)), (667, .int (.adr false))]
+
+/-- What its outputs hold: the accumulators plus the products of k-steps 1 and 2, and the fragments of
+k-step 3. -/
+def after : Tab :=
+  ((List.range 2).flatMap fun i => (List.range 4).flatMap fun j => (List.range 4).map fun e =>
+    (415 + 32 * i + 8 * j + e, .acc i j e [1, 2])) ++
+  ((List.range 2).flatMap fun i => (List.range 4).map fun m => (391 + 4 * i + m, .frag false 3 i m)) ++
+  ((List.range 2).flatMap fun i => (List.range 4).map fun m => (403 + 4 * i + m, .frag true 3 i m))
+
+theorem block_run : runsTo before blockList after = true := by decide +kernel
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -130,20 +141,9 @@ theorem kstep (w s : Nat) (hw : w < 4) (hs : s < 3) (L : Launch 𝕜) (hL : L.cl
       (r l).regs.get (⟨408⟩ : Reg B32) = ldx4Val (tileV Bt (24576 + 8192 * s) (fun j => swz (bAddr w s j + 96) + 4096)) l.val 1 ∧
       (r l).regs.get (⟨409⟩ : Reg B32) = ldx4Val (tileV Bt (24576 + 8192 * s) (fun j => swz (bAddr w s j + 96) + 4096)) l.val 2 ∧
       (r l).regs.get (⟨410⟩ : Reg B32) = ldx4Val (tileV Bt (24576 + 8192 * s) (fun j => swz (bAddr w s j + 96) + 4096)) l.val 3 := by
-  have HA' := tile_at sh A (8192 * s) (by omega) HA
-  have HBt' := tile_at sh Bt (24576 + 8192 * s) (by omega) HBt
-  interval_cases w <;> interval_cases s
-  · exact kstep_w0_s0 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w0_s1 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w0_s2 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w1_s0 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w1_s1 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w1_s2 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w2_s0 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w2_s1 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w2_s2 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w3_s0 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w3_s1 L hL sh ths A Bt C h234 hin HA' HBt' HM
-  · exact kstep_w3_s2 L hL sh ths A Bt C h234 hin HA' HBt' HM
+  have h0 : Holds A Bt C w s before ths := Holds.of_forall fun l => ⟨h234 l, hin l⟩
+  obtain ⟨r, hr, h1⟩ := runsTo_sound hL hw hs (tile_at sh A (8192 * s) (by omega) HA)
+    (tile_at sh Bt (24576 + 8192 * s) (by omega) HBt) HM block_run h0
+  exact ⟨r, hr, h1⟩
 
 end Sol.Tc.Gemm

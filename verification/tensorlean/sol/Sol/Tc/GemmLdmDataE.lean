@@ -1,9 +1,9 @@
 import Sol.Tc.GemmEnvE
-import Sol.Tc.GemmLdmDataG
+import Sol.Tc.GemmDataG
 
 /-! # The `ldmatrix` data fact (edge launch)
 
-As `Sol.Tc.GemmEnvG.ldm_data`, on each thread's own trace: at a warp's `ldmatrix`, each lane's row
+On each thread's own trace: at a warp's `ldmatrix`, each lane's row
 items in the valuation are the rows the warp reads, which hold what the table's copies left (the
 global values, or zeros for a row past the matrix). -/
 
@@ -11,11 +11,16 @@ namespace Sol.Tc.GemmEnvE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE
   Sol.Tc.GemmInvE Sol.Tc.GemmAddrE
 open Sol.Tc.GemmInvG (cpaPos ph)
-open Sol.Tc.GemmAddrG (ldmPosL ldEnt ldAddr keyAt ldmLOK_ok)
-open Sol.Tc.GemmEnvG (agree_int_inj occ_same ld_uniq ldIdx ldIdxOK_ok)
+open Sol.Tc.GemmAddrG (ldEnt ldAddr keyAt)
+open Sol.Tc.GemmEnvG (agree_int_inj occ_same ld_uniq ldIdx)
 open Sol.Tc.GemmPosG (Kd kdOf)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le ldIdxOK_ok ldmLOK_ok)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -59,7 +64,7 @@ theorem iex_some {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {gi : GInstr} {rest
 theorem guard_none {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (hS : gemmSV m k = some s)
     (hc : s.cont = .instr gi :: rest) : gi.guard = none := by
   obtain ⟨-, -, hmem, -⟩ := head_info hm hS hc
-  have := List.all_eq_true.mp Sol.Tc.GemmThreadG.instrsOK_ok gi hmem
+  have := List.all_eq_true.mp Sol.Tc.GemmInvG.instrsOK_ok gi hmem
   simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at this
   exact this.1
 
@@ -70,7 +75,7 @@ theorem ld_pos {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (hd : kdAt m 
     have := Sol.Tc.GemmBridgeE.tail_other hm (j := k - kE) (by simp only [endV] at hk; omega)
     rw [show kE + (k - kE) = k by omega, hd] at this
     cases this
-  refine ⟨hkE, Sol.Tc.GemmEnvG.ld_pos (by simp only [kE] at hkE; omega) ?_⟩
+  refine ⟨hkE, Sol.Tc.GemmEnvG.ld_pos (by omega) ?_⟩
   rw [← Sol.Tc.GemmBridgeE.kdAt_eq m hkE]; exact hd
 
 section Lane
@@ -191,9 +196,9 @@ theorem ldm_data (hcl : L.clustered = false)
     exact occ_same hr' hr0 hocc hocc0
   subst hm
   -- the place index
-  obtain ⟨pi, hpi, hpik⟩ : ∃ pi, pi < 68 ∧ ldmPosL.getD pi 0 = kst := by
+  obtain ⟨pi, hpi, hpik⟩ : ∃ pi, pi < (16 * nT + 4) ∧ ldmPosL.getD pi 0 = kst := by
     obtain ⟨pi, hpi, he⟩ := List.getElem_of_mem hk₀
-    refine ⟨pi, by have : ldmPosL.length = 68 := rfl; omega, ?_⟩
+    refine ⟨pi, by have := Checks.ldm_len; omega, ?_⟩
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hpi, Option.getD_some, he]
   have hidx : ldIdx g0.site m = pi := by
     have := List.all_eq_true.mp ldIdxOK_ok pi (List.mem_range.mpr hpi)
@@ -220,7 +225,7 @@ theorem ldm_data (hcl : L.clustered = false)
       have : m1 = n' := Sol.Tc.GemmAddrG.occIs_uniq (occOf_sound (envV := envV Lg M₀ c t) (M₀ := M₀) hm1) hocc0
       subst this
       exact ⟨A, hl1⟩
-    have hAc := List.all_eq_true.mp ldmLOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem hA)
+    have hAc := List.all_eq_true.mp ldmLOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (ldmL_eq ▸ hA))
     simp only [Bool.and_eq_true, List.all_eq_true] at hAc
     have hAt := hAc.2 t.val (List.mem_range.mpr t.isLt)
     obtain ⟨x, hx, hx0⟩ : ∃ x, evalTidOnly t.val A = some x ∧ 0 ≤ x := by
@@ -228,7 +233,7 @@ theorem ldm_data (hcl : L.clustered = false)
     rw [envV_ldmAddr, hA, Option.bind_some, hx, Option.map_some, Option.some.injEq, Val.int.injEq] at hqa
     have hla : ldAddr (ldmPosL.getD pi 0) t.val = q jj := by
       have hA' := hA
-      rw [Sol.Tc.GemmBridgeE.ldmL_eq] at hA'
+      rw [ChecksE.ldmL_eq] at hA'
       simp only [ldAddr, hkey', hA', hx, Option.getD_some]; omega
     obtain ⟨hd, hch⟩ := ld_holds hG hpi t.isLt hphp
     have hpj : p jj = q jj := by

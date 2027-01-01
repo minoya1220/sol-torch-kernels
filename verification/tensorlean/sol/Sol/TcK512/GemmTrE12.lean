@@ -1,15 +1,10 @@
 import Sol.TcK512.GemmLitE
+import Sol.Tc.GemmStretch
 
-/-! Kernel-checked stretch 12 of the GEMM's trace on a launch with partial edge tiles: steps
-2400 to 2600. -/
+-- steps 2400 to 2600 of the edge tiles' shared trace
+namespace Sol.TcK512.E
+open Sol.Tc Sol.Tc.GemmRunE
 
-namespace Sol.TcK512.GemmRunE
-open Sol.Tc.SymTc
+trace_stretch decAllE (ck 13) 12 200
 
-set_option maxRecDepth 100000
-
-set_option maxHeartbeats 0 in
-theorem stretch_12 : stretchTabOK Sol.Tc.Gemm.body iex decAllE ginfo 200 (ck 12) (ck 13) (tab 12) = true := by
-  decide +kernel
-
-end Sol.TcK512.GemmRunE
+end Sol.TcK512.E

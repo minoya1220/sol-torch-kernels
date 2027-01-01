@@ -14,17 +14,16 @@ open Sol.Tc.GemmPosG (Kd kdOf)
 open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart ph cm lw keyOf Latest bid0)
 open Sol.Tc.GemmEpiG (symStmtT_stshw_inv exec_stshw_store chop64 stOK stOK_ok st_w64 kd_stsh)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-/-- The zeroing stores of shared memory all come before place 3013. -/
-def stvOK : Bool := allPlaces fun m k => kdAt m k != .stvsh || decide (k < 3013)
-
-set_option maxRecDepth 100000 in
-theorem stvOK_ok : stvOK = true := by decide +kernel
-
-theorem stv_early {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (h : kdAt m k = .stvsh) : k < 3013 := by
+theorem stv_early {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (h : kdAt m k = .stvsh) : k < (578 * nT + 701) := by
   have := allPlaces_at stvOK_ok (fun m k hk => by simp only [kdAt_pre' m hk]) hm hk
   simpa [h] using this
 
@@ -34,7 +33,7 @@ theorem stsh_pre {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (h : kdAt m
   have hp := (places_at hm hk).2.2.2.2.1
   rw [h] at hp
   simp only [decide_true, beq_iff_eq] at hp
-  have hlt : k < kE := by have := (of_decide_eq_true hp.symm).2.1; simp only [kE]; omega
+  have hlt : k < kE := by have := (of_decide_eq_true hp.symm).2.1; omega
   exact ⟨hlt, by rw [← kdAt_pre' m hlt]; exact h⟩
 
 theorem iex_some' {m : Nat} (hm : m < 16) {k : Nat} {s : TSt} {gi : GInstr} {rest : List Stmt} (hS : gemmSV m k = some s)
@@ -109,7 +108,7 @@ theorem epi_thread (hcl : L.clustered = false)
       by_cases ho : o = i
       · subst ho
         simp only [upd, if_true] at hqk
-        have := stsh_ge (q := q) (by simp only [kE]; omega) hq
+        have := stsh_ge (q := q) (by omega) hq
         simp only [epiStart] at this
         omega
       · have hqk' : q < ks o := by simpa [upd, ho] using hqk

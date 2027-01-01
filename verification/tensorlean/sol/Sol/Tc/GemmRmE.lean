@@ -14,6 +14,8 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
 namespace Sol.Tc.GemmRunE
 open Sol.Tc.Poly
 
+variable [Sol.Tc.GemmRunG.GK]
+
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
@@ -190,3 +192,4 @@ theorem decAllE_sound (ht : t < 128) (ha : InB Bd a) (hce : Sol.ConcSound (ceG t
 end
 
 end Sol.Tc.GemmRunE
+

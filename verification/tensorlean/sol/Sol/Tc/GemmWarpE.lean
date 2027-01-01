@@ -1,5 +1,5 @@
 import Sol.Tc.GemmCtaE
-import Sol.Tc.GemmWarpG
+import Sol.Tc.GemmInvG
 
 /-! # The GEMM's warp step -/
 
@@ -9,9 +9,14 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbol
 open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE Sol.Tc.GemmInvE Sol.Tc.GemmThreadE Sol.Tc.GemmCtaE
 open Sol.Tc.GemmPosG (Kd kdOf)
 open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart ph cm lw keyOf Latest bid0 body_tag)
-open Sol.Tc.GemmWarpG (perform_bar0 barOK barsOK barsOK_ok bar_form)
+open Sol.Tc.GemmInvG (perform_bar0 barOK barsOK barsOK_ok bar_form)
 open PtxSem.Symbolic.Reconstruct.WarpBfly (laneState_waiting ebind_ok eif_throw_ok)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -144,9 +149,7 @@ theorem ginv_warp {ths ths' : Fin 128 → SThread 𝕜} {loc loc' : CTALocal �
     rw [hop, hinf] at hnot
     exact hG.cells hpre' o q hq hqk' ((hlat o q).mp hlq) hnot
 
-theorem bar_pos {b : Nat} (hb : b ∈ barsL) : ph b < 8 ∧ barsL.getD (ph b) 0 = b := by
-  simp only [barsL, List.mem_cons, List.not_mem_nil, or_false] at hb
-  rcases hb with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> decide
+theorem bar_pos {b : Nat} (hb : b ∈ barsL) : ph b < nT + 4 ∧ barsL.getD (ph b) 0 = b := (Checks.bars_mem b hb).2
 
 theorem bar_facts {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (h : kdAt m k = .bar) :
     cm (k + 1) = cm k ∧ lw (k + 1) = lw k ∧ k ∉ cpaPos := by
@@ -489,7 +492,7 @@ theorem warp_cta (hcl : L.clustered = false)
           (by rw [show t₀ / 32 * 32 + t₀ % 32 = t₀ by omega, hl0]; simp)
         have := lookup_isSome_of_mem hw
         rwa [show t₀ / 32 * 32 + t₀ % 32 = t₀ by omega] at this
-      have hp8 : p < 8 := by
+      have hp8 : p < (nT + 4) := by
         obtain ⟨hk, hkd⟩ := hhead ⟨t₀, ht0⟩ ht0m g0 k0 hc0
         rw [hg] at hkd
         obtain ⟨hpb, -⟩ := places_at' (hG.var _) hk
@@ -508,8 +511,8 @@ theorem warp_cta (hcl : L.clustered = false)
           · rw [he] at h; cases h
         have hlt : ks i < endV (mv i) := by
           rcases hst with ⟨-, hle, -⟩ | ⟨-, he, -⟩
-          · have := hle hp8; have := bar_le hp8; simp only [endV, kE]; omega
-          · rw [he]; have := bar_le hp8; simp only [endV, kE]; omega
+          · have := hle hp8; have := bar_le hp8; simp only [endV]; omega
+          · rw [he]; have := bar_le hp8; simp only [endV]; omega
         have hne : (s.threads i).cont ≠ [] := by
           rcases hG.pos i with ⟨-, h0⟩ | ⟨s0, hs0, hc0', -⟩
           · rw [h0]; simp

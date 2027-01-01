@@ -5,7 +5,7 @@ import Sol.Tc.GemmOutE
 
 As `GemmErrG`, on the edge launch: each output write that runs, taken as the hardware computes it
 (`SymTerm.hwVal`: each `mma` by `MmaBf16`, each `add.f32` and the `cvt` to bf16 rounded to nearest),
-holds a bf16 pair within `tolT` of the exact elements of C (`gemm_tolE`). Elements past the matrix
+holds a bf16 pair within `tolT` of the exact elements of C (`gemm_tolE_all`). Elements past the matrix
 are zero, so they add nothing to the sums or to the bound. -/
 
 namespace Sol.Tc.GemmErrE
@@ -14,15 +14,18 @@ open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmEnvE Sol.Tc.GemmFragE Sol.Tc.GemmOu
 open Sol.Tc.GemmFragG (chunk RAf RBf boF keysOf op_info a_arith b_arith)
 open Sol.Tc.GemmEnvG (realOf laneOf tcVar_p)
 open Sol.Tc.GemmAddrG (lookup_mem)
-open Sol.Tc.GemmOutG (addTree leaves leafRC cellOK srcTree valVars ldVar valVars_eq ldVar_eq srcTree_o wrT2_get
-  foldl_add_sum rowT_get kIdx mmaSites range256 perm16 sum_flatMap' leaves_prod pack_num)
-open Sol.Tc.GemmErrG (addTreeH nodes height mma_leaf2 Etree tolT Etree_le sum_map_const' leaf_ch treesOK treesOK_ok
-  leafRowsOK leafRowsOK_ok hw_add u32 e32 u32_nonneg e32_nonneg tree_hw rhoM padM tauM MmaBf16 mma_err mma_leaf hw_cvt
-  u16 e16 u32_eq q_le rhoM_le maxF32_ge maxF16_ge tauM_le e32_le e16_le)
+open Sol.Tc.GemmOutG (addTree leaves leafRC cellOK srcTree valVars ldVar valVars_eq ldVar_eq srcTree_o wrT2_get foldl_add_sum rowT_get kIdx mmaSites perm16 sum_flatMap' leaves_prod pack_num)
+open Sol.Tc.GemmErrG (addTreeH nodes height mma_leaf2 Etree tolT Etree_le sum_map_const' leaf_ch treesOK leafRowsOK hw_add u32 e32 u32_nonneg e32_nonneg tree_hw rhoM padM tauM MmaBf16 mma_err mma_leaf hw_cvt u16 e16 u32_eq rhoM_le maxF32_ge maxF16_ge tauM_le e32_le)
 open Sol.Tc.Poly (InB)
 open Sol.Tc.GemmEpiTabG PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 
 set_option linter.unusedSectionVars false
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT nH)
+open Checks (nT_ge nT_le KK_eq nH_le leafRowsOK_ok range256 treesOK_ok)
+open ChecksE
+open Sol.Tc.GemmErrG (nT8 nT0 qH_le)
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜] [Spec.Transcendental 𝕜]
 
@@ -88,26 +91,13 @@ tile. -/
 def Sch (r cc ch : Nat) : 𝕜 :=
   ((List.range 16).map fun k => |Aval (aOf L c) M₀ (aBase (aOf L c)) r (16 * ch + k) * Bval (aOf L c) M₀ (bBase (aOf L c)) cc (16 * ch + k)|).sum
 
-/-- The magnitudes of all 256 products of row `r` of A's tile against row `cc` of B's. -/
+/-- The magnitudes of all (64 * nT) products of row `r` of A's tile against row `cc` of B's. -/
 def Stile (r cc : Nat) : 𝕜 :=
-  ((List.range 256).map fun k => |Aval (aOf L c) M₀ (aBase (aOf L c)) r k * Bval (aOf L c) M₀ (bBase (aOf L c)) cc k|).sum
+  ((List.range (64 * nT)).map fun k => |Aval (aOf L c) M₀ (aBase (aOf L c)) r k * Bval (aOf L c) M₀ (bBase (aOf L c)) cc k|).sum
 
 end
 
 /-! ## Checks on the epilogue's terms -/
-
-
-/-- The output half's `cvt`: to bf16, to nearest, no modifiers. -/
-def cvtT (s m : Nat) : SymTerm :=
-  .app1 (.cvtData none {} (.flt .bf16) (.flt .f32) .w16 .w32) (.var (.warpValue s 2 m))
-
-/-- Every output write's value is the pack of two such `cvt`s. -/
-def cvtOK : Bool := (List.range 4).all fun b => (Sol.Tc.GemmGridE.wb.getD b []).all fun w => match valVars w.val with
-  | some ((s1, m1), (s2, m2)) => symTermEq w.val (.app2 (.pack .b32) (cvtT s1 m1) (cvtT s2 m2))
-  | none => false
-
-set_option maxRecDepth 100000 in
-theorem cvtOK_ok : cvtOK = true := by decide +kernel
 
 /-! ## One `mma` output element -/
 
@@ -115,8 +105,8 @@ theorem cvtOK_ok : cvtOK = true := by decide +kernel
 k-chunk's magnitudes and `tauM` of the exact product. -/
 theorem leaf_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAel : ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
-    (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
+    (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
+    (hBel : ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
     (o : Fin 128) {v : Var} {r cc ch : Nat} (h : leafRC o.val v = some (r, cc, ch)) (hr : r < 64) (hcc : cc < 64) :
     ∃ x : 𝕜, envPH U L M₀ c o v = some (.num .fp32 (x : ExtReal 𝕜)) ∧
       |x - prodF L M₀ c o v| ≤ rhoM * Sch L M₀ c r cc ch + tauM amax := by
@@ -132,8 +122,8 @@ theorem leaf_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl, rfl⟩ := h
       obtain ⟨⟨As, Bs, Cs⟩, hl⟩ := Option.isSome_iff_exists.mp hsome
-      have hch : chunk s (p / 256) < 16 := by simp only [chunk]; split_ifs <;> omega
-      have hPr := prods_eq L M₀ c ha o hl hj
+      have hch : chunk s (p / 256) < (4 * nT) := by simp only [chunk]; split_ifs <;> omega
+      have hPr := prods_eq L M₀ c ha o (mmaL_eq ▸ hl) hj
       rw [MmaShape.cAt_spec _ (by omega) _ hj] at hPr
       have hPr' : mmaPr L M₀ c o s (p / 256) (p / 16 % 16) = (List.range 16).map fun k =>
           (Aval (aOf L c) M₀ (aBase (aOf L c)) (RAf s (p / 256) (o.val / 32) + (o.val % 32 / 4 + 8 * (p / 16 % 16 / 2))) (16 * chunk s (p / 256) + k),
@@ -172,7 +162,7 @@ theorem leaf_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
       · simp only [envPH, h6, ↓reduceIte, ← hPrdef, hx, Option.map_some]
       · have hpf : prodF L M₀ c o (.warpValue s p 0) = (Pr.map fun q => q.1 * q.2).sum := by
           simp only [prodF, Sol.Tc.mmaAcc]
-          rw [fragC_eq L M₀ c o hl hj, foldl_add_sum (f := fun k =>
+          rw [fragC_eq L M₀ c o (mmaL_eq ▸ hl) hj, foldl_add_sum (f := fun k =>
             fragA L M₀ c o s (p / 256) (laneA (MmaShape.cAt (o.val % 32) (p / 16 % 16)).1 k)
               (idxA (MmaShape.cAt (o.val % 32) (p / 16 % 16)).1 k) *
             fragB L M₀ c o s (p / 256) (laneB k (MmaShape.cAt (o.val % 32) (p / 16 % 16)).2)
@@ -185,19 +175,19 @@ theorem leaf_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
 /-! ## One output column's add tree -/
 
 theorem Stile_eq (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (r cc : Nat) :
-    Stile L M₀ c r cc = ((List.range 16).map (Sch L M₀ c r cc)).sum := by
+    Stile L M₀ c r cc = ((List.range (4 * nT)).map (Sch L M₀ c r cc)).sum := by
   rw [Stile, range256, List.map_flatMap, sum_flatMap']
   congr 1
 
 theorem Stile_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (amax : 𝕜) (ham0 : 0 ≤ amax)
     (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAel : ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
-    (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
+    (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
+    (hBel : ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
     {r cc : Nat} (hr : r < 64) (hcc : cc < 64) :
-    0 ≤ Stile L M₀ c r cc ∧ Stile L M₀ c r cc ≤ 2 ^ (88 : ℕ) := by
+    0 ≤ Stile L M₀ c r cc ∧ Stile L M₀ c r cc ≤ 2 ^ (89 : ℕ) := by
   constructor
   · exact List.sum_nonneg (fun x hx => by obtain ⟨k, -, rfl⟩ := List.mem_map.mp hx; exact abs_nonneg _)
-  have hle : ∀ x ∈ (List.range 256).map (fun k => |Aval (aOf L c) M₀ (aBase (aOf L c)) r k * Bval (aOf L c) M₀ (bBase (aOf L c)) cc k|),
+  have hle : ∀ x ∈ (List.range (64 * nT)).map (fun k => |Aval (aOf L c) M₀ (aBase (aOf L c)) r k * Bval (aOf L c) M₀ (bBase (aOf L c)) cc k|),
       x ≤ amax * amax := by
     intro x hx
     obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hx
@@ -206,7 +196,7 @@ theorem Stile_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (am
   have := List.sum_le_length_nsmul _ _ hle
   simp only [List.length_map, List.length_range, nsmul_eq_mul] at this
   have h2 : amax * amax ≤ 2 ^ (40 : ℕ) * 2 ^ (40 : ℕ) := mul_le_mul ham ham ham0 (by positivity)
-  have h3 : (256 : 𝕜) * (2 ^ (40 : ℕ) * 2 ^ (40 : ℕ)) ≤ 2 ^ (88 : ℕ) := by norm_num
+  have h3 : ((64 * nT) : 𝕜) * (2 ^ (40 : ℕ) * 2 ^ (40 : ℕ)) ≤ 2 ^ (89 : ℕ) := by have := nT8 (𝕜 := 𝕜); norm_num; linarith
   push_cast at this
   simp only [Stile]
   nlinarith
@@ -215,11 +205,11 @@ set_option maxHeartbeats 1000000 in
 /-- One output column's add tree on the hardware: within `Etree` of the column's exact sum. -/
 theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAel : ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
-    (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
+    (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
+    (hBel : ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
     {t s m r cc : Nat} (hcell : cellOK t s m r cc = true) (hr : r < 64) (hcc : cc < 64)
     {o : Nat} {T : SymTerm} (hsrc : srcTree t s m = some (o, T)) (ho : o < 128)
-    (hT : addTreeH T = true ∧ nodes T = 16 ∧ height T ≤ 16) :
+    (hT : addTreeH T = true ∧ nodes T = (4 * nT) ∧ height T ≤ nH) :
     ∃ h : 𝕜, T.hwVal U (envPH U L M₀ c ⟨o, ho⟩) M₀ = some (.num .fp32 (h : ExtReal 𝕜)) ∧
       |h - CvalT L M₀ c r cc| ≤ Etree amax (Stile L M₀ c r cc) := by
   have hsum := cell_sum L M₀ c ha hcell hsrc ho
@@ -254,22 +244,22 @@ theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     rw [leaf_prod L M₀ c ha ⟨o, ho⟩ hch]
     simp only [chf, hch, Option.map_some, Option.getD_some, Sch]
     exact abs_sum_map_le _ _
-  have hperm : ((leaves T).map chf).Perm (List.range 16) :=
+  have hperm : ((leaves T).map chf).Perm (List.range (4 * nT)) :=
     perm16 (by simpa using hlen) (fun c' hc' => by simpa [chf] using hcnt c' (List.mem_range.mpr hc'))
   have hSsum : ((leaves T).map fun v => Sch L M₀ c r cc (chf v)).sum = Stile L M₀ c r cc := by
     rw [Stile_eq, show (fun v => Sch L M₀ c r cc (chf v)) = Sch L M₀ c r cc ∘ chf from rfl, ← List.map_map,
       (hperm.map _).sum_eq]
-  have hδsum : ((leaves T).map δ).sum = rhoM * Stile L M₀ c r cc + 16 * τ := by
+  have hδsum : ((leaves T).map δ).sum = rhoM * Stile L M₀ c r cc + (4 * nT) * τ := by
     simp only [δ, List.sum_map_add, sum_map_const']
-    rw [← hSsum, List.sum_map_mul_left, (by simpa using hlen : (leaves T).length = 16)]
+    rw [← hSsum, List.sum_map_mul_left, (by simpa using hlen : (leaves T).length = (4 * nT))]
     norm_num
   have hMle : ((leaves T).map fun v => |prodF L M₀ c ⟨o, ho⟩ v|).sum ≤ Stile L M₀ c r cc := by
     rw [← hSsum]; exact List.sum_le_sum habs
   have hM0 : 0 ≤ ((leaves T).map fun v => |prodF L M₀ c ⟨o, ho⟩ v|).sum :=
     List.sum_nonneg (fun x hx => by obtain ⟨v, -, rfl⟩ := List.mem_map.mp hx; exact abs_nonneg _)
   obtain ⟨hS0, hS1⟩ := Stile_le L M₀ c amax ham0 ham hAel hBel hr hcc
-  have hq1 : (1 : 𝕜) ≤ (1 + u32) ^ 16 := one_le_pow₀ (by linarith [u32_nonneg (𝕜 := 𝕜)])
-  have hq2 := q_le (𝕜 := 𝕜)
+  have hq1 : (1 : 𝕜) ≤ (1 + u32) ^ nH := one_le_pow₀ (by linarith [u32_nonneg (𝕜 := 𝕜)])
+  have hq2 := qH_le (𝕜 := 𝕜)
   have hr1 := rhoM_le (𝕜 := 𝕜)
   have hr0 : (0 : 𝕜) ≤ rhoM := by simp only [rhoM]; positivity
   have ht1 : τ ≤ 1 := hτ ▸ tauM_le ham0 ham
@@ -278,42 +268,45 @@ theorem cell_hw (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
   have he1 := e32_le (𝕜 := 𝕜)
   have he0 := e32_nonneg (𝕜 := 𝕜)
   have hm := maxF32_ge (𝕜 := 𝕜)
-  have hov : (1 + u32) ^ 16 * (((leaves T).map δ).sum + ((leaves T).map fun v => |prodF L M₀ c ⟨o, ho⟩ v|).sum)
-      + nodes T * (1 + u32) ^ 16 * e32 ≤ FloatFormat.fp32.maxFinite := by
+  have hov : (1 + u32) ^ nH * (((leaves T).map δ).sum + ((leaves T).map fun v => |prodF L M₀ c ⟨o, ho⟩ v|).sum)
+      + nodes T * (1 + u32) ^ nH * e32 ≤ FloatFormat.fp32.maxFinite := by
     rw [hδsum, hT.2.1]
     generalize Stile L M₀ c r cc = S at *
     generalize ((leaves T).map fun v => |prodF L M₀ c ⟨o, ho⟩ v|).sum = Mx at *
-    generalize (1 + u32 : 𝕜) ^ 16 = q at *
+    generalize (1 + u32 : 𝕜) ^ nH = q at *
     generalize (rhoM : 𝕜) = ρ at *
     generalize (e32 : 𝕜) = e at *
     generalize (FloatFormat.fp32.maxFinite : 𝕜) = mf at *
     have hrS : ρ * S ≤ S := by nlinarith
-    have h0 : 0 ≤ ρ * S + 16 * τ + Mx := by positivity
-    have hX : q * (ρ * S + 16 * τ + Mx) ≤ 2 * (ρ * S + 16 * τ + Mx) := mul_le_mul_of_nonneg_right hq2 h0
+    have h0 : 0 ≤ ρ * S + (4 * nT) * τ + Mx := by positivity
+    have hX : q * (ρ * S + (4 * nT) * τ + Mx) ≤ 2 * (ρ * S + (4 * nT) * τ + Mx) := mul_le_mul_of_nonneg_right hq2 h0
     have hY : q * e ≤ 2 * 1 := mul_le_mul hq2 he1 he0 (by norm_num)
-    have h4 : 2 * (2 * (2 : 𝕜) ^ (88 : ℕ) + 16) + 32 ≤ 2 ^ (127 : ℕ) := by norm_num
+    have h4 : 2 * (2 * (2 : 𝕜) ^ (89 : ℕ) + (4 * nT)) + (8 * nT) ≤ 2 ^ (127 : ℕ) := by
+      have := nT8 (𝕜 := 𝕜); norm_num; linarith
+    have hn := nT0 (𝕜 := 𝕜)
+    have hτn : (4 * nT : 𝕜) * τ ≤ (4 * nT) * 1 := mul_le_mul_of_nonneg_left ht1 (by linarith)
+    have hZ : (4 * nT : 𝕜) * (q * e) ≤ (4 * nT) * (2 * 1) := mul_le_mul_of_nonneg_left hY (by linarith)
     push_cast
     nlinarith
-  obtain ⟨w, h, hw, hof, herr, hnum⟩ := tree_hw U 16 T hT.1 hT.2.2 hleaf hov
-  refine ⟨h, by rw [hw, hnum (by rw [hT.2.1]; norm_num)], ?_⟩
+  obtain ⟨w, h, hw, hof, herr, hnum⟩ := tree_hw U nH T hT.1 hT.2.2 hleaf hov
+  refine ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_ge; omega)], ?_⟩
   rw [hsum, hδsum, hT.2.1, hτ] at herr
-  have hq0 : (0 : 𝕜) ≤ (1 + u32) ^ 16 - 1 := by linarith
+  have hq0 : (0 : 𝕜) ≤ (1 + u32) ^ nH - 1 := by linarith
   have hMq := mul_le_mul_of_nonneg_left hMle hq0
   simp only [Etree]
   push_cast at herr
   generalize Stile L M₀ c r cc = S at *
   generalize ((leaves T).map fun v => |prodF L M₀ c ⟨o, ho⟩ v|).sum = Mx at *
-  generalize (1 + u32 : 𝕜) ^ 16 = q at *
+  generalize (1 + u32 : 𝕜) ^ nH = q at *
   linarith
 
 /-! ## Every stored tree on the hardware -/
 
-
 theorem Sch_le (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size) (amax : 𝕜) (ham0 : 0 ≤ amax)
     (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAel : ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
-    (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
-    {r cc ch : Nat} (hr : r < 64) (hcc : cc < 64) (hch : ch < 16) :
+    (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
+    (hBel : ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
+    {r cc ch : Nat} (hr : r < 64) (hcc : cc < 64) (hch : ch < (4 * nT)) :
     0 ≤ Sch L M₀ c r cc ch ∧ Sch L M₀ c r cc ch ≤ 2 ^ (84 : ℕ) := by
   constructor
   · exact List.sum_nonneg (fun x hx => by obtain ⟨k, -, rfl⟩ := List.mem_map.mp hx; exact abs_nonneg _)
@@ -336,10 +329,10 @@ set_option maxHeartbeats 1000000 in
 /-- A stored tree on the hardware has an f32 value. -/
 theorem tree_ex (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAel : ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
-    (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
-    (o : Fin 128) {T : SymTerm} (hT : addTreeH T = true ∧ nodes T = 16 ∧ height T ≤ 16)
-    (hlen : (leaves T).length = 16)
+    (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
+    (hBel : ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
+    (o : Fin 128) {T : SymTerm} (hT : addTreeH T = true ∧ nodes T = (4 * nT) ∧ height T ≤ nH)
+    (hlen : (leaves T).length = (4 * nT))
     (hlv : ∀ v ∈ leaves T, ∃ ra rb ch, leafRC o.val v = some (ra, rb, ch) ∧ ra < 64 ∧ rb < 64) :
     ∃ h : 𝕜, T.hwVal U (envPH U L M₀ c o) M₀ = some (.num .fp32 (h : ExtReal 𝕜)) := by
   obtain ⟨τ, hτ⟩ : ∃ τ : 𝕜, τ = tauM amax := ⟨_, rfl⟩
@@ -390,26 +383,29 @@ theorem tree_ex (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
     simp only [δ]; positivity)
   have hM0 : 0 ≤ ((leaves T).map fun v => |prodF L M₀ c o v|).sum :=
     List.sum_nonneg (fun x hx => by obtain ⟨v, -, rfl⟩ := List.mem_map.mp hx; exact abs_nonneg _)
-  have hq2 := q_le (𝕜 := 𝕜)
+  have hq2 := qH_le (𝕜 := 𝕜)
   have he1 := e32_le (𝕜 := 𝕜)
   have he0 := e32_nonneg (𝕜 := 𝕜)
   have hm := maxF32_ge (𝕜 := 𝕜)
-  have hov : (1 + u32) ^ 16 * (((leaves T).map δ).sum + ((leaves T).map fun v => |prodF L M₀ c o v|).sum)
-      + nodes T * (1 + u32) ^ 16 * e32 ≤ FloatFormat.fp32.maxFinite := by
+  have hov : (1 + u32) ^ nH * (((leaves T).map δ).sum + ((leaves T).map fun v => |prodF L M₀ c o v|).sum)
+      + nodes T * (1 + u32) ^ nH * e32 ≤ FloatFormat.fp32.maxFinite := by
     rw [hT.2.1]
     generalize ((leaves T).map δ).sum = Δ at *
     generalize ((leaves T).map fun v => |prodF L M₀ c o v|).sum = Mx at *
-    generalize (1 + u32 : 𝕜) ^ 16 = q at *
+    generalize (1 + u32 : 𝕜) ^ nH = q at *
     generalize (e32 : 𝕜) = e at *
     generalize (FloatFormat.fp32.maxFinite : 𝕜) = mf at *
     push_cast at hΔ hM ⊢
     have h0 : 0 ≤ Δ + Mx := by positivity
     have hX : q * (Δ + Mx) ≤ 2 * (Δ + Mx) := mul_le_mul_of_nonneg_right hq2 h0
     have hY : q * e ≤ 2 * 1 := mul_le_mul hq2 he1 he0 (by norm_num)
-    have h4 : 2 * (16 * ((2 : 𝕜) ^ (84 : ℕ) + 1) + 16 * 2 ^ (84 : ℕ)) + 32 ≤ 2 ^ (127 : ℕ) := by norm_num
+    have h4 : 2 * ((4 * nT) * ((2 : 𝕜) ^ (84 : ℕ) + 1) + (4 * nT) * 2 ^ (84 : ℕ)) + (8 * nT) ≤ 2 ^ (127 : ℕ) := by
+      have := nT8 (𝕜 := 𝕜); norm_num; linarith
+    have hn := nT0 (𝕜 := 𝕜)
+    have hZ : (4 * nT : 𝕜) * (q * e) ≤ (4 * nT) * (2 * 1) := mul_le_mul_of_nonneg_left hY (by linarith)
     nlinarith
-  obtain ⟨w, h, hw, -, -, hnum⟩ := tree_hw U 16 T hT.1 hT.2.2 hleaf hov
-  exact ⟨h, by rw [hw, hnum (by rw [hT.2.1]; norm_num)]⟩
+  obtain ⟨w, h, hw, -, -, hnum⟩ := tree_hw U nH T hT.1 hT.2.2 hleaf hov
+  exact ⟨h, by rw [hw, hnum (by rw [hT.2.1]; have := nT_ge; omega)]⟩
 
 /-! ## One output half -/
 
@@ -417,8 +413,8 @@ set_option maxHeartbeats 1000000 in
 /-- One output half on the hardware: the bf16 of the column's add tree, within `tolT` of `C`. -/
 theorem hw_half (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀ : Mem 𝕜) (c : Fin L.nctaid.size)
     (ha : InB Bd (aOf L c)) (amax : 𝕜) (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAel : ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
-    (hBel : ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
+    (hAel : ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax)
+    (hBel : ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax)
     (i : Fin 128) {s m r cc : Nat} (h1 : 749 ≤ s) (h2 : s < 757) (h3 : 2 ≤ m) (h4 : m < 6)
     (hc : cellOK i.val s m r cc = true) (hr : r < 64) (hcc : cc < 64) :
     ∃ hb : 𝕜, (cvtT s m).hwVal U (envH U L M₀ c i) M₀ = some (.num .bf16 (hb : ExtReal 𝕜)) ∧
@@ -455,13 +451,13 @@ theorem hw_half (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
       (fun v hv => hlv' v (.inl hv))
     obtain ⟨x1, hx1⟩ := tree_ex U htc L M₀ c ha amax ham0 ham hAel hBel ⟨o, ho⟩ ⟨ht1, hn1, hh1⟩ hl1
       (fun v hv => hlv' v (.inr hv))
-    have hTs : addTreeH T = true ∧ nodes T = 16 ∧ height T ≤ 16 := by
+    have hTs : addTreeH T = true ∧ nodes T = (4 * nT) ∧ height T ≤ nH := by
       rw [← hT]; split
       · exact ⟨ht0, hn0, hh0⟩
       · exact ⟨ht1, hn1, hh1⟩
     obtain ⟨xC, hxC, herr⟩ := cell_hw U htc L M₀ c ha amax ham0 ham hAel hBel hc hr hcc hsrc ho hTs
     have hpair : stwHn U L M₀ c o (711 + e % 16) = some (.pair (.num .fp32 (x0 : ExtReal 𝕜)) (.num .fp32 (x1 : ExtReal 𝕜))) := by
-      have hlE : Sol.Tc.GemmRunE.stwL.lookup (711 + e % 16) = some (A, .app2 (.pack .b64) T0 T1) := hl
+      have hlE : Sol.Tc.GemmRunE.stwL.lookup (711 + e % 16) = some (A, .app2 (.pack .b64) T0 T1) := by rw [stwL_eq]; exact hl
       simp only [stwHn, ho, ↓reduceDIte, stwH, hlE, Option.bind_some, SymTerm.hwVal, hx0, hx1, Option.bind_eq_bind]
       apply fn2_hwEvalWithInf_of_some
       simp only [Fn2.hwEval]
@@ -495,7 +491,7 @@ theorem hw_half (U : Unspecified 𝕜) (htc : MmaBf16 U) (L : Launch 𝕜) (M₀
       have := abs_sub_abs_le_abs_sub xC (CvalT L M₀ c r cc); linarith
     have hm16 := maxF16_ge (𝕜 := 𝕜)
     have hmarg : |xC| ≤ FloatFormat.bf16.maxFinite := by
-      have h4 : 4 * (2 : 𝕜) ^ (88 : ℕ) + 64 ≤ 2 ^ (127 : ℕ) := by norm_num
+      have h4 : 4 * (2 : 𝕜) ^ (89 : ℕ) + 128 ≤ 2 ^ (127 : ℕ) := by norm_num
       have h5 : (FTy.bf16.fmt.maxFinite : 𝕜) = FloatFormat.bf16.maxFinite := rfl
       linarith
     obtain ⟨hb, hhb⟩ := hwFit_some_of_abs_le (𝕜 := 𝕜) .bf16 false (z := xC) hmarg
@@ -521,10 +517,10 @@ open Sol.Tc.GemmLaunchE Sol.Tc.GemmInstrE Sol.Tc.GemmGridE PtxSem.Symbolic.GridS
 open PtxSem.Symbolic.Reconstruct.GridBridge
 
 omit [Spec.Transcendental 𝕜] in
-/-- The magnitudes of the 256 products of C's element at batch `b`, row `R`, column `Cc`. -/
+/-- The magnitudes of the (64 * nT) products of C's element at batch `b`, row `R`, column `Cc`. -/
 def SE (M₀ : Mem 𝕜) (M N pA pB b R Cc : Nat) : 𝕜 :=
-  ((List.range 256).map fun k => |bfR M₀ (pA + 2 * (256 * (M * b + R) + k)) *
-    bfR M₀ (pB + 2 * (256 * (N * b + Cc) + k))|).sum
+  ((List.range (64 * nT)).map fun k => |bfR M₀ (pA + 2 * ((64 * nT) * (M * b + R) + k)) *
+    bfR M₀ (pB + 2 * ((64 * nT) * (N * b + Cc) + k))|).sum
 
 variable (hF : LaunchE L M N pA pB pC)
 include hF
@@ -532,7 +528,7 @@ include hF
 theorem aval_at (c : Fin L.nctaid.size) (r k : Nat) :
     Aval (aOf L c) M₀ (aBase (aOf L c)) r k =
       if 64 * (L.nctaid.pos c.val).x + r < M then
-        bfR M₀ (pA + 2 * (256 * (M * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).x + r)) + k))
+        bfR M₀ (pA + 2 * ((64 * nT) * (M * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).x + r)) + k))
       else 0 := by
   have h4 := eval_a4 hF c
   have hm := eval_mP hF c
@@ -540,15 +536,15 @@ theorem aval_at (c : Fin L.nctaid.size) (r k : Nat) :
   have hx0 : aOf L c 0 = (L.nctaid.pos c.val).x := rfl
   have hz7 : aOf L c 7 = (L.nctaid.pos c.val).z := rfl
   simp only [Sol.Tc.Poly.eval_atom] at h4
-  have hAB : (aBase (aOf L c) : ℤ) = pA + 32768 * (L.nctaid.pos c.val).x + 512 * M * (L.nctaid.pos c.val).z := by
+  have hAB : (aBase (aOf L c) : ℤ) = pA + (8192 * nT) * (L.nctaid.pos c.val).x + (128 * nT) * M * (L.nctaid.pos c.val).z := by
     unfold aBase baseAP
     simp only [Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_atom, hm,
       hx0, hz7]
-    have : (0 : ℤ) ≤ 512 * ((M : ℤ) * (L.nctaid.pos c.val).z) := by positivity
-    rw [Int.toNat_of_nonneg (by omega)]
+    have : (0 : ℤ) ≤ (128 * nT) * ((M : ℤ) * (L.nctaid.pos c.val).z) := by positivity
+    rw [Int.toNat_of_nonneg (by rw [h4]; push_cast; positivity)]
     linarith
-  have e1 : aBase (aOf L c) + 2 * (256 * r + k) =
-      pA + 2 * (256 * (M * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).x + r)) + k) := by
+  have e1 : aBase (aOf L c) + 2 * ((64 * nT) * r + k) =
+      pA + 2 * ((64 * nT) * (M * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).x + r)) + k) := by
     zify; rw [hAB]; ring
   simp only [Aval, hm, hx0, e1]
   by_cases h : 64 * (L.nctaid.pos c.val).x + r < M
@@ -558,7 +554,7 @@ theorem aval_at (c : Fin L.nctaid.size) (r k : Nat) :
 theorem bval_at (c : Fin L.nctaid.size) (cc k : Nat) :
     Bval (aOf L c) M₀ (bBase (aOf L c)) cc k =
       if 64 * (L.nctaid.pos c.val).y + cc < N then
-        bfR M₀ (pB + 2 * (256 * (N * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).y + cc)) + k))
+        bfR M₀ (pB + 2 * ((64 * nT) * (N * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).y + cc)) + k))
       else 0 := by
   have h5 := eval_a5 hF c
   have hn := eval_nP hF c
@@ -566,15 +562,15 @@ theorem bval_at (c : Fin L.nctaid.size) (cc k : Nat) :
   have hy0 : aOf L c 1 = (L.nctaid.pos c.val).y := rfl
   have hz7 : aOf L c 7 = (L.nctaid.pos c.val).z := rfl
   simp only [Sol.Tc.Poly.eval_atom] at h5
-  have hBB : (bBase (aOf L c) : ℤ) = pB + 32768 * (L.nctaid.pos c.val).y + 512 * N * (L.nctaid.pos c.val).z := by
+  have hBB : (bBase (aOf L c) : ℤ) = pB + (8192 * nT) * (L.nctaid.pos c.val).y + (128 * nT) * N * (L.nctaid.pos c.val).z := by
     unfold bBase baseBP
     simp only [Sol.Tc.Poly.eval_add, Sol.Tc.Poly.eval_scale, Sol.Tc.Poly.eval_mul, Sol.Tc.Poly.eval_atom, hn,
       hy0, hz7]
-    have : (0 : ℤ) ≤ 512 * ((N : ℤ) * (L.nctaid.pos c.val).z) := by positivity
-    rw [Int.toNat_of_nonneg (by omega)]
+    have : (0 : ℤ) ≤ (128 * nT) * ((N : ℤ) * (L.nctaid.pos c.val).z) := by positivity
+    rw [Int.toNat_of_nonneg (by rw [h5]; push_cast; positivity)]
     linarith
-  have e2 : bBase (aOf L c) + 2 * (256 * cc + k) =
-      pB + 2 * (256 * (N * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).y + cc)) + k) := by
+  have e2 : bBase (aOf L c) + 2 * ((64 * nT) * cc + k) =
+      pB + 2 * ((64 * nT) * (N * (L.nctaid.pos c.val).z + (64 * (L.nctaid.pos c.val).y + cc)) + k) := by
     zify; rw [hBB]; ring
   simp only [Bval, hn, hy0, e2]
   by_cases h : 64 * (L.nctaid.pos c.val).y + cc < N
@@ -588,8 +584,8 @@ theorem Stile_eqE (c : Fin L.nctaid.size) {r cc : Nat} (hR : 64 * (L.nctaid.pos 
   simp only [Stile, SE, aval_at hF c, bval_at hF c, if_pos hR, if_pos hC]
 
 theorem tileA_le (c : Fin L.nctaid.size) {amax : 𝕜} (ham0 : 0 ≤ amax)
-    (hAg : ∀ R k, R < M * L.nctaid.z → k < 256 → |bfR M₀ (pA + 2 * (256 * R + k))| ≤ amax) :
-    ∀ r k, r < 64 → k < 256 → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax := by
+    (hAg : ∀ R k, R < M * L.nctaid.z → k < (64 * nT) → |bfR M₀ (pA + 2 * ((64 * nT) * R + k))| ≤ amax) :
+    ∀ r k, r < 64 → k < (64 * nT) → |Aval (aOf L c) M₀ (aBase (aOf L c)) r k| ≤ amax := by
   intro r k _ hk
   rw [aval_at hF c]
   split_ifs with h
@@ -602,8 +598,8 @@ theorem tileA_le (c : Fin L.nctaid.size) {amax : 𝕜} (ham0 : 0 ≤ amax)
   · simpa using ham0
 
 theorem tileB_le (c : Fin L.nctaid.size) {amax : 𝕜} (ham0 : 0 ≤ amax)
-    (hBg : ∀ R k, R < N * L.nctaid.z → k < 256 → |bfR M₀ (pB + 2 * (256 * R + k))| ≤ amax) :
-    ∀ cc k, cc < 64 → k < 256 → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax := by
+    (hBg : ∀ R k, R < N * L.nctaid.z → k < (64 * nT) → |bfR M₀ (pB + 2 * ((64 * nT) * R + k))| ≤ amax) :
+    ∀ cc k, cc < 64 → k < (64 * nT) → |Bval (aOf L c) M₀ (bBase (aOf L c)) cc k| ≤ amax := by
   intro cc k _ hk
   rw [bval_at hF c]
   split_ifs with h
@@ -616,7 +612,7 @@ theorem tileB_le (c : Fin L.nctaid.size) {amax : 𝕜} (ham0 : 0 ≤ amax)
   · simpa using ham0
 
 omit hF in
-/-- **The GEMM within a float tolerance, on any `M × N` (`N` a multiple of 8), `K = 256`.** For every
+/-- **The GEMM within a float tolerance, on any `M × N` (`N` a multiple of 8), `K = (64 * nT)`.** For every
 batched launch with partial edge tiles (`LaunchE`), every output write that runs, of every thread of
 every CTA, taken as the hardware computes it, is at C's cell of batch `b`, row `R < M`, columns `Cc`,
 `Cc + 1 < N`, and holds bf16 values `h0`, `h1` with `|h0 - CvalE b R Cc| ≤ tolT amax (SE b R Cc) (CvalE b R Cc)`,
@@ -624,10 +620,10 @@ where `SE b R Cc = Σ_k |A_b[R][k] · B_b[Cc][k]|` and `tolT ≈ 2^-8 |C| + 1.6�
 follows `MmaBf16` (MMA-Sim's tensor-core accumulation or the sm_120 variant measured on an RTX 5060 Ti;
 an assumption about the GPU beyond the PTX ISA), each `add.f32` and the `cvt` to bf16 round to
 nearest. Hypotheses: every element of A and B at most `amax ≤ 2^40` in magnitude. -/
-theorem gemm_tolE (hF : LaunchE L M N pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
+theorem gemm_tolE_all (hF : LaunchE L M N pA pB pC) (U : Unspecified 𝕜) (htc : MmaBf16 U) (amax : 𝕜)
     (ham0 : 0 ≤ amax) (ham : amax ≤ 2 ^ (40 : ℕ))
-    (hAg : ∀ R k, R < M * L.nctaid.z → k < 256 → |bfR M₀ (pA + 2 * (256 * R + k))| ≤ amax)
-    (hBg : ∀ R k, R < N * L.nctaid.z → k < 256 → |bfR M₀ (pB + 2 * (256 * R + k))| ≤ amax)
+    (hAg : ∀ R k, R < M * L.nctaid.z → k < (64 * nT) → |bfR M₀ (pA + 2 * ((64 * nT) * R + k))| ≤ amax)
+    (hBg : ∀ R k, R < N * L.nctaid.z → k < (64 * nT) → |bfR M₀ (pB + 2 * ((64 * nT) * R + k))| ≤ amax)
     (c : Fin L.nctaid.size) (i : Fin 128) {sw : SymGlobalWrite} (hsw : sw ∈ W_all (mvL L c) i)
     {a : Nat} (hr : sw.RunsAt (envV L M₀ c i) M₀ a) :
     ∃ r cc : Nat, r < 64 ∧ cc + 1 < 64 ∧ cc % 2 = 0 ∧

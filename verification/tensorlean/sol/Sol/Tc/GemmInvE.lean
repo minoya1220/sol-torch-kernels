@@ -28,38 +28,16 @@ namespace Sol.Tc.GemmInvE
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmPosE
 open Sol.Tc.GemmPosG (Kd kdOf instrAt instrAt_of_mem stmtTagIsSeq)
-open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart trCollB trCollOK_of collsOK collsOK_ok body_tag ph cm lw keyOf Latest
-  bid0 ph7OK ph7OK_ok ph7 lateOK lateOK_ok)
+open Sol.Tc.GemmInvG (barsL cmsL waitsL cpaPos epiStart trCollB trCollOK_of collsOK collsOK_ok body_tag ph cm lw keyOf Latest bid0 ph7OK ph7 lateOK)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le lateOK_ok ph7OK_ok)
+open ChecksE
+open scoped Sol.Tc.GemmRunG
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 /-! ## The places of each kind -/
-
-/-- The places check against the kernel-checked table. -/
-def placesOK : Bool :=
-  (List.range kE).all fun k =>
-    let kd := kdAt 0 k
-    (decide (kd = .bar) == barsL.contains k) &&
-    (decide (kd = .commit) == cmsL.contains k) &&
-    (decide (kd = .cpa) == cpaPos.contains k) &&
-    (match kd with
-      | .wait m => waitsL.contains (k, m)
-      | _ => !(waitsL.map (·.1)).contains k) &&
-    (decide (kd = .stsh) == decide (epiStart ≤ k ∧ k ≤ 3070 ∧ k % 2 = 0)) &&
-    (k < epiStart || !(decide (kd = .stvsh)))
-
-set_option maxRecDepth 100000 in
-theorem placesOK_ok : placesOK = true := by decide +kernel
-
-/-- The tails' places: no barrier, commit, copy, wait or shared store; each choice's tail
-starts at the shared trace's end. -/
-def tailsOK : Bool :=
-  (List.range 16).all fun m => (List.range (lenV m)).all fun j =>
-    let kd := kdAt m (kE + j)
-    !(decide (kd = .bar) || decide (kd = .commit) || decide (kd = .cpa) || decide (kd = .stsh) ||
-      decide (kd = .stvsh) || (match kd with | .wait _ => true | _ => false))
-
-set_option maxRecDepth 100000 in
-theorem tailsOK_ok : tailsOK = true := by decide +kernel
 
 /-- Place `k` of choice `m`'s trace, before the tail: the shared table's. -/
 theorem tabAt_pre (m : Nat) {k : Nat} (hk : k < kE) : tabAt m k = tabAt 0 k := by
@@ -84,9 +62,9 @@ theorem kdAt0_stsh_lt {q : Nat} (hq : kdAt 0 q = .stsh) : q < kE := by
     simp [kdAt, tabAt, hn] at hq
 
 /-- Every choice's trace ends by place 3,276 (the full-tile trace's end). -/
-theorem endV_le {m : Nat} (hm : m < 16) : endV m ≤ 3276 := by
-  have : ∀ m, m < 16 → lenV m ≤ 77 := by decide
-  have := this m hm; simp only [endV, kE]; omega
+theorem endV_le {m : Nat} (hm : m < 16) : endV m ≤ nEnd := by
+  have := lenV_le
+  have := this m hm; simp only [endV]; omega
 
 /-- The places of each kind, at every place of every choice's trace. -/
 theorem places_at {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) :
@@ -97,7 +75,7 @@ theorem places_at {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) :
     (match kd with
       | .wait n => waitsL.contains (k, n)
       | _ => !(waitsL.map (·.1)).contains k) = true ∧
-    (decide (kd = .stsh) == decide (epiStart ≤ k ∧ k ≤ 3070 ∧ k % 2 = 0)) = true ∧
+    (decide (kd = .stsh) == decide (epiStart ≤ k ∧ k ≤ (578 * nT + 758) ∧ k % 2 = 0)) = true ∧
     (k < epiStart || !(decide (kd = .stvsh))) = true := by
   intro kd
   by_cases hkE : k < kE
@@ -110,13 +88,22 @@ theorem places_at {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) :
     rw [show kE + (k - kE) = k by omega] at ht
     have hkd : kd = kdAt m k := rfl
     rw [← hkd] at ht
-    replace hkE : 3199 ≤ k := by simp only [kE] at hkE; omega
-    have hnb : ¬ k ∈ barsL := by intro h; simp [barsL] at h; omega
-    have hnc : ¬ k ∈ cmsL := by intro h; simp [cmsL] at h; omega
-    have hnp : ¬ k ∈ cpaPos := by intro h; simp [cpaPos] at h; omega
-    have hnw : ¬ k ∈ waitsL.map (·.1) := by intro h; simp [waitsL] at h; omega
-    have hnw' : ∀ n, ¬ (k, n) ∈ waitsL := by intro n h; simp [waitsL] at h; omega
-    have hep : ¬ (epiStart ≤ k ∧ k ≤ 3070 ∧ k % 2 = 0) := by simp only [epiStart]; omega
+    replace hkE : kE ≤ k := by omega
+    have hnb : ¬ k ∈ barsL := by
+      intro h; have := Checks.bars_mem k h
+      have := (Checks.bars_at (ph k) this.2.1).2.2.1; omega
+    have hnc : ¬ k ∈ cmsL := by
+      intro h; simp only [cmsL, List.mem_append, List.mem_cons, List.mem_map, List.mem_range, List.not_mem_nil, or_false] at h
+      rcases h with (h | ⟨a, ha, h⟩) | h <;> omega
+    have hnp : ¬ k ∈ cpaPos := by
+      intro h; simp only [cpaPos, List.mem_append, List.mem_flatMap, List.mem_cons, List.mem_map, List.mem_range, List.not_mem_nil, or_false] at h
+      rcases h with h | ⟨a, ha, b, hb, h⟩ <;> omega
+    have hnw' : ∀ n, ¬ (k, n) ∈ waitsL := by
+      intro n h; simp only [waitsL, List.mem_append, List.mem_cons, List.mem_map, List.mem_range, List.not_mem_nil, or_false, Prod.mk.injEq] at h
+      rcases h with (h | ⟨a, ha, h⟩) | h <;> omega
+    have hnw : ¬ k ∈ waitsL.map (·.1) := by
+      intro h; obtain ⟨⟨a, n⟩, ha, rfl⟩ := List.mem_map.mp h; exact hnw' n ha
+    have hep : ¬ (epiStart ≤ k ∧ k ≤ (578 * nT + 758) ∧ k % 2 = 0) := by simp only [epiStart]; omega
     have hep' : ¬ k < epiStart := by simp only [epiStart]; omega
     rcases kd with _ | _ | _ | n | _ | _ | _ | _ | _ | _ <;> simp_all <;> omega
 
@@ -137,8 +124,8 @@ def AtPos (i : Fin 128) (k : Nat) (st : SThread 𝕜) : Prop :=
 /-- Where a thread stands in phase `p` (after `p` barriers): between barriers `p - 1` and `p`, or
 arrived at barrier `p` and waiting there. -/
 def Stand (p k : Nat) (st : Status) : Prop :=
-  (ph k = p ∧ (p < 8 → k ≤ barsL.getD p 0) ∧ (st = .running ∨ (kE ≤ k ∧ st = .exited))) ∨
-  (p < 8 ∧ k = barsL.getD p 0 + 1 ∧ st = .atBar bid0)
+  (ph k = p ∧ (p < (nT + 4) → k ≤ barsL.getD p 0) ∧ (st = .running ∨ (kE ≤ k ∧ st = .exited))) ∨
+  (p < (nT + 4) ∧ k = barsL.getD p 0 + 1 ∧ st = .atBar bid0)
 
 /-- The copy that thread `o` issued at place `q`, as it stands when the thread is at place `k`:
 committed once a commit lies between, in group `cm q` plus the thread's offset. -/
@@ -175,7 +162,7 @@ structure GInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) (ks : Fin 
   pos : ∀ i, AtPos L envV M₀ W_all mv i (ks i) (ths i)
   le : ∀ i, ks i ≤ endV (mv i)
   grp : ∀ i, (ths i).th.cpGroups = cm (ks i) + δ i
-  ple : p ≤ 8
+  ple : p ≤ (nT + 4)
   stand : ∀ i, Stand p (ks i) (ths i).th.status
   bars0 : (loc.bars (0, bid0)).count = none ∧ ∀ w, w ∈ (loc.bars (0, bid0)).warps ↔
     (w < 4 ∧ ∀ i : Fin 128, i.val / 32 = w → (ths i).th.status = .atBar bid0)
@@ -194,7 +181,7 @@ def PInv (ths : Fin 128 → SThread 𝕜) (loc : CTALocal 𝕜) : Prop :=
 theorem init_cta (hmv : ∀ i, mv i < 16) (ths : Fin 128 → SThread 𝕜) (h : ∀ i, (ths i).cont = [body] ∧ (ths i).th.status = .running) :
     PInv L envV M₀ W_all src dst szs mv ths { shared := Mem.empty, mbar := fun _ => none } := by
   refine ⟨fun _ => 0, fun i => (ths i).th.cpGroups, 0, ⟨hmv, fun i => .inl ⟨rfl, (h i).1⟩, fun _ => Nat.zero_le _,
-    fun i => by simp [cm, cmsL], by decide, fun i => .inl ⟨by decide, fun _ => by decide, .inl (h i).2⟩,
+    fun i => by simp [cm], Nat.zero_le _, fun i => .inl ⟨by simp [ph], fun _ => Nat.zero_le _, .inl (h i).2⟩,
     ⟨rfl, fun w => ?_⟩, fun _ _ => rfl, fun op hop => by simp at hop, fun _ o q _ hq => absurd hq (by omega),
     fun o q _ hq => absurd hq (by omega)⟩⟩
   simp only [List.not_mem_nil, false_iff, not_and]
@@ -255,25 +242,25 @@ theorem stsh_ge {q : Nat} (hq : q < kE) (h : kdAt 0 q = .stsh) : epiStart ≤ q 
 /-- Once a thread has made an epilogue store, every thread is in phase 7 or later. -/
 theorem epi_late {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
     (hG : GInv L envV M₀ W_all src dst szs mv ths loc ks δ p) {o : Fin 128} {q : Nat} (hq : kdAt 0 q = .stsh)
-    (hqk : q < ks o) : ∀ j, 3013 ≤ ks j := by
+    (hqk : q < ks o) : ∀ j, (578 * nT + 701) ≤ ks j := by
   have hko := le_trans (hG.le o) (endV_le (hG.var o))
   have hq3 : epiStart ≤ q := by
     by_contra hlt
-    exact hlt (stsh_ge (by simp only [epiStart] at hlt; simp only [kE]; omega) hq)
+    exact hlt (stsh_ge (by simp only [epiStart] at hlt; omega) hq)
   simp only [epiStart] at hq3
-  have hp7 : 7 ≤ p := by
+  have hp7 : (nT + 3) ≤ p := by
     rcases hG.stand o with ⟨hph, -, -⟩ | ⟨hp8, hk, -⟩
     · rw [← hph]; exact (ph7 (by omega)).mpr (by omega)
-    · interval_cases p <;> simp [barsL] at hk <;> omega
+    · exact (Checks.bars_late p hp8).mp (by omega)
   intro j
   have hkj := le_trans (hG.le j) (endV_le (hG.var j))
   rcases hG.stand j with ⟨hph, -, -⟩ | ⟨hp8, hk, -⟩
   · exact (ph7 (by omega)).mp (by omega)
-  · interval_cases p <;> simp [barsL] at hk <;> omega
+  · have := (Checks.bars_late p hp8).mpr hp7; omega
 
 /-- In phase 7 or later no copy is in flight. -/
 theorem infl_nil {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ : Fin 128 → Nat} {p : Nat}
-    (hG : GInv L envV M₀ W_all src dst szs mv ths loc ks δ p) (hl : ∀ j, 3013 ≤ ks j) : loc.inflight = [] := by
+    (hG : GInv L envV M₀ W_all src dst szs mv ths loc ks δ p) (hl : ∀ j, (578 * nT + 701) ≤ ks j) : loc.inflight = [] := by
   rcases hinf : loc.inflight with _ | ⟨op, rest⟩
   · rfl
   · exfalso
@@ -282,8 +269,8 @@ theorem infl_nil {ths : Fin 128 → SThread 𝕜} {loc : CTALocal 𝕜} {ks δ :
     simp only [lateOK, Bool.and_eq_true, List.all_eq_true, List.mem_range, beq_iff_eq,
       decide_eq_true_eq] at hok
     have hko := le_trans (hG.le o) (endV_le (hG.var o))
-    obtain ⟨hc, hw⟩ := hok.1 (ks o - 3013) (by have := hl o; omega)
-    rw [show 3013 + (ks o - 3013) = ks o by have := hl o; omega] at hc hw
+    obtain ⟨hc, hw⟩ := hok.1 (ks o - (578 * nT + 701)) (by have := hl o; omega)
+    rw [show (578 * nT + 701) + (ks o - (578 * nT + 701)) = ks o by have := hl o; omega] at hc hw
     have hq6 := hok.2 q hq
     have := hlw (by omega)
     omega

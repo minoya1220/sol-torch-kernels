@@ -1,17 +1,64 @@
 import Sol.Tc.GemmRun
 import Sol.Tc.PolyEval
+import Sol.Tc.CodedTrace
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.PureCert Sol.Tc.SymTc
 
 /-! # The GEMM body on a symbolic launch: CTA index and problem shape as symbols
 
-As `Sol.Tc.GemmRun`, but the launch is any grid of full 64x64 tiles with `K = 256`, raster 1 and one
+As `Sol.Tc.GemmRun`, but the launch is any grid of full 64x64 tiles with `K = 64 nT`, raster 1 and one
 batch: the CTA index `(cx, cy)`, the tile counts `M = 64 (cx + 1 + dm)`, `N = 64 (cy + 1 + dn)` and
 the three tensors' 16-byte-aligned base addresses are symbols (`Sol.Tc.Poly`). The register map
 `rmG` replaces a term by its polynomial (rebuilt as a term) where every lane gives the same one,
 and branch decisions `decAllG` come from the polynomial's constant value. -/
 
 namespace Sol.Tc.GemmRunG
-open Sol.Tc.Gemm Sol.Tc.GemmRun Sol.Tc.Poly
+open Sol.Tc.Gemm Sol.Tc.Poly
+open Sol.Tc.GemmRun hiding KK
+
+/-- The tables of one recording run: shuffle, `ldmatrix`, `mma`, `cp.async`, shared loads and stores. -/
+abbrev TablesL := List (Nat × SymTerm) × List ((Nat × Nat) × SymTerm) ×
+  List ((Nat × Nat) × List SymTerm × List SymTerm × List SymTerm) ×
+  List ((Nat × Nat) × SymTerm × SymTerm × Int) × List (Nat × SymTerm) × List (Nat × SymTerm × SymTerm)
+/-- What a place runs (`ginfo`). -/
+abbrev InfoL := (Nat × Nat) × List Frame × Option Int × Option Int
+
+/-- What the proofs are given for one K: `nT = K / 64` k-tiles, K, and literals recorded from one run of the
+trace. The checks in `GemmChecksG` tie each literal to the trace. -/
+class GK where
+  nT : Nat
+  KK : Int
+  /-- A bound on the height of an output's add tree. -/
+  nH : Nat
+  recLG : TablesL
+  /-- The trace's states at steps 0, 200, 400, ... -/
+  cksG : List CSt
+  /-- The trace's last state. -/
+  cEndLG : CSt
+  /-- What each place runs (`ginfo`), by stretches of 200. -/
+  tabsG : List (List InfoL)
+  /-- The places of the `ldmatrix` and of the `mma`. -/
+  ldmPosL : List Nat
+  mmaPosL : List Nat
+  /-- The copy that wrote each row an `ldmatrix` reads, by place index and thread: `64 thread + copy`. -/
+  ldTab : List (List Nat)
+  /-- The writer of each load element, `16 * thread + store`, at `(32 * t + 4 * load + j)`. -/
+  wrT : List Nat
+  /-- The copies' and the `ldmatrix` places' keys, and the copies' global sources by tile and offset. -/
+  cpaKeyL : List (Nat × Nat)
+  ldKeyL : List (Nat × Nat)
+  srcLT : List (List (Bool × Nat))
+  /-- The blocks' rows by key index and warp. -/
+  rowTG : List (List (Nat × Nat × Nat))
+  wrT2G : List (List Nat)
+  /-- The 16 output writes. -/
+  wrLitG : List (SymTerm × SymTerm)
+
+export GK (nT KK nH recLG cksG cEndLG tabsG ldmPosL mmaPosL ldTab wrT cpaKeyL ldKeyL srcLT rowTG wrT2G wrLitG)
+
+/-- The number of steps of the trace. -/
+scoped notation "nEnd" => (578 * GK.nT + 964)
+
+variable [GK]
 
 /-- The symbols: 0 `cx`, 1 `cy`, 2 `dm`, 3 `dn`, 4 `pA / 16`, 5 `pB / 16`, 6 `pC / 16`, 7 `cz` (the
 batch), 8 `dz` (the batches after it). -/
@@ -170,7 +217,6 @@ def run (pr : PureRegs) : Stmt → M PureExecResult
     | none => throw s!"ite undecided at {(sitesOf s₁).head?}"
   | .doWhile b c => loopR (fun p => run p b) (fun p => decOfG 0 (p.guard c)) 64 pr
 
-
 def resG : Except String (PureExecResult × Rec) := (run initPureRegs0 body).run ({} : Rec)
 
 def recG : Rec := match resG with | .ok (_, rc) => rc | .error _ => {}
@@ -180,7 +226,5 @@ def decAllG (g : SymTerm) : Option Bool :=
   | some b => if lanes.all (fun j => decOfG j g == some b) then some b else none
   | none => none
 
-def chkG : Option PureExecResult :=
-  pathExecT 64 (D recG) recG.T block ps rmG decAllG initPureRegs0 body
-
 end Sol.Tc.GemmRunG
+

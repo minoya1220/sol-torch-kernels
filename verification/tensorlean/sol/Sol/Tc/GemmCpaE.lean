@@ -13,11 +13,14 @@ open Sol.Tc.Poly PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal S
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.GemmAddrG (exec_cpa_inv symStmtT_cpa_inv occIs_uniq lookup_mem size_at)
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
-
-theorem cpaL_nil : cpaL = [] := by decide +kernel
 
 set_option maxRecDepth 100000 in
 theorem tcCaseS_cpa {defV : Var → Bool} {pr : PureRegs} {gi : GInstr} {r : PureExecResult}
@@ -151,9 +154,9 @@ theorem cpa_issue {a : Nat → Int} (ha : InB Bd a)
   obtain ⟨s, hSk, hcont, hr, hb, -, -⟩ := hT
   have hsc : s.cont = .instr gi :: rest := hcont ▸ hc
   obtain ⟨hkV, htab, hmem, -⟩ := head_info hm hSk hsc
-  obtain ⟨d, sA, n, ss, hgi⟩ := Sol.Tc.GemmCtaG.kd_cpa hkd
+  obtain ⟨d, sA, n, ss, hgi⟩ := Sol.Tc.GemmInvG.kd_cpa hkd
   have hg : gi.guard = none := by
-    have := List.all_eq_true.mp Sol.Tc.GemmThreadG.instrsOK_ok gi hmem
+    have := List.all_eq_true.mp Sol.Tc.GemmInvG.instrsOK_ok gi hmem
     simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at this
     exact this.1
   obtain ⟨rfl, o, rfl⟩ := size_at hmem hgi

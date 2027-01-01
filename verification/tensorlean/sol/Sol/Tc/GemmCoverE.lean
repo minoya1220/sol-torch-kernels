@@ -9,31 +9,10 @@ namespace Sol.Tc.GemmOutE
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmGridE
 open PtxSem.Symbolic.Reconstruct.PureCert
 open PtxSem.Symbolic.GridSoundVal (SymGlobalWrite)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le)
+open ChecksE
 
-/-- Where choice `m`'s tail records block `b`'s writes, when it takes branch `b`. -/
-def posT (m b : Nat) : Nat :=
-  ([[9, 32, 55, 75], [0, 24, 47, 67], [9, 0, 41, 61], [0, 0, 33, 53], [9, 32, 0, 61], [0, 24, 0, 53],
-    [9, 0, 0, 47], [0, 0, 0, 39], [9, 32, 55, 0], [0, 24, 47, 0], [9, 0, 41, 0], [0, 0, 33, 0],
-    [9, 32, 0, 0], [0, 24, 0, 0], [9, 0, 0, 0], [0, 0, 0, 0]].getD m []).getD b 0
-
-/-- The writes the tail step `j` of choice `m` records, by `tstep`. -/
-def wrAtT (m j : Nat) : Option (List SymGlobalWrite) :=
-  ((cstepN Sol.Tc.Gemm.body iex (decV m) j cEndLE).bind (cdecode Sol.Tc.Gemm.body)).bind fun s =>
-    (tstep iex (decV m) s).map (·.2.writes)
-
-/-- Two write lists, the same. -/
-def wsEq (l l' : List SymGlobalWrite) : Bool := l.length == l'.length && (List.zip l l').all fun (w, w') => wEq w w'
-
-def posOKE : Bool := (List.range 16).all fun m => (List.range 4).all fun b =>
-  (bv m).getD b true || match wrAtT m (posT m b) with
-    | some l => wsEq l (wb.getD b [])
-    | none => false
-
-set_option maxRecDepth 100000 in
-set_option maxHeartbeats 0 in
-theorem posOKE_ok : posOKE = true := by decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem coverOKE_ok : coverOKE = true := by decide +kernel
+variable [GK] [Checks] [GKE] [ChecksE]
 
 end Sol.Tc.GemmOutE

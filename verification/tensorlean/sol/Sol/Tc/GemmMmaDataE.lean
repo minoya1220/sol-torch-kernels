@@ -1,5 +1,5 @@
 import Sol.Tc.GemmLdmDataE
-import Sol.Tc.GemmMmaDataG
+import Sol.Tc.GemmDataG
 
 /-! # The `mma.sync` data fact
 
@@ -12,11 +12,15 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal Sol.Tc.SymTc 
   Sol.Tc.GemmInvE Sol.Tc.GemmAddrE
 open Sol.Tc.GemmInvG (cpaPos ph cm lw barsL keyOf epiStart Latest cmsL waitsL)
 open Sol.Tc.GemmPosG (Kd kdOf)
-open Sol.Tc.GemmAddrG (ldmPosL ldEnt ldAddr keyAt mmaPosL rowOp selVar isRow isZero mmaShapeOK_ok mmaSitePhOK_ok)
-open Sol.Tc.GemmEnvG (ofVal_zero elem_agree selVar_eval ldEnt_lt cpaPos_getD_mem realOf_coe ldIdx opTerm laneOf realOf
-  tcVar_p laneOf_warp laneOf_self mma_uniq occ_same)
+open Sol.Tc.GemmAddrG (ldEnt ldAddr keyAt rowOp selVar isRow isZero)
+open Sol.Tc.GemmEnvG (ofVal_zero elem_agree selVar_eval ldEnt_lt cpaPos_getD_mem realOf_coe ldIdx opTerm laneOf realOf tcVar_p laneOf_warp laneOf_self mma_uniq occ_same)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.Gemm (body flat)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le mmaShapeOK_ok mmaSitePhOK_ok)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -79,7 +83,7 @@ theorem envV_opAB (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN (aOf L c) 
       PtxSem.Semantics.Tc.elemOfCell .bf16 hi u = some (r : ExtReal 𝕜) := by
   have hj : j < 4 := by
     simp only [opTerm] at ht
-    have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem hl)
+    have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (mmaL_eq ▸ hl))
     simp only [Bool.and_eq_true, beq_iff_eq] at hc
     rcases hr with rfl | rfl
     · simp only [if_true] at ht; have := (List.getElem?_eq_some_iff.mp ht).1; omega
@@ -87,7 +91,7 @@ theorem envV_opAB (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN (aOf L c) 
       have := (List.getElem?_eq_some_iff.mp ht).1; omega
   rw [envV_mmaOp L M₀ c i s role j n (by omega) (by omega), hl, Option.bind_some, ht, Option.bind_some]
   have hrow : rowOp t = true := by
-    have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem hl)
+    have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (mmaL_eq ▸ hl))
     simp only [Bool.and_eq_true, List.all_eq_true] at hc
     simp only [opTerm] at ht
     rcases hr with rfl | rfl
@@ -112,7 +116,7 @@ theorem envV_opAB (hMb : ∀ o q cc, o < 128 → q ∈ cpaPos → szN (aOf L c) 
 theorem envV_opC (i : Fin 128) (s n j : Nat) {As Bs Cs : List SymTerm}
     (hl : mmaL.lookup (s, n) = some (As, Bs, Cs)) (hj : j < 4) :
     envV L M₀ c i (tcVar s 9 j n) = some (.int 0) := by
-  have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem hl)
+  have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (mmaL_eq ▸ hl))
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hc
   have hlen := hc.1.1.1.2
   have hjl : j < Cs.length := by omega
@@ -158,7 +162,7 @@ theorem mma_pos {m : Nat} (hm : m < 16) {k : Nat} (hk : k < endV m) (hd : kdAt m
     have := Sol.Tc.GemmBridgeE.tail_other hm (j := k - kE) (by simp only [endV] at hk; omega)
     rw [show kE + (k - kE) = k by omega, hd] at this
     cases this
-  refine ⟨hkE, Sol.Tc.GemmEnvG.mma_pos (by simp only [kE] at hkE; omega) ?_⟩
+  refine ⟨hkE, Sol.Tc.GemmEnvG.mma_pos (by omega) ?_⟩
   rw [← Sol.Tc.GemmBridgeE.kdAt_eq m hkE]; exact hd
 
 section Lane
@@ -281,7 +285,7 @@ theorem mma_data
   -- the operand lengths
   have hlen : a.length = 4 ∧ b.length = 2 ∧ cr.length = 4 := by
     obtain ⟨_, As, Bs, Cs, _, _, _, hl, hla, hlb, hlc, _⟩ := hops ⟨t₀, ht0⟩ rfl
-    have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem hl)
+    have hc := List.all_eq_true.mp mmaShapeOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (mmaL_eq ▸ hl))
     simp only [Bool.and_eq_true, beq_iff_eq] at hc
     exact ⟨by omega, by omega, by omega⟩
   set i₀ : Fin 128 := ⟨t₀, ht0⟩ with hi₀

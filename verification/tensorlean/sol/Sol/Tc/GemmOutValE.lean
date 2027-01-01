@@ -4,16 +4,19 @@ import Sol.Tc.GemmOutG
 /-! # The edge launch's output values
 
 Each output half is the bf16 of the exact sum of row `r` of the CTA's A tile against row `cc` of its
-B tile over the 256 columns, each element 0 past the matrix (`half_val`). As `GemmOutG`, on the
+B tile over the (64 * nT) columns, each element 0 past the matrix (`half_val`). As `GemmOutG`, on the
 edge launch's valuation. -/
 
 namespace Sol.Tc.GemmOutE
 open PtxSem.Semantics PtxSem.Symbolic Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmEnvE Sol.Tc.GemmFragE
-open Sol.Tc.GemmOutG (addTree leaves tree_eval leaves_prod tree_num pack_num stwTreesOK stwTreesOK_ok srcTree
-  leafRC cellOK ldVar valVars wrT2_get foldl_add_sum rowT_get kIdx mmaSites sum_flatMap' range256 perm16
-  srcTree_o ldVar_eq valVars_eq)
+open Sol.Tc.GemmOutG (addTree leaves tree_eval leaves_prod tree_num pack_num stwTreesOK srcTree leafRC cellOK ldVar valVars wrT2_get foldl_add_sum rowT_get kIdx mmaSites sum_flatMap' perm16 srcTree_o ldVar_eq valVars_eq)
 open PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.Poly (pev eval InB sub add scale mul atom const)
+open Sol.Tc.GemmRunG (GK nT ldmPosL mmaPosL ldTab cpaKeyL ldKeyL srcLT rowTG wrT)
+open Checks (nT_ge nT_le KK_eq nH_le range256 stwTreesOK_ok)
+open ChecksE
+
+variable [GK] [Checks] [GKE] [ChecksE]
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -24,14 +27,6 @@ def prodF (o : Fin 128) : Var → 𝕜
   | .warpValue s p 0 => Sol.Tc.mmaAcc (fragA L M₀ c o s (p / 256)) (fragB L M₀ c o s (p / 256))
       (fragC L M₀ c o s (p / 256)) (o.val % 32) (p / 16 % 16)
   | _ => 0
-
-theorem tree_envP (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
-    ∃ u, T.evalVal (envP L M₀ c o) M₀ = some u ∧
-      FP.scalar .f32 u = some ((((leaves T).map (prodF L M₀ c o)).sum : 𝕜) : ExtReal 𝕜) := by
-  apply tree_eval T hT
-  intro v hv
-  obtain ⟨s, p, rfl, hp⟩ := leaves_prod hT v hv
-  simp [envP, hp, prodF]
 
 theorem leafVals (o : Fin 128) {T : SymTerm} (hT : addTree T = true) :
     ∀ v ∈ leaves T, envP L M₀ c o v = some (.num .fp32 ((prodF L M₀ c o v : 𝕜) : ExtReal 𝕜)) := by
@@ -44,7 +39,7 @@ theorem stwV_eq (o : Fin 128) {site : Nat} {A T0 T1 : SymTerm}
     (hl : stwL.lookup site = some (A, .app2 (.pack .b64) T0 T1)) :
     stwV L M₀ c o site = some (.pair (.num .fp32 ((((leaves T0).map (prodF L M₀ c o)).sum : 𝕜) : ExtReal 𝕜))
       (.num .fp32 ((((leaves T1).map (prodF L M₀ c o)).sum : 𝕜) : ExtReal 𝕜))) := by
-  have hok := List.all_eq_true.mp stwTreesOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem hl)
+  have hok := List.all_eq_true.mp stwTreesOK_ok _ (Sol.Tc.GemmAddrG.lookup_mem (stwL_eq ▸ hl))
   simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at hok
   obtain ⟨⟨⟨h0, h1⟩, n0⟩, n1⟩ := hok
   simp only [stwV, hl, Option.bind_some, SymTerm.evalVal, Option.bind_eq_bind]
@@ -68,7 +63,7 @@ theorem load_val (i : Fin 128) {s m : Nat} (h1 : 749 ≤ s) (h2 : s < 757) (h3 :
     obtain ⟨rfl, rfl⟩ := hsrc
     simp only [epiV, show ¬ (2 = 3 ∧ m = 1) by omega, show ¬ (2 = 3 ∧ m = 0) by omega, show ¬ (2 = 2 ∧ m = 1) by omega,
       if_false, show (2 = 2 ∧ 2 ≤ m ∧ m < 6 ∧ 749 ≤ s ∧ s < 757) by omega, if_true, he']
-    rw [if_neg (by omega), if_pos (by simp), stwV_eq L M₀ c _ hl, Option.bind_some]
+    rw [if_neg (by omega), if_pos (by simp), stwV_eq L M₀ c _ (stwL_eq ▸ hl), Option.bind_some]
     have hh : (GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4 < 2 := by omega
     rcases Nat.lt_or_ge ((GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4) 1 with hh0 | hh1
     · have : (GemmEpiTabG.ldA i.val s + 4 * (m - 2)) % 8 / 4 = 0 := by omega
@@ -96,13 +91,13 @@ theorem leaf_prod (ha : InB Bd (aOf L c)) (o : Fin 128) {v : Var} {r cc ch : Nat
       obtain ⟨rfl, rfl, rfl⟩ := h
       obtain ⟨⟨As, Bs, Cs⟩, hl⟩ := Option.isSome_iff_exists.mp hsome
       simp only [prodF]
-      rw [prod_eq L M₀ c ha o hl hj, foldl_add_sum, zero_add, MmaShape.cAt_spec _ (by omega) _ hj]
+      rw [prod_eq L M₀ c ha o (mmaL_eq ▸ hl) hj, foldl_add_sum, zero_add, MmaShape.cAt_spec _ (by omega) _ hj]
   | _ => simp [leafRC] at h
 
-/-- The CTA's product: row `r` of its A tile against row `cc` of its B tile over all 256 columns,
+/-- The CTA's product: row `r` of its A tile against row `cc` of its B tile over all (64 * nT) columns,
 exactly. -/
 def CvalT (r cc : Nat) : 𝕜 :=
-  ((List.range 256).map fun k => Aval (aOf L c) M₀ (aBase (aOf L c)) r k * Bval (aOf L c) M₀ (bBase (aOf L c)) cc k).sum
+  ((List.range (64 * nT)).map fun k => Aval (aOf L c) M₀ (aBase (aOf L c)) r k * Bval (aOf L c) M₀ (bBase (aOf L c)) cc k).sum
 
 /-- An output column: its tree's sum is `Cval r cc`. -/
 theorem cell_sum (ha : InB Bd (aOf L c)) {t s m r cc : Nat} (h : cellOK t s m r cc = true) {o : Nat} {T : SymTerm}
@@ -124,7 +119,7 @@ theorem cell_sum (ha : InB Bd (aOf L c)) {t s m r cc : Nat} (h : cellOK t s m r 
     rw [leaf_prod L M₀ c ha ⟨o, ho⟩ hrc]
     simp [ch, G, hrc]
   rw [List.map_congr_left hpt, show (fun a => G (ch a)) = G ∘ ch from rfl, ← List.map_map]
-  have hperm : ((leaves T).map ch).Perm (List.range 16) :=
+  have hperm : ((leaves T).map ch).Perm (List.range (4 * nT)) :=
     perm16 (by simpa using hlen) (fun c' hc' => by simpa [ch] using hcnt c' (List.mem_range.mpr hc'))
   rw [(hperm.map G).sum_eq, CvalT, range256, List.map_flatMap, sum_flatMap']
   simp [G, List.map_map, Function.comp_def]
