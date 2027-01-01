@@ -1,4 +1,4 @@
-import Sol.TcAnyM.MmaDataT
+import Sol.Tc.GemmDefsG
 import Reconstruct.Numerics.TensorCore
 import Sol.Tc.MmaSm120
 import Reconstruct.Numerics.Core
@@ -15,10 +15,15 @@ about the GPU beyond the ISA. The GEMM's output takes three kinds of step:
   magnitudes and `tauM` absolute;
 - `add.f32` to nearest: `hw_add`, and over an add tree `tree_hw`, within `(1+u)^H` of the leaves'
   errors, `(1+u)^H - 1` of their magnitudes and `e32` per node;
-- the `cvt` to bf16 to nearest: `hw_cvt`. -/
+- the `cvt` to bf16 to nearest: `hw_cvt`.
 
-namespace Sol.TcAnyM.ErrB
+Nothing here depends on K or on the launch: the shared proofs (`GemmErrG`, `GemmErrE`) and the proof for K from 576 up
+(`TcAnyM/ErrChainT`) both use it. -/
+
+namespace Sol.Tc.MmaErr
 open PtxSem.Semantics PtxSem.Symbolic Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
+open Sol.Tc.GemmOutG (leaves)
+open Sol.Tc.GemmErrG (addTreeH nodes height)
 
 set_option linter.unusedSectionVars false
 
@@ -37,30 +42,15 @@ theorem hw_add (U : Unspecified 𝕜) (env : Var → Option (Val 𝕜)) (M : Mem
   simp only [flushVal, FP.bin, FP.add, FTy.fmt, Bool.false_eq_true, false_and, ↓reduceIte]
   simp only [Option.bind_some, hr, Option.map_some]
 
-def leaves : SymTerm → List Var
-  | .var v => [v]
-  | .app2 _ a b => leaves a ++ leaves b
-  | _ => []
-
-/-- An add tree of the kernel's epilogue: `add.f32` (to nearest, no `.ftz`) over 0 and `mma` products. -/
-def addTreeH : SymTerm → Bool
-  | .const 0 => true
-  | .var (.warpValue _ p 0) => p % 16 == 6
-  | .app2 (.fbin .add m .f32) a b => m == {} && addTreeH a && addTreeH b
-  | _ => false
-
-def nodes : SymTerm → Nat
-  | .app2 _ a b => nodes a + nodes b + 1
-  | _ => 0
-
-def height : SymTerm → Nat
-  | .app2 _ a b => max (height a) (height b) + 1
-  | _ => 0
-
 /-- f32's unit roundoff, to nearest. -/
 abbrev u32 : 𝕜 := roundUnit FloatFormat.fp32 none
 /-- f32's absolute rounding error near zero, to nearest. -/
 abbrev e32 : 𝕜 := fitEta FloatFormat.fp32 ({} : FMods)
+
+omit [IsStrictOrderedRing 𝕜] [Spec.Transcendental 𝕜] in
+theorem ofVal_zero : FP.ofVal (𝕜 := 𝕜) .fp32 (.int 0) = some ((0 : 𝕜) : ExtReal 𝕜) := by
+  simp [FP.ofVal, FP.ofBits, FloatBits.decode, FP.negInf, FP.posInf, Spec.Numerics.FloatFormat.fp32,
+    FloatBits.width]
 
 theorem u32_nonneg : (0 : 𝕜) ≤ u32 := by simp only [u32, roundUnit]; positivity
 theorem e32_nonneg : (0 : 𝕜) ≤ e32 := by simp only [e32, fitEta, roundEta]; positivity
@@ -83,7 +73,7 @@ theorem tree_hw (U : Unspecified 𝕜) {env : Var → Option (Val 𝕜)} {M : Me
     have hz : z = 0 := by
       unfold addTreeH at ht; split at ht <;> first | (rename_i he; cases he; rfl) | simp_all
     subst hz
-    refine ⟨.int 0, 0, rfl, Sol.TcAnyM.ThreadM.ofVal_zeroT, ?_, fun h => absurd h (by simp [nodes])⟩
+    refine ⟨.int 0, 0, rfl, ofVal_zero, ?_, fun h => absurd h (by simp [nodes])⟩
     simp [leaves, nodes]
   | var v =>
     intro _ _ hl _
@@ -294,4 +284,4 @@ theorem e32_le : (e32 : 𝕜) ≤ 1 := by
   simp only [e32, fitEta, roundEta, FloatFormat.p, FloatFormat.emin, FloatFormat.fp32]; norm_num
 theorem e16_le : (e16 : 𝕜) ≤ 1 := by
   simp only [e16, fitEta, roundEta, FloatFormat.p, FloatFormat.emin, FloatFormat.bf16]; norm_num
-end Sol.TcAnyM.ErrB
+end Sol.Tc.MmaErr

@@ -15,7 +15,8 @@ open Sol.Tc.GemmFragG (chunk RAf RBf boF keysOf op_info a_arith b_arith)
 open Sol.Tc.GemmEnvG (realOf laneOf tcVar_p)
 open Sol.Tc.GemmAddrG (lookup_mem)
 open Sol.Tc.GemmOutG (addTree leaves leafRC cellOK srcTree valVars ldVar valVars_eq ldVar_eq srcTree_o wrT2_get foldl_add_sum rowT_get kIdx mmaSites perm16 sum_flatMap' leaves_prod pack_num)
-open Sol.Tc.GemmErrG (addTreeH nodes height mma_leaf2 Etree tolT Etree_le sum_map_const' leaf_ch treesOK leafRowsOK hw_add u32 e32 u32_nonneg e32_nonneg tree_hw rhoM padM tauM MmaBf16 mma_err mma_leaf hw_cvt u16 e16 u32_eq rhoM_le maxF32_ge maxF16_ge tauM_le e32_le)
+open Sol.Tc.GemmErrG (addTreeH nodes height mma_leaf2 Etree tolT Etree_le sum_map_const' leaf_ch treesOK leafRowsOK)
+open Sol.Tc.MmaErr (hw_add u32 e32 u32_nonneg e32_nonneg tree_hw rhoM padM tauM MmaBf16 mma_err mma_leaf hw_cvt u16 e16 u32_eq rhoM_le maxF32_ge maxF16_ge tauM_le e32_le)
 open Sol.Tc.Poly (InB)
 open Sol.Tc.GemmEpiTabG PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 

@@ -264,74 +264,30 @@ Both apply on top of the async-reads patch, in that order, and the whole fork (`
   clustered; global memory's 16-bit loads fit 16 bits; each copy's source holds finite bf16 values;
   the trace simulation's facts `hinit`, `hinstr`, `hdec`, `hW`, `hWc`; and the read footprint `hR`.
 
-### The CTA obligation closed (2026-12-24)
+### From the CTA to the function (2026-12-24, one tile; now the shared proofs)
 
-`Sol.Tc.GemmInstr.gemmCtaFull` is `CTAAuxSound` for CTA `c` of the launch, with the valuation
-`envV`, the read footprint `R_env` and the write list `W_all`, and every fact of the trace
-simulation proved. Its only hypotheses are on the launch and the input memory:
+The first complete proof was for one launch: M = N = 64, K = 256, one CTA. Its last steps (`GemmFoot` to
+`GemmOut`) were removed on 2027-01-01, because `gemm_correct` at K = 256 now covers that launch and every other launch
+of full tiles. It asks for one fact more: that no cell straddles C's end, besides its start. The steps are the same in
+the shared files:
 
-- `FixedLaunch Lg`: one CTA of 128 threads, no clusters, and the parameter bytes that `pval`
-  names (the problem shape).
-- `hM16`: a 16-bit load from global memory gives a value that fits 16 bits.
-- `hMb`: each copy's source cells hold finite bf16 values.
-
-The pieces:
-
-- `GemmLaunch`: the fixed launch fits the kernel summary; the decoded constants, the register map
-  (`hce`) and the branch decisions (`hdec`) are sound.
 - `GemmIex`: each instruction's executor result has no `ite` guards, and has reads or store ranges
-  only at a `cp.async` or a `st.global.v`.
-- `GemmFoot`: each copy's 8 cells are its source plus `2c`, the source below `2^60`; the four
-  output stores' address terms are below `2^60` and their ranges at most 64 bytes (from the trace
-  state at chunk 16).
-- `GemmInstr`: the recorded shuffle, `ld.shared.v` and `st.shared` terms evaluate as `envV` says;
-  `envV` extends the grid valuation; every read of the trace lies in `R_env i`, thread `i`'s copy
-  source cells; then `hinstr` is `pathExecT_sound` with the footprint widened (`SymStmtT.mono_R`).
-  `hinit` comes from the initial registers, and `W_all` is the union of the trace's writes over its
-  3277 places.
+  only at a `cp.async` or a `st.global.v`. (The proof for K from 576 up uses this file.)
+- `GemmFootE`, `GemmInstrE`: each copy's 8 cells are its source plus `2c`; the recorded shuffle, `ld.shared.v` and
+  `st.shared` terms evaluate as the valuation says; every read of the trace is one of the thread's copy source
+  cells. Then the CTA obligation follows from `pathExecT_sound` with the footprint widened (`SymStmtT.mono_R`).
+- `GemmGridE`: after any finished run, each output write's 4-byte cell holds a value that agrees with the write's
+  symbolic value, and every cell outside the writes holds what it held at launch. Global writes come only from
+  `st.global.v`; the copies read A and B, so reads and writes are disjoint; two overlapping writes are the same cell.
+- `GemmFragE`: every `mma` fragment element is the global bf16 cell of the `ldmatrix` row it came from, and each `mma`
+  product is a row of A against a row of B over a 16-column k-chunk. Each `mma` site and occurrence covers one chunk,
+  so every chunk is used once. The last iteration's prefetch `ldmatrix` loads a stale chunk that no `mma` reads.
+- `GemmOutTabG`, `GemmOutE`: an add tree's value is its leaves' exact sum; each output column is a tree of one product
+  per k-chunk; the 16 output writes cover the tile's 2048 cells (`cover`).
 
-### The grid theorem (2026-12-24)
-
-`Sol.Tc.GemmGrid.gemm_grid` is `sgrid_finished_finalMem_sound_of_noClc` for the launch: after any
-finished run from launch, global memory's cells are disjoint, each output write's 4-byte cell holds
-a value that agrees with the write's symbolic value under `envV`, and every cell outside the writes
-holds what it held at launch. Beyond `gemmCtaFull`'s hypotheses it assumes of the input memory
-that its cells are disjoint and at most 8 bytes (`CellsDisjoint`, `CellsLe8`) and that no cell
-straddles the C tile's start `cB`.
-
-- Global writes come only from `st.global.v` (the executor's cases, and no scalar `st.global` in the
-  body), which run only at places 3208, 3231, 3254 and 3274.
-- A kernel check on the trace state at chunk 16 (about 30 s) gives those places' 16 writes per
-  thread: 32-bit, unguarded, tid-only addresses, each 4-aligned in `[cB, cB + 8192)`, all 2048
-  distinct.
-- The copies read `[aB, cB)`, so reads and writes are disjoint, and two overlapping writes are the
-  same cell.
-
-### The function (2026-12-24)
-
-`Sol.Tc.GemmOut.gemm_correct`: after any finished run from launch, the 4-byte C cell at row `r`,
-columns `cc` and `cc + 1` (`cc` even) holds exactly the pair of bf16 values `Cval r cc` and
-`Cval r (cc + 1)`, where `Cval r cc = Σ_{k<256} A[r][k] · B[cc][k]` over the global bf16 values of
-A and B. So the kernel computes `C = A·Bᵀ` for the 64×64 tile with `K = 256`. Hypotheses: those of
-`gemm_grid`.
-
-This is correctness in TensorLean's exact arithmetic: `mma.sync`, `add.f32` and the
-`cvt` to bf16 are all modelled without rounding ("rounding belongs to its error analysis"). It
-pins down which products are summed and where each sum lands; the rounding error is
-`gemm_tol`'s (below).
-
-- `GemmFrag`: every `mma` fragment element is the global bf16 cell of the `ldmatrix` row it came
-  from (tables of the copies' sources and the rows' addresses, about 90 s and 10 GB: build alone);
-  each `mma` product is row `RA + r` of A against row `RB + c + 8 bo` of B over its 16-column
-  k-chunk. Each `mma` site and occurrence covers k-chunk `4 n + p` (`p` its place in the loop
-  body), so the 16 chunks of 0..255 are each used once. The last iteration's prefetch `ldmatrix`
-  loads a stale chunk that no `mma` reads.
-- `GemmOutTab`: an add tree's value is its leaves' exact sum; the 16 output writes (`wrLit`); the
-  check that each output column is a tree of 16 products of row `r` of A against row `c` of B, one
-  per k-chunk, run in `GemmOutP0` to `GemmOutP7` (about 40 s each; build one at a time).
-- `GemmCover`: the steps at the output places record exactly those writes, and their 2048
-  addresses are the C tile's 2048 cells.
-- `GemmOut`: each write's value (`out_val`), coverage (`cover`), and `gemm_correct`.
+This is correctness in TensorLean's exact arithmetic: `mma.sync`, `add.f32` and the `cvt` to bf16 are all modelled
+without rounding. It pins down which products are summed and where each sum lands; the rounding error is `gemm_tol`'s
+(below).
 
 ### Every launch of full tiles, with batches (2026-12-25)
 

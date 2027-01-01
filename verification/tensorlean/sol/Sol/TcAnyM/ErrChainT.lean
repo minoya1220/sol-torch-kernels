@@ -1,5 +1,5 @@
 import Sol.TcAnyM.OutValT
-import Sol.TcAnyM.ErrBaseT
+import Sol.Tc.MmaErr
 
 /-! # A stored chain on the hardware, for `K = 64 T`
 
@@ -14,9 +14,9 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.GridBridge
 open Sol.Tc.SymTc Sol.TcKS.GemmRunG Sol.Tc.Poly
 open Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
-open Sol.TcAnyM.ErrB (u32 e32 rhoM tauM padM MmaBf16 mma_leaf mma_err tree_hw addTreeH nodes height
-  u32_nonneg e32_nonneg rhoM_le tauM_le maxF32_ge e32_le u32_eq)
-open Sol.TcAnyM.ErrB (leaves)
+open Sol.Tc.MmaErr (u32 e32 rhoM tauM padM MmaBf16 mma_leaf mma_err tree_hw u32_nonneg e32_nonneg rhoM_le tauM_le maxF32_ge e32_le u32_eq)
+open Sol.Tc.GemmErrG (addTreeH nodes height)
+open Sol.Tc.GemmOutG (leaves)
 
 set_option linter.unusedSectionVars false
 
