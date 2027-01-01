@@ -1254,6 +1254,12 @@ proof have the same statement as before, and nothing uses an axiom beyond the th
 `PathsOk`, the bundle of path checks that each instance proves, and the reductions' `*_fixed_launch` lemmas are
 stated in a new form. The calibration modules fail on the same theorems with the same error text as before.
 
+Re-check (after the second simplification): the 390 one-kernel files became 48 tables, and each elementwise
+family's per-window theorem (`*_symbolic`) went, since its per-element theorem now follows from the window argument
+by one tactic (`every_element` in `Sol/GridCore.lean`). All 387 modules that should build do, and the 64 calibration
+modules fail as before. The same script finds the same statement for the 447 `every_element` theorems, the 481
+reference facts and the 18 reductions, and no further axiom.
+
 ## How it works
 
 TensorLean's release ships the PTX semantics, a PTX structurer (`stmt_of%`), a certified symbolic
