@@ -4,7 +4,7 @@ import Sol.N1Check2
 import Sol.N1CheckS
 
 /-!
-# The 128-lane row-sum kernel is correct for one fixed launch
+# The 128-lane L1-norm kernel is correct for one fixed launch
 
 `norm1_128_f32_fixed_launch`: for the launch in `Sol.N1Run` (one CTA of 256 threads, 2 rows of
 1024 fp32 values at byte 4096, row stride 1024, output at byte 65536 with stride 1), any finished run

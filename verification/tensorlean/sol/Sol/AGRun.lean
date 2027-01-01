@@ -2,14 +2,12 @@ import Sol.Red128Sound
 import Reconstruct.StmtElab
 
 /-!
-# The 128-lane row variance and mean (`var_mean`) on one fixed launch: the per-thread runs
+# The 128-lane row argmax (`argmax`) on one fixed launch: the per-thread runs
 
-`Sol.VarRun` for the `var_mean` kernel: each lane keeps a four-value state (Welford's count, mean
-and sum of squared deviations, and a plain sum for the mean), so each butterfly shuffles four values
-and lane 0 of each warp stores four values in four shared buffers. Lane 0 of each team writes two
-outputs: the variance at byte 65536 and the mean at byte 69632, each with stride 1.
+Each lane keeps four slots of a value and an index. They merge within the lane, then across the team by butterfly
+shuffles and through shared memory. Lane 0 of each team writes the int64 index at byte 65536, with stride 1.
 
-The launch is one CTA of 256 threads, 2 rows of 1024 fp32 values at byte 4096, row stride 1024, the row length 1024.0 and the correction 1.0. `K` gives this kernel to the shared proof (`Sol.Red128Run`,
+The launch is one CTA of 256 threads, 2 rows of 1024 fp32 values at byte 4096, row stride 1024. `K` gives this kernel to the shared proof (`Sol.Red128Run`,
 `Sol.Red128Sound`), and `FixedLaunch` is the launch assumption.
 -/
 
