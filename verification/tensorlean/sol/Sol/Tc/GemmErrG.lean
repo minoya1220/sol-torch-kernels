@@ -1,4 +1,4 @@
-import Sol.Tc.GemmErrBase
+import Sol.Tc.MmaErr
 import Sol.Tc.GemmOutG
 
 /-! # The GEMM within a float tolerance
@@ -12,7 +12,7 @@ written bf16 pair is within `tolC` of the exact elements of C (`gemm_tol_all`). 
 namespace Sol.Tc.GemmErrG
 open PtxSem.Semantics PtxSem.Symbolic Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmInvG Sol.Tc.GemmFragG
-open Sol.Tc.GemmGridG Sol.Tc.GemmOutG
+open Sol.Tc.GemmGridG Sol.Tc.GemmOutG Sol.Tc.MmaErr
 open Sol.Tc.Poly (InB)
 open Sol.Tc.GemmEpiTabG PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 

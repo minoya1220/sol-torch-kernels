@@ -17,8 +17,7 @@ open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Sol.T
 open Sol.Tc.Poly (pev ival eval InB allDvd sub add scale mul atom const)
 open PtxSem.Symbolic.GridSoundVal PtxSem.Symbolic.Reconstruct.GridBridge
 open Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
-open Sol.TcAnyM.ErrB (u32 e32 u16 e16 rhoM tauM padM MmaBf16 hw_cvt maxF16_ge u32_nonneg e32_nonneg rhoM_le
-  tauM_le e32_le)
+open Sol.Tc.MmaErr (u32 e32 u16 e16 rhoM tauM padM MmaBf16 hw_cvt maxF16_ge u32_nonneg e32_nonneg rhoM_le tauM_le e32_le)
 open Sol.Tc.Gemm (body flat)
 
 set_option linter.unusedSectionVars false

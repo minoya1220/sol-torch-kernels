@@ -41,7 +41,7 @@ theorem gemm_correct (hF : LaunchG Lg pA pB pC)
 end Sol.TcK512.GemmOutG
 
 namespace Sol.TcK512.GemmErrG
-open Sol.Tc.GemmErrG
+open Sol.Tc.GemmErrG Sol.Tc.MmaErr
 open PtxSem.Semantics PtxSem.Symbolic Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
 open Sol.Tc.SymTc Sol.Tc.GemmRunG Sol.Tc.GemmAddrG Sol.Tc.GemmEnvG Sol.Tc.GemmInvG Sol.Tc.GemmFragG
 open Sol.Tc.GemmGridG Sol.Tc.GemmOutG
@@ -103,7 +103,8 @@ namespace Sol.TcK512.GemmErrE
 open Sol.Tc.GemmErrE
 open PtxSem.Semantics PtxSem.Symbolic Spec.Numerics ErrorBound PtxSem.Symbolic.Reconstruct.Numerics
 open Sol.Tc.SymTc Sol.Tc.GemmRunE Sol.Tc.GemmEnvE Sol.Tc.GemmFragE Sol.Tc.GemmOutE
-open Sol.Tc.GemmErrG (tolT MmaBf16)
+open Sol.Tc.GemmErrG (tolT)
+open Sol.Tc.MmaErr (MmaBf16)
 open Sol.Tc.GemmEpiTabG PtxSem.Symbolic.Reconstruct.TermEquiv PtxSem.Symbolic.Reconstruct.PureCert
 open Sol.Tc.GemmLaunchE Sol.Tc.GemmInstrE Sol.Tc.GemmGridE PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.GridBridge
