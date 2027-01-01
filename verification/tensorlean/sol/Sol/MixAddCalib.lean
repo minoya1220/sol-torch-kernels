@@ -1,5 +1,4 @@
-import Sol.TernAddcdivBF16
-import Sol.TernLerpBF16
+import Sol.T16Kernels
 import Sol.Mutate
 
 /-!
@@ -17,8 +16,8 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.MixAddCalib
 open Sol.T16
 
-def bodySub : Stmt := stmt_of% (mutate (include_str "addcdiv_bf16.ptx") 162 "add.rn.f32.bf16" "sub.rn.f32.bf16") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyAdd : Stmt := stmt_of% (mutate (include_str "lerp_bf16.ptx") 161 "sub.rn.f32.bf16" "add.rn.f32.bf16") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodySub : Stmt := stmt% (mutate (include_str "addcdiv_bf16.ptx") 162 "add.rn.f32.bf16" "sub.rn.f32.bf16")
+def bodyAdd : Stmt := stmt% (mutate (include_str "lerp_bf16.ptx") 161 "sub.rn.f32.bf16" "add.rn.f32.bf16")
 
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000

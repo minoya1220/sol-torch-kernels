@@ -1,5 +1,4 @@
-import Sol.W1Neg
-import Sol.W1Abs
+import Sol.V1HUKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,8 +8,8 @@ element on) and on the abs kernel paired with neg's value function. Every `theor
 to build. -/
 namespace Sol.W1HUCalib
 
-def negStore : Stmt := stmt_of% (mutate (include_str "neg_bf16_v1.ptx") 71 "[%rd11], %rs2" "[%rd11+2], %rs2") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
-def negRead : Stmt := stmt_of% (mutate (include_str "neg_bf16_v1.ptx") 66 "%rs1, [%rd8]" "%rs1, [%rd8+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
+def negStore : Stmt := stmt% (mutate (include_str "neg_bf16_v1.ptx") 71 "[%rd11], %rs2" "[%rd11+2], %rs2")
+def negRead : Stmt := stmt% (mutate (include_str "neg_bf16_v1.ptx") 66 "%rs1, [%rd8]" "%rs1, [%rd8+2]")
 
 #eval (V1HU.kernel Sol.W1Neg.u).runs Sol.W1Neg.body (V1HU.kernel Sol.W1Neg.u).vec
 #eval (V1HU.kernel Sol.W1Neg.u).runs negStore (V1HU.kernel Sol.W1Neg.u).vec

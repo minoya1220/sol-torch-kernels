@@ -3,7 +3,7 @@
 
 A calibration runs a proof's checks on a broken copy of a kernel. `mutate` makes that copy from the
 real PTX, so the edit is visible where it is used:
-`stmt_of% (mutate (include_str "add_f32.ptx") 105 "{%r21, %r22}" "{%r22, %r21}") "entry"`.
+`stmt% (mutate (include_str "add_f32.ptx") 105 "{%r21, %r22}" "{%r22, %r21}")`.
 -/
 
 namespace Sol

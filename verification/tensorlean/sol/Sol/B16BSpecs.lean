@@ -1,11 +1,4 @@
-import Sol.BcAdd
-import Sol.BcSub
-import Sol.BcMul
-import Sol.BcDiv
-import Sol.BcAddF16
-import Sol.BcSubF16
-import Sol.BcMulF16
-import Sol.BcDivF16
+import Sol.B16BKernels
 import Sol.EwSpecs
 import Sol.SpecsF16
 import Sol.F32Comm

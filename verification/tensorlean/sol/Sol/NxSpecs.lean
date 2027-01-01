@@ -1,11 +1,5 @@
-import Sol.NxAddF32
-import Sol.NxSubF32
-import Sol.NxMulF32
-import Sol.NxDivF32
-import Sol.NxMaximumF32
-import Sol.NxMinimumF32
-import Sol.SsMaximumF32
-import Sol.SsMinimumF32
+import Sol.F32NKernels
+import Sol.F32SSKernels
 import Sol.F32Specs
 
 /-! # Reference computations for the fp32 kernels with a strided first input and a contiguous second input

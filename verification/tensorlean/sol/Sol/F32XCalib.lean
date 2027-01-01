@@ -1,5 +1,4 @@
-import Sol.XClampF32CSS
-import Sol.XAddcmulF32CSS
+import Sol.F32XKernelsCSS
 import Sol.Mutate
 
 /-!
@@ -18,9 +17,9 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.F32XCalib
 open Sol.F32XCSS
 
-def bodyPack : Stmt := stmt_of% (mutate (include_str "clamp_f32_css.ptx") 167 "[%rd81], {%r70, %r74, %r80, %r84}" "[%rd81], {%r74, %r70, %r80, %r84}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (mutate (include_str "clamp_f32_css.ptx") 222 "[%rd9+4], %r38" "[%rd9+8], %r38") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyRead : Stmt := stmt_of% (mutate (include_str "clamp_f32_css.ptx") 113 "%r58, [%rd68]" "%r58, [%rd69]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodyPack : Stmt := stmt% (mutate (include_str "clamp_f32_css.ptx") 167 "[%rd81], {%r70, %r74, %r80, %r84}" "[%rd81], {%r74, %r70, %r80, %r84}")
+def bodyTail : Stmt := stmt% (mutate (include_str "clamp_f32_css.ptx") 222 "[%rd9+4], %r38" "[%rd9+8], %r38")
+def bodyRead : Stmt := stmt% (mutate (include_str "clamp_f32_css.ptx") 113 "%r58, [%rd68]" "%r58, [%rd69]")
 
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000

@@ -1,5 +1,4 @@
-import Sol.UsNeg
-import Sol.UsAbs
+import Sol.UsBKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,8 +8,8 @@ element past its strided address; the second tail element is stored one element 
 kernel paired with neg's value function. Every `theorem` below must fail to build. -/
 namespace Sol.UsBCalib
 
-def negLane : Stmt := stmt_of% (mutate (include_str "neg_bf16_s.ptx") 84 "%rs18, [%rd63]" "%rs18, [%rd63+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
-def negTail : Stmt := stmt_of% (mutate (include_str "neg_bf16_s.ptx") 140 "[%rd5+2], %rs4" "[%rd5+4], %rs4") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
+def negLane : Stmt := stmt% (mutate (include_str "neg_bf16_s.ptx") 84 "%rs18, [%rd63]" "%rs18, [%rd63+2]")
+def negTail : Stmt := stmt% (mutate (include_str "neg_bf16_s.ptx") 140 "[%rd5+2], %rs4" "[%rd5+4], %rs4")
 
 #eval (UsB.kernel Sol.UsNeg.ut Sol.UsNeg.pt).runs Sol.UsNeg.body (UsB.kernel Sol.UsNeg.ut Sol.UsNeg.pt).vec
 #eval (UsB.kernel Sol.UsNeg.ut Sol.UsNeg.pt).runs negLane (UsB.kernel Sol.UsNeg.ut Sol.UsNeg.pt).vec

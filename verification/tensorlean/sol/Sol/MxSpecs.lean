@@ -1,11 +1,5 @@
-import Sol.MxAddF32
-import Sol.MxSubF32
-import Sol.MxMulF32
-import Sol.MxDivF32
-import Sol.MxMaximumF32
-import Sol.MxMinimumF32
-import Sol.SsMaximumF32
-import Sol.SsMinimumF32
+import Sol.F32MKernels
+import Sol.F32SSKernels
 import Sol.F32Specs
 import Sol.F32Comm
 

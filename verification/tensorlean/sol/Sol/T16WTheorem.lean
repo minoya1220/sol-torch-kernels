@@ -1,11 +1,12 @@
-import Sol.T16WSound
-import Sol.F32WTheorem
+import Sol.T16WPaths
+import Sol.GridCore
 import Sol.T16Theorem
+import Sol.F32WTheorem
 
 /-!
 # The bf16 and fp16 `where` kernels are correct for every shape meeting the launch preconditions
 
-`where16_symbolic` and `where16_every_element`, for either kernel's body (`IsBody`), with the instances
+`where16_every_element`, for either kernel's body (`IsBody`), with the instances
 `where_bf16_every_element` and `where_f16_every_element`. The fp32 kernel's proof (`F32WTheorem.lean`)
 on the 16-bit three-input kernel's layout (`T16Theorem.lean`). A full window stores four 32-bit cells,
 each two 16-bit elements: element `8 r + 2 j + h` (`h < 2`) is the choice between its two inputs by byte
@@ -17,16 +18,126 @@ to be an integer (`hcond`), as a bool tensor's bytes are.
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge PtxSem.Symbolic.Reconstruct.Summary
+
 namespace Sol.T16W
-
 open IntEval
-
-open Sol.T16 (Sh Sh.t Sh.q Sh.r Sh.P Sh.A Sh.B Sh.C env0 cell32 cell16)
-
+open Sol.T16 (env0 cell32 cell16)
 open Sol.F32W (trunc16 utV utT cell8)
+
+section
+variable {cx tid q r Q c x y o n W T p44 sc sx sy so : ℤ}
+
+/-- Bounds and alignment for thread `256 cx + tid`, with window `r` of row `q`, and for each array's row. -/
+def Facts (cx tid q r Q c x y o n W T sc sx sy so : ℤ) : Prop :=
+  ThreadOk cx tid q r n W T ∧ RowOk o 2 q Q so (16 * W) 16 ∧ RowOk c 1 q Q sc (16 * W) 8 ∧
+    RowOk x 2 q Q sx (16 * W) 16 ∧ RowOk y 2 q Q sy (16 * W) 16
+
+node_values (h : Facts cx tid q r Q c x y o n W T sc sx sy so) in (params c x y o n W T p44 sc sx sy so).env cx tid
+end
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
+
+def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0 0 0 0).specs
+
+/-- The launch: parameter values and preconditions. Shapes are variables. The condition `c` has one byte
+per element and row stride `sc` in bytes; the inputs `x` and `y` and the output `o` have 16-bit elements
+and row strides `sx`, `sy`, `so` in elements. -/
+structure T16WLaunch (L : Launch 𝕜) (G : ℕ) (c x y o n W T p44 sc sx sy so : ℤ) : Prop where
+  ntid : L.ntid = some block
+  nctaid : L.nctaid = ⟨G, 1, 1⟩
+  cluster : L.cluster = ⟨1, 1, 1⟩
+  pc : MemRead.load L.param 0 .w64 = some (.int c)
+  px : MemRead.load L.param 8 .w64 = some (.int x)
+  py : MemRead.load L.param 16 .w64 = some (.int y)
+  po : MemRead.load L.param 24 .w64 = some (.int o)
+  pn : MemRead.load L.param 32 .w32 = some (.int n)
+  pW : MemRead.load L.param 36 .w32 = some (.int W)
+  pT : MemRead.load L.param 40 .w32 = some (.int T)
+  p6 : MemRead.load L.param 44 .w32 = some (.int p44)
+  psc : MemRead.load L.param 48 .w32 = some (.int sc)
+  psx : MemRead.load L.param 52 .w32 = some (.int sx)
+  psy : MemRead.load L.param 56 .w32 = some (.int sy)
+  pso : MemRead.load L.param 60 .w32 = some (.int so)
+  G1 : 256 * G ≤ 2 ^ 31
+  T0 : 0 ≤ T
+  T1 : T < 2 ^ 31
+  W1 : 1 ≤ W
+  W2 : 8 * W < 2 ^ 31
+  n0 : 0 ≤ n
+  n1 : n < 2 ^ 31
+  p440 : 0 ≤ p44
+  p441 : p44 < 2 ^ 32
+  sc0 : 0 ≤ sc
+  sx0 : 0 ≤ sx
+  sy0 : 0 ≤ sy
+  so0 : 0 ≤ so
+  sc1 : sc < 2 ^ 31
+  sx1 : sx < 2 ^ 31
+  sy1 : sy < 2 ^ 31
+  so1 : so < 2 ^ 31
+  sc8 : sc % 8 = 0
+  sx8 : sx % 8 = 0
+  sy8 : sy % 8 = 0
+  so8 : so % 8 = 0
+  c0 : 0 ≤ c
+  x0 : 0 ≤ x
+  y0 : 0 ≤ y
+  o0 : 0 ≤ o
+  c16 : c % 16 = 0
+  x16 : x % 16 = 0
+  y16 : y % 16 = 0
+  o16 : o % 16 = 0
+  qc : (T / W) * sc < 2 ^ 31
+  qx : (T / W) * sx < 2 ^ 31
+  qy : (T / W) * sy < 2 ^ 31
+  qo : (T / W) * so < 2 ^ 31
+  cEnd : c + (T / W) * sc + 16 * W + 64 < 2 ^ 62
+  xEnd : x + 2 * ((T / W) * sx) + 16 * W + 64 < 2 ^ 62
+  yEnd : y + 2 * ((T / W) * sy) + 16 * W + 64 < 2 ^ 62
+  oEnd : o + 2 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
+  rows : n ≤ so ∨ T ≤ W
+  sepC : c + (T / W) * sc + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ c
+  sepX : x + 2 * ((T / W) * sx) + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ x
+  sepY : y + 2 * ((T / W) * sy) + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ y
+
+/-- One of the two kernels' bodies. -/
+def IsBody (b : Stmt) : Prop := b = Sol.T16WBody.whrB ∨ b = Sol.T16WBody.whrH
+
+section
+variable {L : Launch 𝕜} {G : ℕ} {c x y o n W T p44 sc sx sy so : ℤ}
+
+theorem T16WLaunch.loaded (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so) : (params c x y o n W T p44 sc sx sy so).Loaded L G := by
+  launch_loaded hL
+
+theorem facts (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so) (cc : Fin L.nctaid.size) (i : Fin 256)
+    (ht : 256 * (cc.val : ℤ) + i.val < T) :
+    Facts cc.val i.val ((256 * (cc.val : ℤ) + i.val) / W) ((256 * (cc.val : ℤ) + i.val) % W) (T / W) c x y o n W T sc sx sy so := by
+  launch_facts hL cc i ht
+
+/-- The launch fits the windows that `kernel` records, if every condition byte of the rows is an integer: the tail tests them. -/
+theorem fits (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so) (M₀ : Mem 𝕜)
+    (hcond : ∀ q k : ℕ, q * W < T → (k : ℤ) < n → ∃ z, M₀.load (c + (q : ℤ) * sc + (k : ℤ)).toNat .w8 = some (.int z)) :
+    kernel.Fits (params c x y o n W T p44 sc sx sy so) L G M₀ o n W T so 2 16 := by
+  launch_fits_threads hL
+  intro cc i ht
+  have h := facts hL cc i ht
+  have henv := hL.loaded.env cc i
+  have hf := h; simp only [Facts, ThreadOk, RowOk] at hf
+  have hq : (256 * (cc.val : ℤ) + i.val) / W * W < T := lt_of_le_of_lt (Int.ediv_mul_le _ (by omega)) ht
+  have sepC := hL.sepC; have sepX := hL.sepX; have sepY := hL.sepY
+  generalize (256 * (cc.val : ℤ) + i.val) / W = q at *
+  generalize (256 * (cc.val : ℤ) + i.val) % W = r at *
+  split_ok 8 henv h
+  intro j hj hjn
+  replace hj : j < 8 := hj
+  replace hjn : 8 * r + (j : ℤ) < n := hjn
+  lift q to ℕ using by omega
+  lift r to ℕ using by omega
+  obtain ⟨z, hz⟩ := hcond q (8 * r + j) hq (by push_cast; omega)
+  interval_cases j <;> exact Sol.F32W.gTerm_bool (dec_of_val henv (by value h) (by push_cast; ring)) (by omega) hz
+
+end
 
 /-- A full window's stored 32-bit cell: its low element is the choice by condition byte `s0 - 0x7770`
 of the word `cw` between the low halves of the input cells `xw` and `yw`, its high element the choice by
@@ -39,8 +150,6 @@ section
 
 variable {L : Launch 𝕜} {G : ℕ} {c x y o n W T p44 sc sx sy so : ℤ}
 
-local notation "SH" cx:max i:max => (shapeW c x y o n W T sc sx sy so cx i)
-
 /-- The spec for a full window's 32-bit output cell: with `s = 0x7770 + 2 h`, bytes `2 h` and `2 h + 1`
 of the condition's 32-bit word at `Cw` choose, for its low and high 16-bit elements, between the
 halves of the input cells at `X` and `Y`. -/
@@ -50,61 +159,17 @@ def vecSpec (s Cw X Y : ℤ) : SymTerm := vtW s (s + 1) (cell32 (.const Cw)) (ce
 16-bit input elements at `X` and `Y`. -/
 def tailSpec (Cb X Y : ℤ) : SymTerm := utT (cell8 (.const Cb)) (cell16 (.const X)) (cell16 (.const Y))
 
-/-- **The bf16 and fp16 `where` kernels for every launch satisfying `T16WLaunch`.** Thread `(c, i)` has
-global index `t = 256 c + i`, row `q = t / W` and window `r = t % W`; its output row starts at byte
-`P = o + 2 q so`, its condition row at `Cr = c + q sc` and its input rows at `B = x + 2 q sx` and
-`C = y + 2 q sy`.
-
-1. Full window (`t < T`, `8 r + 8 ≤ n`): each of the 4 output cells `P + 16 r + 4 j` (elements `8 r + 2 j`
-   and `8 r + 2 j + 1`) ends holding, for each of its two elements, the input element from the cell at
-   `B + 16 r + 4 j` where its condition byte is not 0, else the one from the cell at `C + 16 r + 4 j`;
-   the condition bytes are bytes `2 (j mod 2)` and `2 (j mod 2) + 1` of the 32-bit word at
-   `Cr + 8 r + 4 (j / 2)` (`vecSpec`).
-2. Tail window (`t < T`, `n < 8 r + 8`): each element `8 r + j < n` ends at `P + 16 r + 2 j` holding the
-   input element at `B + 16 r + 2 j` where the condition's byte at `Cr + 8 r + j` is not 0, else the one
-   at `C + 16 r + 2 j` (`tailSpec`).
-3. Every byte at least 8 bytes outside `[o, o + 2 (T / W) so + 16 W)` is unchanged.
-
-Assumptions: `T16WLaunch`; the initial memory's cells are disjoint, at most 8 bytes, and fit their
-width; the condition bytes that the tail reads are integers. -/
-theorem where16_symbolic {b : Stmt} (hb : IsBody b) (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so)
+/-- Every byte at least 8 bytes away from the output rows is unchanged, if every condition byte is an integer. -/
+theorem unchanged {b : Stmt} (hb : IsBody b) (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so)
     (M₀ : Mem 𝕜) (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
-    (hcond : ∀ (cc : Fin L.nctaid.size) (i : Fin E.ntid), (SH cc i).xy.t < T → ∀ j : ℕ,
-      8 * (SH cc i).xy.r + j < n → ∃ z, M₀.load ((SH cc i).Cr + 8 * (SH cc i).xy.r + j).toNat .w8 = some (.int z))
     (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
     {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
     (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init b L regs M₀) g_f)
-    (hfin : g_f.Finished) :
-    (∀ (cc : Fin L.nctaid.size) (i : Fin E.ntid), (SH cc i).xy.t < T → 8 * (SH cc i).xy.r + 8 ≤ n →
-      ∀ j : ℕ, j < 4 → ∃ v,
-        g_f.global.rd ((SH cc i).xy.P + 16 * (SH cc i).xy.r + 4 * (j : ℤ)).toNat = some ⟨.w32, v⟩ ∧
-        ∀ u, (vecSpec (30576 + 2 * ((j % 2 : ℕ) : ℤ)) ((SH cc i).Cr + 8 * (SH cc i).xy.r + 4 * ((j / 2 : ℕ) : ℤ))
-            ((SH cc i).xy.B + 16 * (SH cc i).xy.r + 4 * (j : ℤ))
-            ((SH cc i).xy.C + 16 * (SH cc i).xy.r + 4 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w32 u v) ∧
-    (∀ (cc : Fin L.nctaid.size) (i : Fin E.ntid), (SH cc i).xy.t < T → n < 8 * (SH cc i).xy.r + 8 →
-      ∀ j : ℕ, 8 * (SH cc i).xy.r + j < n → ∃ v,
-        g_f.global.rd ((SH cc i).xy.P + 16 * (SH cc i).xy.r + 2 * (j : ℤ)).toNat = some ⟨.w16, v⟩ ∧
-        ∀ u, (tailSpec ((SH cc i).Cr + 8 * (SH cc i).xy.r + (j : ℤ))
-            ((SH cc i).xy.B + 16 * (SH cc i).xy.r + 2 * (j : ℤ))
-            ((SH cc i).xy.C + 16 * (SH cc i).xy.r + 2 * (j : ℤ))).evalVal env0 M₀ = some u → Val.Agree .w16 u v) ∧
-    (∀ z : ℕ, (z : ℤ) + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ z → g_f.global.rd z = M₀.rd z) := by
-  obtain ⟨hvec, htail, hframe⟩ :=
-    (split_cells% (check hb) hL (fun cc i ht => ok hL M₀ cc i ht (hcond cc i ht))) hdisj hle8 hfit regs hrun hfin
-  refine ⟨fun cc i ht hn j hj => ?_, fun cc i ht hn j hj => ?_, hframe⟩ <;>
-    (have h := facts hL cc i ht; have henv := hL.loaded.env cc i; have hf := h; simp only [Facts, ThreadOk, RowOk] at hf
-     simp only [T16.Sh.t, T16.Sh.r, T16.Sh.P, T16.Sh.B, T16.Sh.C, shapeW, T16.Sh.q, ShW.xy, ShW.Cr] at hn hj ⊢)
-  · obtain ⟨v, hrd, hag⟩ := hvec cc i ht hn j hj
-    refine ⟨v, hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
-    generalize (256 * (cc.val : ℤ) + i.val) / W = q at *
-    generalize (256 * (cc.val : ℤ) + i.val) % W = r at *
-    interval_cases j <;> ((dsimp only [vecSpec, tailSpec, vtW, F32W.utT, F32W.utV]; if_pos_neg); same_val henv h [])
-  · have hj' : j < 8 := by omega
-    obtain ⟨v, hrd, hag⟩ := htail cc i ht hn j hj' hj
-    refine ⟨v, hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
-    generalize (256 * (cc.val : ℤ) + i.val) / W = q at *
-    generalize (256 * (cc.val : ℤ) + i.val) % W = r at *
-    interval_cases j <;> ((dsimp only [vecSpec, tailSpec, vtW, F32W.utT, F32W.utV]; if_pos_neg); same_val henv h [])
+    (hfin : g_f.Finished)
+    (hcond : ∀ q k : ℕ, q * W < T → (k : ℤ) < n → ∃ z, M₀.load (c + (q : ℤ) * sc + (k : ℤ)).toNat .w8 = some (.int z))
+    (z : ℕ) (hz : (z : ℤ) + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ z) : g_f.global.rd z = M₀.rd z :=
+  (Split.cells (check hb) (fits hL M₀ hcond) hdisj hle8 hfit regs hrun hfin).2.2 z hz
 
 /-- **Every element of every row.** With `R` rows of `n ≤ 8 W` elements, `T = R W` working threads and
 enough CTAs (`R W ≤ 256 G`), and every condition byte `c + q sc + k` (`q < R`, `k < n`) an integer,
@@ -133,23 +198,8 @@ theorem where16_every_element {b : Stmt} (hb : IsBody b) (hL : T16WLaunch L G c 
       ∀ u, (tailSpec (c + (q : ℤ) * sc + (k : ℤ))
           (x + 2 * ((q : ℤ) * sx) + 2 * (k : ℤ)) (y + 2 * ((q : ℤ) * sy) + 2 * (k : ℤ))).evalVal
           env0 M₀ = some u → Val.Agree .w16 u v) := by
-  have hcond' : ∀ (cc : Fin L.nctaid.size) (i : Fin E.ntid), (SH cc i).xy.t < T → ∀ j : ℕ, 8 * (SH cc i).xy.r + j < n →
-      ∃ z, M₀.load ((SH cc i).Cr + 8 * (SH cc i).xy.r + j).toNat .w8 = some (.int z) := by
-    simp only [T16.Sh.t, T16.Sh.r, T16.Sh.P, T16.Sh.B, T16.Sh.C, shapeW, T16.Sh.q, ShW.xy, ShW.Cr]
-    intro cc i ht j hj
-    have hd := divFacts (by omega : 0 ≤ 256 * (cc.val : ℤ) + i.val) hL.W1
-    obtain ⟨z, hz⟩ := hcond ((256 * (cc.val : ℤ) + i.val) / W).toNat (8 * ((256 * (cc.val : ℤ) + i.val) % W) + j).toNat
-      (by have := Int.ediv_lt_of_lt_mul (by have := hL.W1; omega : 0 < W) (hT ▸ ht); omega) (by omega)
-    rw [Int.toNat_of_nonneg hd.1, Int.toNat_of_nonneg (by omega), ← add_assoc] at hz
-    exact ⟨z, hz⟩
-  obtain ⟨hvec, htail, -⟩ := where16_symbolic hb hL M₀ hdisj hle8 hfit hcond' regs hrun hfin
-  have hsize := hL.loaded.size
-  obtain ⟨cc, i, hc, hi, ht, hsq, hsr⟩ := thread_of_element (K := 8) hL.W1 (by norm_num) hn8 hG hq hk
-  have hv := hvec ⟨cc, by omega⟩ ⟨i, hi⟩ (by rw [hT]; exact ht)
-  have htl := htail ⟨cc, by omega⟩ ⟨i, hi⟩ (by rw [hT]; exact ht)
-  simp only [T16.Sh.t, T16.Sh.r, T16.Sh.P, T16.Sh.B, T16.Sh.C, shapeW, T16.Sh.q, ShW.xy, ShW.Cr] at hv htl
-  simp only [hsq, hsr] at hv htl
-  exact ⟨fun hn => (by int_congr : _ = _).mp (hv hn (k % 8 / 2) (by omega)), fun hn => (by int_congr : _ = _).mp (htl hn (k % 8) (by push_cast; omega))⟩
+  have hcond' (q k : ℕ) (h : q * W < T) := hcond q k (by exact_mod_cast lt_of_mul_lt_mul_right (hT ▸ h) (by have := hL.W1; omega))
+  every_element 8 2 from (check hb) (fits hL M₀ hcond') [vecSpec, tailSpec, vtW, F32W.utT, F32W.utV] []
 
 /-- The bf16 kernel's instance of `where16_every_element`. -/
 theorem where_bf16_every_element (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so)
@@ -196,7 +246,7 @@ theorem where_f16_every_element (hL : T16WLaunch L G c x y o n W T p44 sc sx sy 
   where16_every_element (Or.inr rfl) hL M₀ hdisj hle8 hfit regs hrun hfin R hT hn8 hG hcond q k hq hk
 
 end
+
 end Sol.T16W
-#print axioms Sol.T16W.where16_symbolic
 #print axioms Sol.T16W.where_bf16_every_element
 #print axioms Sol.T16W.where_f16_every_element

@@ -1,10 +1,5 @@
-import Sol.W1ClampF32
-import Sol.W1AddcmulF32
-import Sol.W1AddcdivF32
-import Sol.W1LerpF32
-import Sol.TernClampF32
-import Sol.TernAddcmulF32
-import Sol.TernLerpF32
+import Sol.V1TKernels
+import Sol.F32TKernels
 import Sol.F32Specs
 
 /-! # Reference computations for the vector-width-1 three-input fp32 kernels

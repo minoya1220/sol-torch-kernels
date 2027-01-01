@@ -1,5 +1,4 @@
-import Sol.TernAddcmulF32
-import Sol.TernAddcdivF32
+import Sol.F32TKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -10,9 +9,9 @@ multiplying the third input by itself) and on addcdiv paired with addcmul's oper
 namespace Sol.F32TCalib
 open Sol.F32T Sol.F32T.N
 
-def mutLane : Stmt := stmt_of% (mutate (include_str "addcmul_f32.ptx") 143 "[%rd39], {%r61, %r62, %r65, %r66}" "[%rd39], {%r62, %r61, %r65, %r66}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def mutWindow : Stmt := stmt_of% (mutate (include_str "addcmul_f32.ptx") 73 "%r30, %r29, 2" "%r30, %r29, 1") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def mutTail : Stmt := stmt_of% (mutate (include_str "addcmul_f32.ptx") 158 "%r34, %r32, %r33, %r31" "%r34, %r33, %r33, %r31") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def mutLane : Stmt := stmt% (mutate (include_str "addcmul_f32.ptx") 143 "[%rd39], {%r61, %r62, %r65, %r66}" "[%rd39], {%r62, %r61, %r65, %r66}")
+def mutWindow : Stmt := stmt% (mutate (include_str "addcmul_f32.ptx") 73 "%r30, %r29, 2" "%r30, %r29, 1")
+def mutTail : Stmt := stmt% (mutate (include_str "addcmul_f32.ptx") 158 "%r34, %r32, %r33, %r31" "%r34, %r33, %r33, %r31")
 
 #eval (kernel Sol.TernAddcmulF32.ut).runs Sol.TernAddcmulF32.body (kernel Sol.TernAddcmulF32.ut).vec
 #eval (kernel Sol.TernAddcmulF32.ut).runs mutLane (kernel Sol.TernAddcmulF32.ut).vec

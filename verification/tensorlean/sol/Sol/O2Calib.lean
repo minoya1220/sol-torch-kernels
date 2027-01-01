@@ -1,5 +1,4 @@
-import Sol.O2AddF32
-import Sol.O2SubF32
+import Sol.F32OKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,8 +8,8 @@ outer stride in place of its first; the second tail element is stored one elemen
 sub kernel paired with add's value function. Every `theorem` below must fail to build. -/
 namespace Sol.O2Calib
 
-def addStride : Stmt := stmt_of% (mutate (include_str "add_f32_o2.ptx") 68 "%r28, %r26, %r9, %r27" "%r28, %r26, %r10, %r27") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32Int32_Int32Int32Int32Int32Int32Int32_Int32Int32_0"
-def addTail : Stmt := stmt_of% (mutate (include_str "add_f32_o2.ptx") 157 "[%rd10+4], %r40" "[%rd10+8], %r40") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32Int32_Int32Int32Int32Int32Int32Int32_Int32Int32_0"
+def addStride : Stmt := stmt% (mutate (include_str "add_f32_o2.ptx") 68 "%r28, %r26, %r9, %r27" "%r28, %r26, %r10, %r27")
+def addTail : Stmt := stmt% (mutate (include_str "add_f32_o2.ptx") 157 "[%rd10+4], %r40" "[%rd10+8], %r40")
 
 set_option maxRecDepth 100000
 

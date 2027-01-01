@@ -1,30 +1,10 @@
-import Sol.XClampF32CCS
-import Sol.XClampF32CSC
-import Sol.XClampF32SCC
-import Sol.XClampF32CSS
-import Sol.XClampF32SCS
-import Sol.XClampF32SSC
-import Sol.XAddcmulF32CCS
-import Sol.XAddcmulF32CSC
-import Sol.XAddcmulF32SCC
-import Sol.XAddcmulF32CSS
-import Sol.XAddcmulF32SCS
-import Sol.XAddcmulF32SSC
-import Sol.XAddcdivF32CCS
-import Sol.XAddcdivF32CSC
-import Sol.XAddcdivF32SCC
-import Sol.XAddcdivF32CSS
-import Sol.XAddcdivF32SCS
-import Sol.XAddcdivF32SSC
-import Sol.XLerpF32CCS
-import Sol.XLerpF32CSC
-import Sol.XLerpF32SCC
-import Sol.XLerpF32CSS
-import Sol.XLerpF32SCS
-import Sol.XLerpF32SSC
-import Sol.TernClampF32
-import Sol.TernAddcmulF32
-import Sol.TernLerpF32
+import Sol.F32XKernelsCCS
+import Sol.F32XKernelsCSC
+import Sol.F32XKernelsSCC
+import Sol.F32XKernelsCSS
+import Sol.F32XKernelsSCS
+import Sol.F32XKernelsSSC
+import Sol.F32TKernels
 import Sol.F32Comm
 
 /-! # Reference computations for the fp32 three-input kernels with mixed strides

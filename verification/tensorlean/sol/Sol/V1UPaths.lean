@@ -13,7 +13,7 @@ def params (a o n W T p28 sa so : ℤ) : Params :=
 
 /-- The kernel that the paths are recorded from. -/
 def sample : Sample where
-  body := stmt_of% (include_str "neg_f32_v1.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
+  body := stmt% (include_str "neg_f32_v1.ptx")
   ps := (params 0 0 0 0 0 0 0 0).specs
   offW := 20
   offT := 24

@@ -1,7 +1,5 @@
-import Sol.EwMaximum
-import Sol.EwMinimum
-import Sol.UnRelu
-import Sol.UnLeakyRelu
+import Sol.AddSymKernels
+import Sol.UnSymKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
 
@@ -11,7 +9,7 @@ bf16 maximum kernel paired with minimum's value functions, and on the bf16 relu 
 leaky_relu's. -/
 namespace Sol.Sel16Calib
 
-def mutSel : Stmt := stmt_of% (mutate (include_str "maximum_bf16.ptx") 134 "%rs61, %rs58, %rs7, %p51" "%rs61, %rs7, %rs58, %p51") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def mutSel : Stmt := stmt% (mutate (include_str "maximum_bf16.ptx") 134 "%rs61, %rs58, %rs7, %p51" "%rs61, %rs7, %rs58, %p51")
 
 set_option maxRecDepth 100000 in
 theorem sel_vec : (Sol.AddSym.kernel Sol.EwMaximum.ut Sol.EwMaximum.vt).runs mutSel (Sol.AddSym.kernel Sol.EwMaximum.ut Sol.EwMaximum.vt).vec = true := by

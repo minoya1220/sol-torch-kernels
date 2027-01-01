@@ -1,5 +1,4 @@
-import Sol.UsNegF32
-import Sol.UsAbsF32
+import Sol.F32SKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,8 +8,8 @@ address; the second tail element is stored one element too far) and on the abs k
 neg's value function. Every `theorem` below must fail to build. -/
 namespace Sol.UsCalib
 
-def negLane : Stmt := stmt_of% (mutate (include_str "neg_f32_s.ptx") 82 "%r29, [%rd42]" "%r29, [%rd42+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
-def negTail : Stmt := stmt_of% (mutate (include_str "neg_f32_s.ptx") 122 "[%rd5+4], %r23" "[%rd5+8], %r23") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
+def negLane : Stmt := stmt% (mutate (include_str "neg_f32_s.ptx") 82 "%r29, [%rd42]" "%r29, [%rd42+4]")
+def negTail : Stmt := stmt% (mutate (include_str "neg_f32_s.ptx") 122 "[%rd5+4], %r23" "[%rd5+8], %r23")
 
 #eval (F32S.kernel Sol.UsNegF32.ut).runs Sol.UsNegF32.body (F32S.kernel Sol.UsNegF32.ut).vec
 #eval (F32S.kernel Sol.UsNegF32.ut).runs negLane (F32S.kernel Sol.UsNegF32.ut).vec

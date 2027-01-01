@@ -1,5 +1,7 @@
-import Sol.F32S3LSound
+import Sol.F32S3LPaths
+import Sol.GridCore
 import Sol.F32Theorem
+import Sol.F32STheorem
 import Sol.F32TTheorem
 
 /-!
@@ -8,7 +10,7 @@ import Sol.F32TTheorem
 A copy of `F32S3Theorem.lean` whose kernels store `vt` in full windows and `bt` in the tail, for
 kernels such as lerp that compute the two differently.
 
-`ternss_f32_symbolic` and `ternss_f32_every_element`: the strided one-input theorems
+`ternss_f32_every_element`: the strided one-input theorems
 (`F32STheorem.lean`) for the kernel the builder compiles when all three inputs' strides along the row
 are neither 0 nor 1 (`row_steps = (None, None, None)`). Element `k` of row `q` is read at
 `a + 4 q sa + 4 k ssa`, `b + 4 q sb + 4 k ssb` and `d + 4 q sd + 4 k ssd`. A kernel instance supplies
@@ -18,100 +20,141 @@ its body, `bt`, `vt` and the path checks (`PathsOk`), which Lean decides.
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.GridSoundVal
 open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge PtxSem.Symbolic.Reconstruct.Summary
+
 namespace Sol.F32S3L
-
 open IntEval
-
-open Sol.F32 (Sh Sh.t Sh.q Sh.r Sh.P shape env0 cell32)
-
+open Sol.F32 (cell32 env0)
 open Sol.F32T (TCongr)
 
-open Sol.F32S (Sh.AS)
+section
+variable {cx tid q r Q a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ}
+
+/-- Bounds and alignment for thread `256 cx + tid`, with window `r` of row `q`, and for each array's row. -/
+def Facts (cx tid q r Q a b d o n W T sa sb sd so ssa ssb ssd : ℤ) : Prop :=
+  ThreadOk cx tid q r n W T ∧ RowOk o 4 q Q so (16 * W) 16 ∧ RowOk a 4 q Q sa (16 * (W * ssa)) 1 ∧
+    RowOk b 4 q Q sb (16 * (W * ssb)) 1 ∧ RowOk d 4 q Q sd (16 * (W * ssd)) 1 ∧ StepOk r W ssa ∧ StepOk r W ssb ∧
+    StepOk r W ssd
+
+node_values (h : Facts cx tid q r Q a b d o n W T sa sb sd so ssa ssb ssd) in (params a b d o n W T p44 sa sb sd so ssa ssb ssd).env cx tid
+end
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
 
-/- The kernel's structured body and its value functions. -/
+def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0).specs
 
+/-- The launch: parameter values and preconditions. Shapes are variables. -/
+structure F32S3Launch (L : Launch 𝕜) (G : ℕ) (a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ) : Prop where
+  ntid : L.ntid = some block
+  nctaid : L.nctaid = ⟨G, 1, 1⟩
+  cluster : L.cluster = ⟨1, 1, 1⟩
+  pa : MemRead.load L.param 0 .w64 = some (.int a)
+  pb : MemRead.load L.param 8 .w64 = some (.int b)
+  pc : MemRead.load L.param 16 .w64 = some (.int d)
+  po : MemRead.load L.param 24 .w64 = some (.int o)
+  pn : MemRead.load L.param 32 .w32 = some (.int n)
+  pW : MemRead.load L.param 36 .w32 = some (.int W)
+  pT : MemRead.load L.param 40 .w32 = some (.int T)
+  p7 : MemRead.load L.param 44 .w32 = some (.int p44)
+  psa : MemRead.load L.param 48 .w32 = some (.int sa)
+  psb : MemRead.load L.param 52 .w32 = some (.int sb)
+  psc : MemRead.load L.param 56 .w32 = some (.int sd)
+  pso : MemRead.load L.param 60 .w32 = some (.int so)
+  pssa : MemRead.load L.param 64 .w32 = some (.int ssa)
+  pssb : MemRead.load L.param 68 .w32 = some (.int ssb)
+  pssc : MemRead.load L.param 72 .w32 = some (.int ssd)
+  G1 : 256 * G ≤ 2 ^ 31
+  T0 : 0 ≤ T
+  T1 : T < 2 ^ 31
+  W1 : 1 ≤ W
+  W2 : 8 * W < 2 ^ 31
+  n0 : 0 ≤ n
+  n1 : n < 2 ^ 31
+  p440 : 0 ≤ p44
+  p441 : p44 < 2 ^ 32
+  sa0 : 0 ≤ sa
+  sb0 : 0 ≤ sb
+  sc0 : 0 ≤ sd
+  so0 : 0 ≤ so
+  ssa0 : 0 ≤ ssa
+  ssb0 : 0 ≤ ssb
+  ssc0 : 0 ≤ ssd
+  sa1 : sa < 2 ^ 31
+  sb1 : sb < 2 ^ 31
+  sc1 : sd < 2 ^ 31
+  so1 : so < 2 ^ 31
+  ssa1 : ssa < 2 ^ 31
+  ssb1 : ssb < 2 ^ 31
+  ssc1 : ssd < 2 ^ 31
+  so4 : so % 4 = 0
+  a0 : 0 ≤ a
+  b0 : 0 ≤ b
+  c0 : 0 ≤ d
+  o0 : 0 ≤ o
+  o16 : o % 16 = 0
+  qa : (T / W) * sa < 2 ^ 31
+  qb : (T / W) * sb < 2 ^ 31
+  qc : (T / W) * sd < 2 ^ 31
+  qo : (T / W) * so < 2 ^ 31
+  aEnd : a + 4 * ((T / W) * sa) + 4 * ((4 * W) * ssa) + 64 < 2 ^ 62
+  bEnd : b + 4 * ((T / W) * sb) + 4 * ((4 * W) * ssb) + 64 < 2 ^ 62
+  cEnd : d + 4 * ((T / W) * sd) + 4 * ((4 * W) * ssd) + 64 < 2 ^ 62
+  oEnd : o + 4 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
+  rows : n ≤ so ∨ T ≤ W
+  sepA : a + 4 * ((T / W) * sa) + 4 * ((4 * W) * ssa) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ a
+  sepB : b + 4 * ((T / W) * sb) + 4 * ((4 * W) * ssb) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ b
+  sepC : d + 4 * ((T / W) * sd) + 4 * ((4 * W) * ssd) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ d
+
+section
+variable {L : Launch 𝕜} {G : ℕ} {a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ}
+
+theorem F32S3Launch.loaded (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) : (params a b d o n W T p44 sa sb sd so ssa ssb ssd).Loaded L G := by
+  launch_loaded hL
+
+theorem facts (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) (c : Fin L.nctaid.size) (i : Fin 256)
+    (ht : 256 * (c.val : ℤ) + i.val < T) :
+    Facts c.val i.val ((256 * (c.val : ℤ) + i.val) / W) ((256 * (c.val : ℤ) + i.val) % W) (T / W) a b d o n W T sa sb sd so ssa ssb ssd := by
+  launch_facts hL c i ht
+
+/-- The launch fits the windows that `kernel` records. -/
+theorem fits {bt vt : SymTerm → SymTerm → SymTerm → SymTerm} (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) (M₀ : Mem 𝕜) :
+    (kernel bt vt).Fits (params a b d o n W T p44 sa sb sd so ssa ssb ssd) L G M₀ o n W T so 4 16 := by
+  launch_fits 4 hL [sepA, sepB, sepC]
+
+end
+
+/- The kernel's structured body and its value functions. -/
 variable {bd : Stmt} {bt vt : SymTerm → SymTerm → SymTerm → SymTerm}
 
 section
 
 variable {L : Launch 𝕜} {G : ℕ} {a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ}
 
-local notation "SH" c:max i:max => (shape o o o n W T so so so c i)
-
 /-- The spec for an output element: `tt` of the 32-bit input elements at byte addresses `A`, `B` and `D`. -/
 def spec (tt : SymTerm → SymTerm → SymTerm → SymTerm) (A B D : ℤ) : SymTerm :=
   tt (cell32 (.const A)) (cell32 (.const B)) (cell32 (.const D))
 
-/-- **An fp32 three-input elementwise kernel with all inputs strided, for every launch satisfying
-`F32S3Launch`.** Thread `(c, i)` has global index `t = 256 c + i`, row `q = t / W` and window
-`r = t % W`; its output row starts at byte `P = o + 4 q so`, its input rows at `A = a + 4 q sa`,
-`B = b + 4 q sb` and `D = d + 4 q sd`.
-
-1. Full window (`t < T`, `4 r + 4 ≤ n`): each output element `4 r + j` (`j < 4`) ends at
-   `P + 16 r + 4 j` holding `vt` of the 32-bit input elements at `A + 4 (4 r + j) ssa`,
-   `B + 4 (4 r + j) ssb` and `D + 4 (4 r + j) ssd`.
-2. Tail window (`t < T`, `n < 4 r + 4`): each element `4 r + j < n` ends at `P + 16 r + 4 j`
-   holding `bt` of the same input elements.
-3. Every byte at least 8 bytes outside `[o, o + 4 (T / W) so + 16 W)` is unchanged.
-
-Assumptions: `F32S3Launch` (launch shape, parameter values, the output aligned, no overflow, output
-apart from all inputs' rows); the initial memory's cells are disjoint, at most 8 bytes, and fit their
-width. -/
-theorem ternss_f32_symbolic (hP : PathsOk bd bt vt) (hTb : TCongr 𝕜 bt) (hTv : TCongr 𝕜 vt)
+variable (hP : PathsOk bd bt vt) (hTb : TCongr 𝕜 bt) (hTv : TCongr 𝕜 vt)
     (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) (M₀ : Mem 𝕜)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
     (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
     {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
     (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init bd L regs M₀) g_f)
-    (hfin : g_f.Finished) :
-    (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid), (SH c i).t < T → 4 * (SH c i).r + 4 ≤ n →
-      ∀ j : ℕ, j < 4 → ∃ v,
-        g_f.global.rd ((SH c i).P + 16 * (SH c i).r + 4 * (j : ℤ)).toNat = some ⟨.w32, v⟩ ∧
-        ∀ u, (spec vt (Sh.AS (SH c i) a sa + 4 * ((4 * (SH c i).r + j) * ssa))
-          (Sh.AS (SH c i) b sb + 4 * ((4 * (SH c i).r + j) * ssb))
-          (Sh.AS (SH c i) d sd + 4 * ((4 * (SH c i).r + j) * ssd))).evalVal env0 M₀ = some u →
-          Val.Agree .w32 u v) ∧
-    (∀ (c : Fin L.nctaid.size) (i : Fin E.ntid), (SH c i).t < T → n < 4 * (SH c i).r + 4 →
-      ∀ j : ℕ, 4 * (SH c i).r + j < n → ∃ v,
-        g_f.global.rd ((SH c i).P + 16 * (SH c i).r + 4 * (j : ℤ)).toNat = some ⟨.w32, v⟩ ∧
-        ∀ u, (spec bt (Sh.AS (SH c i) a sa + 4 * ((4 * (SH c i).r + j) * ssa))
-          (Sh.AS (SH c i) b sb + 4 * ((4 * (SH c i).r + j) * ssb))
-          (Sh.AS (SH c i) d sd + 4 * ((4 * (SH c i).r + j) * ssd))).evalVal env0 M₀ = some u →
-          Val.Agree .w32 u v) ∧
-    (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
-  obtain ⟨hvec, htail, hframe⟩ :=
-    (split_cells% hP.check hL (ok hL M₀)) hdisj hle8 hfit regs hrun hfin
-  refine ⟨fun c i ht hn j hj => ?_, fun c i ht hn j hj => ?_, hframe⟩ <;>
-    (have h := facts hL c i ht; have henv := hL.loaded.env c i; have hf := h; simp only [Facts, ThreadOk, RowOk, StepOk] at hf
-     simp only [F32.shape, F32.Sh.t, F32.Sh.r, F32.Sh.P, F32S.Sh.AS, F32.Sh.q] at hn hj ⊢)
-  · obtain ⟨v, hrd, hag⟩ := hvec c i ht hn j hj
-    refine ⟨v, hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
-    generalize (256 * (c.val : ℤ) + i.val) / W = q at *
-    generalize (256 * (c.val : ℤ) + i.val) % W = r at *
-    interval_cases j <;> ((dsimp only [spec]; if_pos_neg); same_val henv h [hTb, hTv])
-  · have hj' : j < 4 := by omega
-    obtain ⟨v, hrd, hag⟩ := htail c i ht hn j hj' hj
-    refine ⟨v, hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
-    generalize (256 * (c.val : ℤ) + i.val) / W = q at *
-    generalize (256 * (c.val : ℤ) + i.val) % W = r at *
-    interval_cases j <;> ((dsimp only [spec]; if_pos_neg); same_val henv h [hTb, hTv])
+    (hfin : g_f.Finished)
+include hP hL hdisj hle8 hfit hrun hfin
 
+/-- Every byte at least 8 bytes away from the output rows is unchanged. -/
+theorem unchanged (x : ℕ) (hx : (x : ℤ) + 8 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ x) :
+    g_f.global.rd x = M₀.rd x :=
+  (Split.cells hP.check (fits hL M₀) hdisj hle8 hfit regs hrun hfin).2.2 x hx
+
+include hTb hTv in
 /-- **Every element of every row.** With `R` rows of `n ≤ 4 W` elements, `T = R W` working
 threads and enough CTAs (`R W ≤ 256 G`), element `k` of row `q` ends in the 32-bit output cell
 `o + 4 q so + 4 k`, equal to `vt` (full window) or `bt` (tail window) of the 32-bit input elements at `a + 4 q sa + 4 k ssa`,
 `b + 4 q sb + 4 k ssb` and `d + 4 q sd + 4 k ssd`. -/
-theorem ternss_f32_every_element (hP : PathsOk bd bt vt) (hTb : TCongr 𝕜 bt) (hTv : TCongr 𝕜 vt)
-    (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) (M₀ : Mem 𝕜)
-    (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
-    (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
-    (regs : Fin L.nctaid.size → Fin E.ntid → RegFile 𝕜)
-    {g_f : SGridConfig 𝕜 L.nctaid.size E.ntid}
-    (hrun : Relation.ReflTransGen (SGridStep L) (SGridConfig.init bd L regs M₀) g_f)
-    (hfin : g_f.Finished) (R : ℕ) (hT : T = R * W) (hn8 : n ≤ 4 * W) (hG : R * W ≤ 256 * G)
+theorem ternss_f32_every_element (R : ℕ) (hT : T = R * W) (hn8 : n ≤ 4 * W) (hG : R * W ≤ 256 * G)
     (q k : ℕ) (hq : q < R) (hk : k < n) :
     (4 * (k / 4 : ℕ) + 4 ≤ n → ∃ v, g_f.global.rd (o + 4 * ((q : ℤ) * so) + 4 * (k : ℤ)).toNat = some ⟨.w32, v⟩ ∧
       ∀ u, (spec vt (a + 4 * ((q : ℤ) * sa) + 4 * ((k : ℤ) * ssa)) (b + 4 * ((q : ℤ) * sb) + 4 * ((k : ℤ) * ssb))
@@ -120,17 +163,10 @@ theorem ternss_f32_every_element (hP : PathsOk bd bt vt) (hTb : TCongr 𝕜 bt) 
     (n < 4 * (k / 4 : ℕ) + 4 → ∃ v, g_f.global.rd (o + 4 * ((q : ℤ) * so) + 4 * (k : ℤ)).toNat = some ⟨.w32, v⟩ ∧
       ∀ u, (spec bt (a + 4 * ((q : ℤ) * sa) + 4 * ((k : ℤ) * ssa)) (b + 4 * ((q : ℤ) * sb) + 4 * ((k : ℤ) * ssb))
           (d + 4 * ((q : ℤ) * sd) + 4 * ((k : ℤ) * ssd))).evalVal
-          env0 M₀ = some u → Val.Agree .w32 u v) := by
-  obtain ⟨hvec, htail, -⟩ := ternss_f32_symbolic hP hTb hTv hL M₀ hdisj hle8 hfit regs hrun hfin
-  have hsize := hL.loaded.size
-  obtain ⟨c, i, hc, hi, ht, hsq, hsr⟩ := thread_of_element (K := 4) hL.W1 (by norm_num) hn8 hG hq hk
-  have hv := hvec ⟨c, by omega⟩ ⟨i, hi⟩ (by rw [hT]; exact ht)
-  have htl := htail ⟨c, by omega⟩ ⟨i, hi⟩ (by rw [hT]; exact ht)
-  simp only [F32.shape, F32.Sh.t, F32.Sh.r, F32.Sh.P, F32S.Sh.AS, F32.Sh.q] at hv htl
-  simp only [hsq, hsr] at hv htl
-  exact ⟨fun hn => (by int_congr : _ = _).mp (hv hn (k % 4) (by omega)), fun hn => (by int_congr : _ = _).mp (htl hn (k % 4) (by push_cast; omega))⟩
+          env0 M₀ = some u → Val.Agree .w32 u v):= by
+  every_element 4 1 [spec] [hTb, hTv]
 
 end
+
 end Sol.F32S3L
-#print axioms Sol.F32S3L.ternss_f32_symbolic
 #print axioms Sol.F32S3L.ternss_f32_every_element

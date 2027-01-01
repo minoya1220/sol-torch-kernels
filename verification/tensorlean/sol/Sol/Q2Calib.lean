@@ -1,5 +1,4 @@
-import Sol.Q2NegF32
-import Sol.Q2AbsF32
+import Sol.F32QKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,8 +8,8 @@ stride in place of its first; the second tail element is stored one element too 
 kernel paired with neg's value function. Every `theorem` below must fail to build. -/
 namespace Sol.Q2Calib
 
-def negStride : Stmt := stmt_of% (mutate (include_str "neg_f32_o2.ptx") 62 "%r22, %r20, %r5, %r21" "%r22, %r20, %r6, %r21") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32Int32_Int32Int32Int32Int32_Int32_0"
-def negTail : Stmt := stmt_of% (mutate (include_str "neg_f32_o2.ptx") 128 "[%rd7+4], %r30" "[%rd7+8], %r30") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32Int32_Int32Int32Int32Int32_Int32_0"
+def negStride : Stmt := stmt% (mutate (include_str "neg_f32_o2.ptx") 62 "%r22, %r20, %r5, %r21" "%r22, %r20, %r6, %r21")
+def negTail : Stmt := stmt% (mutate (include_str "neg_f32_o2.ptx") 128 "[%rd7+4], %r30" "[%rd7+8], %r30")
 
 set_option maxRecDepth 100000
 

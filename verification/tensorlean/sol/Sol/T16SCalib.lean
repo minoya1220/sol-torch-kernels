@@ -1,5 +1,4 @@
-import Sol.S3ClampBF16
-import Sol.S3AddcmulBF16
+import Sol.T16SKernelsBF16
 import Sol.Mutate
 
 /-!
@@ -17,9 +16,9 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.T16SCalib
 open Sol.T16S
 
-def bodyPack : Stmt := stmt_of% (mutate (include_str "clamp_bf16_sss.ptx") 219 "%r26, {%rs84, %rs88}" "%r26, {%rs88, %rs84}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (mutate (include_str "clamp_bf16_sss.ptx") 289 "[%rd7+2], %rs14" "[%rd7+4], %rs14") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyThird : Stmt := stmt_of% (mutate (include_str "clamp_bf16_sss.ptx") 75 "%rd3, %rd17, %rd21" "%rd3, %rd16, %rd21") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodyPack : Stmt := stmt% (mutate (include_str "clamp_bf16_sss.ptx") 219 "%r26, {%rs84, %rs88}" "%r26, {%rs88, %rs84}")
+def bodyTail : Stmt := stmt% (mutate (include_str "clamp_bf16_sss.ptx") 289 "[%rd7+2], %rs14" "[%rd7+4], %rs14")
+def bodyThird : Stmt := stmt% (mutate (include_str "clamp_bf16_sss.ptx") 75 "%rd3, %rd17, %rd21" "%rd3, %rd16, %rd21")
 
 set_option maxRecDepth 100000
 set_option maxHeartbeats 4000000

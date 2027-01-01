@@ -2,7 +2,7 @@ import Sol.Red128Sound
 import Reconstruct.StmtElab
 
 /-!
-# The 128-lane row standard deviation (`var`) on one fixed launch: the per-thread runs
+# The 128-lane row standard deviation (`std`) on one fixed launch: the per-thread runs
 
 The fp32 row maximum with a 128-lane team per row (the reduction builder with a NaN-propagating
 max as the combine; each lane's loop runs twice, so the runs use `Sol.pathExecL`; this file is

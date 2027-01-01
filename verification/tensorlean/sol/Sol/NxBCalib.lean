@@ -1,5 +1,4 @@
-import Sol.NxAdd
-import Sol.NxSub
+import Sol.B16NKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -10,8 +9,8 @@ tail element is stored one element too far) and on the sub kernel paired with ad
 Every `theorem` below must fail to build. -/
 namespace Sol.NxBCalib
 
-def addLane : Stmt := stmt_of% (mutate (include_str "add_bf16_sc.ptx") 91 "%rs2, [%rd68]" "%rs2, [%rd68+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def addTail : Stmt := stmt_of% (mutate (include_str "add_bf16_sc.ptx") 174 "[%rd8+2], %rs14" "[%rd8+4], %rs14") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addLane : Stmt := stmt% (mutate (include_str "add_bf16_sc.ptx") 91 "%rs2, [%rd68]" "%rs2, [%rd68+2]")
+def addTail : Stmt := stmt% (mutate (include_str "add_bf16_sc.ptx") 174 "[%rd8+2], %rs14" "[%rd8+4], %rs14")
 
 set_option maxRecDepth 100000
 

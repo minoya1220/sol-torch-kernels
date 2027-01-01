@@ -14,7 +14,7 @@ def params (a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ) : Params :=
 
 /-- The kernel that the paths are recorded from. -/
 def sample : Sample where
-  body := stmt_of% (include_str "addcmul_f32_sss.ptx") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+  body := stmt% (include_str "addcmul_f32_sss.ptx")
   ps := (params 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0).specs
   offW := 36
   offT := 40

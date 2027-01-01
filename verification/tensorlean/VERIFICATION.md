@@ -235,7 +235,7 @@ pair. The generator reads `ut` and `vt` off the executor's output, so in these t
 the kernel's PTX arithmetic; what they establish is that every element of every row gets exactly that
 arithmetic on exactly its own input, with no other memory touched. `UnSpecs.lean` then checks that
 arithmetic against the reference computation where the table at the top says so. Their
-preconditions are the two-input ones without `b` (`UnLaunch` in `sol/Sol/UnSymSound.lean`).
+preconditions are the two-input ones without `b` (`UnLaunch` in `sol/Sol/UnSymTheorem.lean`).
 
 The fp32 kernels (`Sol.Ew<Op>F32.every_element`, `Sol.Un<Op>F32.every_element`, instances of
 `Sol.F32.binop_f32_every_element` in `sol/Sol/F32Theorem.lean` and `Sol.F32U.unop_f32_every_element` in
@@ -244,13 +244,13 @@ row (`n ≤ 4 W`), element `k` of row `q` ends in the 32-bit output cell at `out
 equal to `ut` of the input elements at the same offsets. In a full window the kernel loads each input
 as two 64-bit words and the spec reads the element as the low or high half of the word that holds it;
 in the partial window it reads 32-bit cells. Their preconditions (`F32Launch` in
-`sol/Sol/F32Sound.lean`, `F32ULaunch` in `sol/Sol/F32USound.lean`) are the bf16 ones with 4-byte
+`sol/Sol/F32Theorem.lean`, `F32ULaunch` in `sol/Sol/F32UTheorem.lean`) are the bf16 ones with 4-byte
 elements: row strides a multiple of 4 elements, row ends `ptr + 4 (T/W) stride + 16 W + 64 < 2^62`.
 The broadcast kernels (`Sol.Bc<Op>F32.every_element`, instances of `Sol.F32B.bcast_f32_every_element`
 in `sol/Sol/F32BTheorem.lean`) read one element of the second input per row, at `b + 4 q stride_b`:
 element `k` of row `q` ends equal to the op on `a[q][k]` and that element, through a per-lane value
 function `vf (k % 4)` in a full window and `ut` in the tail window. Their preconditions
-(`F32BLaunch` in `sol/Sol/F32BSound.lean`) put no alignment condition on `b` or its stride (any
+(`F32BLaunch` in `sol/Sol/F32BTheorem.lean`) put no alignment condition on `b` or its stride (any
 `stride_b ≥ 0`, so a `[R, 1]` bias with stride 1 is covered) and keep the bf16-style ones for `a` and
 the output; `b`'s region `[b, b + 4 (T/W) stride_b + 4)` must end 8 bytes before the output or start 8
 bytes after it.
@@ -258,7 +258,7 @@ bytes after it.
 The first-input broadcast kernels (`Sol.Ba<Op>F32.every_element`, instances of
 `Sol.F32A.bcastA_f32_every_element` in `sol/Sol/F32ATheorem.lean`) are the same with the two inputs'
 roles exchanged: there `a`, `stride_a` name the vector input (the kernel's second argument) and `b`,
-`stride_b` the broadcast one (its first argument), and `F32ALaunch` (`sol/Sol/F32ASound.lean`) reads
+`stride_b` the broadcast one (its first argument), and `F32ALaunch` (`sol/Sol/F32ATheorem.lean`) reads
 them from parameters 8, 44 and 0, 40.
 
 The bf16 and fp16 broadcast kernels follow the same pattern on the 16-bit template:
@@ -355,18 +355,18 @@ must end 8 bytes before the output or start 8 bytes after it.
 
 The three-input kernels (`Sol.Tern<Op>F32.every_element`, instances of
 `Sol.F32T.ternop_f32_every_element` in `sol/Sol/F32TTheorem.lean`) have the same statement with a
-third input; their preconditions (`F32TLaunch` in `sol/Sol/F32TSound.lean`) add the third input's
+third input; their preconditions (`F32TLaunch` in `sol/Sol/F32TTheorem.lean`) add the third input's
 alignment, bounds and separation from the output.
 
-`Sol.AddSym.binop_bf16_symbolic`, the per-thread form these follow from, also proves that every byte
-at least 8 bytes outside the output rows `[out, out + 2 (T/W) stride_out + 16 W)` is unchanged. The
+`Sol.AddSym.unchanged` proves that every byte at least 8 bytes outside the output rows
+`[out, out + 2 (T/W) stride_out + 16 W)` is unchanged, and each template has the same theorem. The
 8-byte margin comes from TensorLean's memory model, where one cell can be up to 8 bytes wide.
 
 The spec terms (`vecSpec`, `tailSpec`) apply the op's value functions to input cells at fixed
 addresses in the initial memory; a lemma per output position shows that the value the kernel stores
 equals them.
 
-## Preconditions (`AddLaunch` in `sol/Sol/AddSymSound.lean`)
+## Preconditions (`AddLaunch` in `sol/Sol/AddSymTheorem.lean`)
 
 - Grid: 256 threads per CTA, `G` CTAs on x, cluster 1, `256 G ≤ 2^31`.
 - Shapes are variables: `n`, `W`, `T` and the three row strides are any values with
@@ -382,8 +382,8 @@ equals them.
 
 ## Coverage of the elementwise ops (contiguous inputs)
 
-The fp16 instances are `Sol/Ew<Op>F16.lean` and `Sol/Un<Op>F16.lean`, the fp32 ones `Sol/Ew<Op>F32.lean`
-and `Sol/Un<Op>F32.lean`. Each op has the same status in bf16 and fp16; the fp16 versions of exp, tanh,
+The fp16 instances are `Sol.Ew<Op>F16` and `Sol.Un<Op>F16`, the fp32 ones `Sol.Ew<Op>F32` and
+`Sol.Un<Op>F32`, in the kernel tables `Sol/<Template>Kernels.lean`. Each op has the same status in bf16 and fp16; the fp16 versions of exp, tanh,
 sigmoid and log2 fail the same way as the bf16 ones. maximum, minimum, relu and leaky_relu are proved
 in all three dtypes (in bf16 and fp16 with the TensorLean fork, item 27); the other ops below still stop
 TensorLean's parser or executor on the same kinds of instruction (`copysign.f32`, calls with `.param`
@@ -891,9 +891,9 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    screen got past the `selp` and stopped at the first `prmt`; with the new step
    it runs end to end. `Sol/Cmp*.lean` is the fp32 two-input template (`Sol/F32*.lean`) adapted to
    a 1-byte output: the output row starts at `o + q so`, the full window's word at `o + q so + 4 r`
-   (the kernel's `(x + 3) & -4`, `Sol/CmpEval.lean`) and tail byte `j` at `o + q so + 4 r + j`; the
+   (the kernel's `(x + 3) & -4`, `Sol/CmpTheorem.lean`) and tail byte `j` at `o + q so + 4 r + j`; the
    preconditions ask the output pointer and row stride to be multiples of 4 (`CmpLaunch.o4`, `so4`).
-   `cmp_f32_symbolic` and `cmp_f32_every_element` state that each full window's word holds the four
+   `cmp_f32_every_element` states that each full window's word holds the four
    comparisons of the window's inputs, element `j` in byte `j` (`vecSpec`), and each tail byte the
    comparison of its two inputs (`tailSpec`); `pack4_val` and `byte_val` give those values as integers
    (byte `j` is 1 where the comparison gives 1, else 0). The comparison is the kernel's own `setp`
@@ -907,7 +907,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    with one vector store (`st.global.v2.b32` at the kernel's `(x + 7) & -8`); the tail stores one byte per
    element, up to 7. `Sol/Cmp16*.lean` is item 25's template with 16-bit inputs (`A = a + 2 q sa`, halves
    of 32-bit cells) and windows of 8: output word `j < 2` at `o + q so + 8 r + 4 j` holds the comparisons
-   of elements `8 r + 4 j` to `8 r + 4 j + 3` (`cmp_b16_symbolic`, `cmp_b16_every_element`); the
+   of elements `8 r + 4 j` to `8 r + 4 j + 3` (`cmp_b16_every_element`); the
    preconditions ask the output pointer and row stride to be multiples of 8 and the input strides of 8
    elements (`Cmp16Launch`). `Sol/Cmp16Ops.lean` checks the twelve kernels' paths, and
    `Sol/Cmp16Calib.lean` fails by design with item 25's three mutations on the bf16 eq kernel.
@@ -935,8 +935,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    broadcast templates (`Sol/F32B*.lean`, `Sol/F32A*.lean`) do for the value kernels; the output's
    address terms are item 25's. The full window's word holds the comparisons of the
    window's four elements with the broadcast element, element `j` in byte `j`, and each tail byte the
-   comparison of its element with it, in the kernel's operand order (`cmp_f32_symbolic`,
-   `cmp_f32_every_element` in each namespace). The preconditions are item 25's (`CmpLaunch`), which
+   comparison of its element with it, in the kernel's operand order (`cmp_f32_every_element` in each namespace). The preconditions are item 25's (`CmpLaunch`), which
    still ask the broadcast pointer for 16-byte alignment, as the fp32 broadcast templates do.
    `Sol/CmpBOps.lean` and `Sol/CmpAOps.lean` check the twelve kernels' paths (`decide`);
    `Sol/CmpBCalib.lean` and `Sol/CmpACalib.lean` fail by design with item 25's three mutations on
@@ -947,7 +946,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    item 26's template adapted the way item 28 adapts item 25's: the broadcast input is one 16-bit
    element per row at its row pointer, read once per full window and once per tail byte. Each of the
    two output words of a full window holds the comparisons of four elements of the other input with
-   the broadcast element (`cmp_b16_symbolic`, `cmp_b16_every_element` in each namespace). The
+   the broadcast element (`cmp_b16_every_element` in each namespace). The
    preconditions are item 26's (`Cmp16Launch`), including 16-byte alignment of the broadcast pointer.
    `Sol/Cmp16BOps.lean` and `Sol/Cmp16AOps.lean` check the 24 kernels' paths (`decide`);
    `Sol/Cmp16BCalib.lean` and `Sol/Cmp16ACalib.lean` fail by design with item 26's three mutations
@@ -968,8 +967,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    strided ones, and `CmpNx` is `CmpMx` with the inputs' roles exchanged (its terms are `CmpMx`'s
    with parameters 0 and 8, and 40 and 44, swapped, matched structurally). Each full window's word
    holds the comparisons of elements `4 r` to `4 r + 3` of the two rows, element `j` in byte `j`, and
-   each tail byte its element's comparison, in the kernel's operand order (`cmp_f32_symbolic`,
-   `cmp_f32_every_element` in each namespace). The preconditions (`CmpLaunch` in each `Sound` file)
+   each tail byte its element's comparison, in the kernel's operand order (`cmp_f32_every_element` in each namespace). The preconditions (`CmpLaunch` in each `Theorem` file)
    bound each strided row's reads below `row + 4 (4 W) ss + 64 < 2^62` and put the output at least 12
    bytes past `row + 4 (4 W) ss` (item 25 asks 8 bytes past the row's window block; a strided read can
    end 4 bytes past `row + 4 (4 W - 1) ss`, which with stride 0 is the row pointer itself); the strided
@@ -985,8 +983,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    reads per full window and one per tail byte, and a contiguous input as in item 26 (four 32-bit words
    per full window, with the 16-byte alignment branch decided by the preconditions). Each full window's
    two output words hold the comparisons of elements `8 r` to `8 r + 7` of the two rows, element `k` in
-   byte `k % 4` of word `k / 4`, and each tail byte its element's comparison (`cmp_b16_symbolic`,
-   `cmp_b16_every_element` in each namespace). The preconditions (`Cmp16Launch` in each `Sound` file)
+   byte `k % 4` of word `k / 4`, and each tail byte its element's comparison (`cmp_b16_every_element` in each namespace). The preconditions (`Cmp16Launch` in each `Theorem` file)
    bound each strided row's reads below `row + 2 (8 W) ss + 64 < 2^62` and put the output at least 10
    bytes past `row + 2 (8 W) ss`; the strided input's pointer needs no alignment. `Cmp16NxTheorem`'s terms
    are `Cmp16MxTheorem`'s with the inputs' parameters swapped, as for item 30. `Sol/Cmp16SSOps.lean`,
@@ -995,25 +992,23 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    nothing that is checked); `Sol/Cmp16SSCalib.lean`, `Sol/Cmp16MxCalib.lean` and `Sol/Cmp16NxCalib.lean`
    fail by design with item 26's three mutations on each build's bf16 eq kernel.
 32. The bf16 and fp16 clamp and addcmul kernels at vector width 8 with contiguous inputs, no fork
-   change (`Sol/T16*.lean`, `Sol/TernClampBF16.lean`, `Sol/TernAddcmulBF16.lean`, `Sol/TernClampF16.lean`,
-   `Sol/TernAddcmulF16.lean`). A new template for three 16-bit inputs, built from the two-input 16-bit
+   change (`Sol/T16*.lean`, table `Sol/T16Kernels.lean`). A new template for three 16-bit inputs, built from the two-input 16-bit
    template (`AddSym`) with a third input row `C = e + 2 q se` read beside the other two (four 32-bit
    words per full window, one element per tail element). clamp's vector path packs two `selp.b16`
    results per word, which runs only with item 27's pack. Each full window's four output words hold
    `vt` of the matching words of the three rows, and each tail element `ut` of its three elements
-   (`ternop16_symbolic`, `ternop16_every_element` in `Sol.T16`); `ut` and `vt` are read off the kernel. The preconditions (`T16Launch` in `Sol/T16Sound.lean`) are `AddLaunch`'s with the
+   (`ternop16_every_element` in `Sol.T16`); `ut` and `vt` are read off the kernel. The preconditions (`T16Launch` in `Sol/T16Theorem.lean`) are `AddLaunch`'s with the
    third input's pointer, row stride and separation from the output added. `Sol/T16Calib.lean` fails by
    design on four wrong builds: bf16 addcmul checked against clamp's values, bf16 clamp with the first
    output word's halves swapped, with the tail's second element stored one element too far, and with its
    third input row read from the second input's pointer.
 33. The bf16 and fp16 clamp and addcmul kernels with all three inputs strided (vector width 8), no
-   fork change (`Sol/T16S*.lean`, `Sol/HexCongr.lean`, `Sol/S3ClampBF16.lean`, `Sol/S3AddcmulBF16.lean`,
-   `Sol/S3ClampF16.lean`, `Sol/S3AddcmulF16.lean`). A template built from the two-input strided 16-bit
+   fork change (`Sol/T16S*.lean`, `Sol/HexCongr.lean`; tables `Sol/T16SKernelsBF16.lean`, `Sol/T16SKernelsF16.lean`). A template built from the two-input strided 16-bit
    template (`UsBB`) with a third strided input read at `e + 2 q se + 2 k sse`, eight 16-bit reads per
    input per full window and one per input per tail element. Each full window's four output words hold `ht` of the six elements behind them
    (elements `2 j` and `2 j + 1` of each row), and each tail element `ut` of its three elements
-   (`ternss_b16_symbolic`, `ternss_b16_every_element` in `Sol.T16S`); `HexCongr` is the six-operand
-   congruence `ht` needs. The preconditions (`T16SLaunch` in `Sol/T16SSound.lean`) are `UsBBLaunch`'s
+   (`ternss_b16_every_element` in `Sol.T16S`); `HexCongr` is the six-operand
+   congruence `ht` needs. The preconditions (`T16SLaunch` in `Sol/T16STheorem.lean`) are `UsBBLaunch`'s
    with the third input's pointer, row stride, element step and separation from the output added.
    `Sol/T16SCalib.lean` fails by design on
    item 32's four mutations, made on the strided bf16 clamp kernel.
@@ -1021,10 +1016,10 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 34. The fp32 clamp, addcmul, addcdiv and lerp kernels in the six builds where some inputs are contiguous
    along the row and the others strided (vector width 4), no fork change (`Sol/F32X*.lean` and the
    instances `Sol/X<Op>F32<MIX>.lean`, where `<MIX>` names each input `C` for contiguous or `S` for
-   strided, for example `Sol/XLerpF32CSS.lean`). One template per mix.
+   strided, for example `Sol.XLerpF32CSS`). One template per mix.
    A contiguous input is read as two 64-bit words per full window and a strided one as four 32-bit
    reads at `p + 4 q rs + 4 k ss`. Each full-window element holds `vt` of its three input elements and each tail
-   element `bt` of its three (`ternx_f32_symbolic`, `ternx_f32_every_element` in `Sol.F32X<MIX>`); the
+   element `bt` of its three (`ternx_f32_every_element` in `Sol.F32X<MIX>`); the
    template takes the two value functions separately, which lerp needs (its full windows compute the
    multiply with the operands in the other order in some mixes). The preconditions (`F32XLaunch` in
    `Sol/F32XSound<MIX>.lean`) are the launch parameters (three input pointers, row strides and an
@@ -1037,10 +1032,9 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    second input's second strided element read from the third element's address.
 
 35. The fp32 lerp kernel with all three inputs strided, no fork change (`Sol/F32S3LPaths.lean`,
-   `Sol/F32S3LSound.lean`, `Sol/F32S3LTheorem.lean`, `Sol/S3LLerpF32.lean`). Its full windows compute
+   `Sol/F32S3LTheorem.lean`, `Sol/F32S3LTheorem.lean`, `Sol/F32S3LKernels.lean`). Its full windows compute
    `fma(y - x, w, x)` and its tail `fma(w, y - x, x)`, so the all-strided template, which takes one value
-   function, could not take it. `F32S3L` is a copy of that template (`F32S3`) in which full windows store `vt` and the tail `bt` (`ternss_f32_symbolic`,
-   `ternss_f32_every_element` in `Sol.F32S3L`), with the same preconditions (`F32S3Launch`).
+   function, could not take it. `F32S3L` is a copy of that template (`F32S3`) in which full windows store `vt` and the tail `bt` (`ternss_f32_every_element` in `Sol.F32S3L`), with the same preconditions (`F32S3Launch`).
    `Sol/S3LSpecs.lean` checks the values
    (table above). `Sol/S3LCalib.lean` fails by design on four checks: the full windows checked against
    the tail's value function, the kernel with the first two elements of the full-window store swapped,
@@ -1049,15 +1043,14 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
 
 36. The bf16 and fp16 clamp and addcmul kernels (vector width 8) in the six builds where some inputs are
    contiguous along the row and the others strided, no fork change (`Sol/T16X*.lean` and the instances
-   `Sol/X<Op><DT><MIX>.lean`, for example `Sol/XClampBF16CSS.lean`). One template per mix, recorded from the bf16
+   `Sol/T16XKernels<MIX><DT>.lean`, for example `Sol.XClampBF16CSS`). One template per mix, recorded from the bf16
    clamp kernel; the fp16 kernels and both dtypes' addcmul take the
    same templates. A contiguous input is read as four 32-bit cells per full window and a strided one as
    eight 16-bit elements at `p + 2 q rs + 2 k ss`. Each of a
    full window's four output cells holds `ht` of six operands: each strided input's two elements behind it,
    and each contiguous input's 32-bit cell in both of its places, of which `ht` takes the low half in the
    first and the high half in the second, so the six-operand congruence of item 33 (`HexCongr`) applies
-   unchanged. Each tail element holds `ut` of its three elements (`ternx_b16_symbolic`,
-   `ternx_b16_every_element` in `Sol.T16X<MIX>`). The preconditions (`T16XLaunch` in
+   unchanged. Each tail element holds `ut` of its three elements (`ternx_b16_every_element` in `Sol.T16X<MIX>`). The preconditions (`T16XLaunch` in
    `Sol/T16XSound<MIX>.lean`) are the launch parameters, the same 32-bit range bounds as the other 16-bit
    templates, and each input's separation from the output. `Sol/T16XSpecs.lean` checks the values (table above).
    `Sol/T16XCalib.lean` fails by design on four wrong builds of the bf16 mix with the first input
@@ -1102,8 +1095,8 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
      giving a 16-bit truncation term. Both steps are proved in `PtxSem/Symbolic/MetaTheory/StepSoundVal.lean`
      (`step_prmt_imm_val`, `step_cvt_u16u32_val`; the truncation from the 16-bit component of
      `ReadsValBits32`), and both executors take them.
-   Statements: `Sol/F32WTheorem.lean` (`where_f32_symbolic`, `where_f32_every_element`) and
-   `Sol/T16WTheorem.lean` (`where16_symbolic`, `where_bf16_every_element`, `where_f16_every_element`).
+   Statements: `Sol/F32WTheorem.lean` (`where_f32_every_element`) and
+   `Sol/T16WTheorem.lean` (`where_bf16_every_element`, `where_f16_every_element`).
    With `R` rows of `n` elements, element `k` of row `q` ends holding the element of the first input `x`
    where its condition byte is not 0, else the element of `y`, at the same row and element. In a full
    window the condition byte is byte `k mod 4` (fp32) of the 32-bit word at `c + q sc + 4 (k / 4)`, read
@@ -1113,7 +1106,7 @@ Devak asked to extend TensorLean. The extension is `tensorlean-fork.patch`, appl
    compared with 0. The tail's choice is a branch on that byte, which the executor merges and records as
    a guard, so the grid theorem needs each such guard to have a truth value: the theorems assume every
    condition byte the kernel reads is an integer (`hcond`), as a bool tensor's bytes are. The launch
-   preconditions (`F32WLaunch`, `T16WLaunch` in the `Sound` files) are the three-input ones with the
+   preconditions (`F32WLaunch`, `T16WLaunch` in the `Theorem` files) are the three-input ones with the
    condition's row stride `sc` in bytes, a multiple of 4 (fp32) or 8 (bf16, fp16). The value is the
    select read off the kernel, counted as indexing and memory only. `Sol/F32WCalib.lean` and
    `Sol/T16WCalib.lean` fail by design on four checks each: a full window taking one element's condition
@@ -1261,6 +1254,12 @@ proof have the same statement as before, and nothing uses an axiom beyond the th
 `PathsOk`, the bundle of path checks that each instance proves, and the reductions' `*_fixed_launch` lemmas are
 stated in a new form. The calibration modules fail on the same theorems with the same error text as before.
 
+Re-check (after the second simplification): the 390 one-kernel files became 48 tables, and each elementwise
+family's per-window theorem (`*_symbolic`) went, since its per-element theorem now follows from the window argument
+by one tactic (`every_element` in `Sol/GridCore.lean`). All 387 modules that should build do, and the 64 calibration
+modules fail as before. The same script finds the same statement for the 447 `every_element` theorems, the 481
+reference facts and the 18 reductions, and no further axiom.
+
 ## How it works
 
 TensorLean's release ships the PTX semantics, a PTX structurer (`stmt_of%`), a certified symbolic
@@ -1280,19 +1279,19 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
    the stored values left as functions of the input elements (`record_paths`, `Sol/Record.lean`; the record is a
    `Split`, `Sol/PathCheck.lean`). `PathsOk` is one Boolean check, `Split.check`: a kernel's own runs match the
    record.
-4. The template's `Eval` file gives the value of each recorded address and test for a symbolic shape. The
-   `node_values` command (`Sol/NodeEval.lean`) finds each value from its operands' values and proves it; what
-   needs a hand-written lemma is the row and window split (`Sol/GridCore.lean` and the first lines of the file).
-5. The template's `Sound` file states the launch assumptions and what a thread writes, and proves that reads stay
-   in the input rows, that no two threads write overlapping cells and that store bases don't wrap. Its `Theorem`
-   file has the grid theorem (`*_symbolic`) and the per-element theorem (`*_every_element`), for any kernel body
+4. The template's `Theorem` file first gives the value of each recorded address and test for a symbolic shape. The
+   `node_values` command (`Sol/NodeEval.lean`) finds each value from its operands' values and proves it; the row and
+   window split is proved once (`ThreadOk.eval` there).
+5. The file goes on with the launch assumptions, the proof that such a launch fits the recorded windows (`fits`: reads
+   stay in the input rows, no two threads write overlapping cells, store bases don't wrap), the theorem that memory
+   outside the output is unchanged (`unchanged`), and the per-element theorem (`*_every_element`), for any kernel body
    and value functions that satisfy `PathsOk`. The step from the threads' runs to the final memory is shared
-   (`Sol/GridCore.lean`).
-6. An instance (`Sol/EwAdd.lean` and so on) holds the kernel's PTX, its value functions and one line,
-   `instance_of` (`Sol/Instance.lean`), which decides `PathsOk` in the Lean kernel, proves that the value functions
-   depend only on their operands' values, applies the template, and fails on any axiom besides `propext`,
-   `Classical.choice` and `Quot.sound`. `gen/gen_instance.py` writes these files. Nothing in the generator or in
-   `record_paths` is trusted: a wrong PTX, record or operation fails the build.
+   (`Split.elements` in `Sol/GridCore.lean`).
+6. The kernels of a template are in one table (`Sol/AddSymKernels.lean` and so on). Each holds the kernel's PTX, its
+   value functions and one line, `instance_of` (`Sol/Instance.lean`), which decides `PathsOk` in the Lean kernel,
+   proves that the value functions depend only on their operands' values, applies the template, and fails on any
+   axiom besides `propext`, `Classical.choice` and `Quot.sound`. `gen/gen_instance.py` adds a kernel to its table.
+   Nothing in the generator or in `record_paths` is trusted: a wrong PTX, record or operation fails the build.
 
 The templates. `ut`, `vt` and the like are the value functions an instance gives.
 
@@ -1391,5 +1390,5 @@ same build calibration (`Sol/AddCalib.lean`).
    CUTE_DSL_KEEP=ptx` writes the PTX. `EW_DTYPE` is `f16` or `f32` (default bf16), `EW_STEPS` gives each input's row
    step (`1,0` broadcasts the second input, `1,s` makes it strided) and `EW_VEC` the vector width; for two outer
    dimensions call `compile_kernel(f, (f32, f32, f32), f32, (1, 1), 2, 4)`. Then
-   `gen/gen_instance.py LIKE NAME OP <the .ptx>` writes `Sol/NAME.lean` from an instance `LIKE` of the same template:
-   `gen/gen_instance.py EwAddF32 EwMaximumF32 maximum maximum_f32.ptx`.
+   `gen/gen_instance.py LIKE NAME <the .ptx>` adds `Sol.NAME` to the table that holds `LIKE`, a kernel of the same
+   template: `gen/gen_instance.py EwAddF32 EwMaximumF32 maximum_f32.ptx`.

@@ -1,11 +1,5 @@
-import Sol.O2AddF32
-import Sol.O2SubF32
-import Sol.O2MulF32
-import Sol.O2DivF32
-import Sol.O2MaximumF32
-import Sol.O2MinimumF32
-import Sol.EwMaximumF32
-import Sol.EwMinimumF32
+import Sol.F32OKernels
+import Sol.F32Kernels
 import Sol.F32Specs
 
 /-! # Reference computations for the fp32 two-input kernels with two outer dimensions

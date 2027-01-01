@@ -1,11 +1,4 @@
-import Sol.NxAdd
-import Sol.NxSub
-import Sol.NxMul
-import Sol.NxDiv
-import Sol.NxAddF16
-import Sol.NxSubF16
-import Sol.NxMulF16
-import Sol.NxDivF16
+import Sol.B16NKernels
 import Sol.EwSpecs
 import Sol.SpecsF16
 import Sol.SsBSpecs
