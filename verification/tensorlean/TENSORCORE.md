@@ -483,7 +483,8 @@ Lean 4.34.1), then `tensorlean-async-reads.patch`, `tensorlean-cta-shared.patch`
 `lake build Sol.Tc.KStep Sol.Tc.CtaTc Sol.Tc.GemmRun`. Build `Sol.Tc.GemmTr00` … `Sol.Tc.GemmTr16` one at a time
 (each 9 to 90 s and up to about 9 GB), then `Sol.Tc.GemmTrace` and `Sol.Tc.CtaTr`. `Sol.Tc.TcCalib` fails by design. For the general launches build, for each K, `Sol.TcK<K>.GemmLit` and
 `GemmLitE` (4 to 10 minutes each, 5 to 6 GB), the trace stretches `GemmTr00` … and `GemmTrE00` … (about
-2 minutes and 7 GB each: a stretch of 200 steps is checked 50 steps at a time, see `Tc/GemmStretch`), then `GemmChk` and `GemmChkE`, then `GemmMain`. The shared proofs
+2 minutes and 7 GB each: a stretch of 200 steps is checked 50 steps at a time, see `Tc/GemmStretch`), then `GemmChk` and
+`GemmChkE` (18 and 43 minutes at K = 192, 50 and 62 at K = 512, up to 14 GB: one at a time, on a machine with 16 GB), then `GemmMain`. The shared proofs
 (`Sol.Tc.GemmErrE` and what it imports) take about 5 minutes in all and need none of these.
 To regenerate: `lake env lean Sol/Tc/BlockProbe.lean > items.txt`,
 then `gen/gen_tc_block.py items.txt Sol/Tc/GemmBlock.lean`.
