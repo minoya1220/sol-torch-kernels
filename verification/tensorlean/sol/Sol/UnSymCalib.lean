@@ -1,5 +1,4 @@
-import Sol.UnNeg
-import Sol.UnAbs
+import Sol.UnSymKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
 
@@ -9,8 +8,8 @@ of 3) and on the neg kernel paired with abs's value functions. -/
 namespace Sol.UnSymCalib
 open Sol.UnSym Sol.UnSym.N
 
-def mutLane : Stmt := stmt_of% (mutate (include_str "neg_bf16.ptx") 97 "%rs27, %rs25" "%rs27, %rs26") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
-def mutWindow : Stmt := stmt_of% (mutate (include_str "neg_bf16.ptx") 60 "%r18, %r17, 3" "%r18, %r17, 2") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32_Int32_0"
+def mutLane : Stmt := stmt% (mutate (include_str "neg_bf16.ptx") 97 "%rs27, %rs25" "%rs27, %rs26")
+def mutWindow : Stmt := stmt% (mutate (include_str "neg_bf16.ptx") 60 "%r18, %r17, 3" "%r18, %r17, 2")
 
 #eval (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs Sol.UnNeg.body (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec
 #eval (kernel Sol.UnNeg.ut Sol.UnNeg.vt).runs mutLane (kernel Sol.UnNeg.ut Sol.UnNeg.vt).vec

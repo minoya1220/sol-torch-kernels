@@ -15,8 +15,8 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.CmpMxCalib
 open Sol.CmpMx
 
-def bodyPack : Stmt := stmt_of% (mutate (include_str "cmp_eq_f32_cs.ptx") 121 "%r47, %r43, %r46, 0x5410U" "%r47, %r43, %r46, 0x1054U") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (mutate (include_str "cmp_eq_f32_cs.ptx") 157 "[%rd8+1], %rs2" "[%rd8+2], %rs2") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def bodyPack : Stmt := stmt% (mutate (include_str "cmp_eq_f32_cs.ptx") 121 "%r47, %r43, %r46, 0x5410U" "%r47, %r43, %r46, 0x1054U")
+def bodyTail : Stmt := stmt% (mutate (include_str "cmp_eq_f32_cs.ptx") 157 "[%rd8+1], %rs2" "[%rd8+2], %rs2")
 
 set_option maxRecDepth 100000
 

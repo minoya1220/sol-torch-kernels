@@ -5,8 +5,8 @@ import Sol.Cmp16NxBody
 # The twelve bf16 and fp16 comparison kernels with the first input strided and the second contiguous (eq, ne, lt, le, gt, ge; bool output)
 
 Each kernel's paths match the template's records with its own comparison (checked by `decide` in the
-Lean kernel), and each comparison reads no valuation, so `cmp_b16_symbolic` and
-`cmp_b16_every_element` apply. The comparisons are the kernels' own `setp` instructions on bf16 or fp16
+Lean kernel), and each comparison reads no valuation, so the theorem
+`cmp_b16_every_element` applies. The comparisons are the kernels' own `setp` instructions on bf16 or fp16
 (`setp.eq`, `setp.neu`, `setp.lt`, `setp.le`, `setp.gt`, `setp.ge`).
 -/
 

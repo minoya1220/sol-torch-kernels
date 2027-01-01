@@ -1,7 +1,4 @@
-import Sol.BcAddF32
-import Sol.BcSubF32
-import Sol.BcMulF32
-import Sol.BcDivF32
+import Sol.F32BKernels
 import Sol.F32Specs
 import Sol.F32Comm
 

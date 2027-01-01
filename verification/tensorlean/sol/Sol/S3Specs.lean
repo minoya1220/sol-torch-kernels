@@ -1,8 +1,5 @@
-import Sol.S3ClampF32
-import Sol.S3AddcmulF32
-import Sol.S3AddcdivF32
-import Sol.TernClampF32
-import Sol.TernAddcmulF32
+import Sol.F32S3Kernels
+import Sol.F32TKernels
 import Sol.F32Specs
 
 /-! # Reference computations for the fp32 three-input kernels with all inputs strided

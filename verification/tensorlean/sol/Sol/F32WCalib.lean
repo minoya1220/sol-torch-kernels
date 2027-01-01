@@ -9,10 +9,10 @@ a tail element choosing the inputs the other way round). Every `theorem` below m
 namespace Sol.F32WCalib
 open Sol.F32W Sol.F32W.N
 
-def mutByte : Stmt := stmt_of% (mutate (include_str "where_f32.ptx") 104 "%r36, %r56, 0, 0x7773U" "%r36, %r56, 0, 0x7772U") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def mutSwap : Stmt := stmt_of% (mutate (include_str "where_f32.ptx") 143 "%r50, %r48, %r5, %p26" "%r50, %r5, %r48, %p26") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def mutTail : Stmt := stmt_of% (mutate (include_str "where_f32.ptx") 165 "%rs5, [%rd10]" "%rs5, [%rd10+1]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def mutChoice : Stmt := stmt_of% (mutate (include_str "where_f32.ptx") 167 "%rd30, %rd12, %rd11, %p10" "%rd30, %rd11, %rd12, %p10") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def mutByte : Stmt := stmt% (mutate (include_str "where_f32.ptx") 104 "%r36, %r56, 0, 0x7773U" "%r36, %r56, 0, 0x7772U")
+def mutSwap : Stmt := stmt% (mutate (include_str "where_f32.ptx") 143 "%r50, %r48, %r5, %p26" "%r50, %r5, %r48, %p26")
+def mutTail : Stmt := stmt% (mutate (include_str "where_f32.ptx") 165 "%rs5, [%rd10]" "%rs5, [%rd10+1]")
+def mutChoice : Stmt := stmt% (mutate (include_str "where_f32.ptx") 167 "%rd30, %rd12, %rd11, %p10" "%rd30, %rd11, %rd12, %p10")
 
 #eval kernel.runs bd kernel.vec
 #eval kernel.runs mutByte kernel.vec

@@ -1,16 +1,5 @@
-import Sol.UnNegF16
-import Sol.UnAbsF16
-import Sol.UnSquareF16
-import Sol.UnFloorF16
-import Sol.UnCeilF16
-import Sol.UnTruncF16
-import Sol.UnRoundF16
-import Sol.UnReciprocalF16
-import Sol.UnSqrtF16
-import Sol.EwAddF16
-import Sol.EwSubF16
-import Sol.EwMulF16
-import Sol.EwDivF16
+import Sol.UnSymKernels
+import Sol.AddSymKernels
 
 /-! # Reference computations for the fp16 instances
 

@@ -457,11 +457,30 @@ def nodeValues (env : Expr) : MetaM (Array (Name × Term)) := do
     out := out.push (n, ← v.stx)
   return out
 
-/-- `node_values (h : Facts …) in env` finds the value `v` of each integer term `N.n5` that `record_paths` named
-and proves `theorem e5 (h : Facts …) : N.n5.eval env = some v`. `Facts` is the file's own conjunction of
-`ThreadOk`, `RowOk` and other bounds, which the arithmetic reads. The values of `N.nT`, `N.nR` and `N.nQ`
-come from the theorems `eT`, `eR` and `eQ`. -/
+/-- The offset of the first parameter that `t` reads. -/
+def firstParam : SymTerm → Option ℕ
+  | .var (.param off _) => some off
+  | .app1 _ x => firstParam x
+  | .app2 _ x y => firstParam x <|> firstParam y
+  | .app3 _ x y z => firstParam x <|> firstParam y <|> firstParam z
+  | _ => none
+
+/-- `node_values (h : Facts cx tid q r …) in env` finds the value `v` of each integer term `N.n5` that `record_paths`
+named and proves `theorem e5 (h : Facts …) : N.n5.eval env = some v`, after `eT`, `eR` and `eQ` for the thread `N.nT`,
+its window `N.nR` and its row `N.nQ`. `Facts` is the file's own conjunction, which starts with `ThreadOk` and goes on
+with `RowOk` and other bounds, and which the arithmetic reads. -/
 elab "node_values " "(" h:ident " : " facts:term ")" " in " env:term : command => do
+  let id (s : String) := mkIdent (.mkSimple s)
+  let row := (← getCurrNamespace) ++ `N.nR
+  let some off := firstParam (← Command.liftTermElabM (evalNode (mkConst row))) | throwError "node_values: {row} reads no parameter"
+  let off := quote off
+  let add (e : String) (n : Name) (v : Term) (pf : Term) : Command.CommandElabM Unit := do
+    unless (← getEnv).contains ((← getCurrNamespace) ++ .mkSimple e) do
+      Command.elabCommand (← `(command| theorem $(id e) ($h : $facts) : SymTerm.eval $env $(mkIdent n) = some $v := $pf))
+  let all ← `(($(h).1.eval $off rfl rfl rfl))
+  add "eT" `N.nT (← `(256 * $(id "cx") + $(id "tid"))) (← `($all.1))
+  add "eR" `N.nR (id "r") (← `($all.2.1))
+  add "eQ" `N.nQ (id "q") (← `($all.2.2))
   let vs ← Command.runTermElabM fun _ => do
     nodeValues (← Term.elabTermEnsuringType env (← mkArrow (mkConst ``Var) (← mkAppM ``Option #[mkConst ``Int])))
   for (n, v) in vs do

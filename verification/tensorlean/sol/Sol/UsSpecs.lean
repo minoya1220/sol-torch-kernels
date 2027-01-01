@@ -1,24 +1,5 @@
-import Sol.UsNegF32
-import Sol.UsAbsF32
-import Sol.UsSquareF32
-import Sol.UsFloorF32
-import Sol.UsCeilF32
-import Sol.UsTruncF32
-import Sol.UsRoundF32
-import Sol.UsReciprocalF32
-import Sol.UsSqrtF32
-import Sol.UsRsqrtF32
-import Sol.UsExp2F32
-import Sol.UsHardsigmoidF32
-import Sol.UsHardswishF32
-import Sol.UsReluF32
-import Sol.UsLeakyReluF32
-import Sol.UnRsqrtF32
-import Sol.UnExp2F32
-import Sol.UnHardsigmoidF32
-import Sol.UnHardswishF32
-import Sol.UnReluF32
-import Sol.UnLeakyReluF32
+import Sol.F32SKernels
+import Sol.F32UKernels
 import Sol.F32Specs
 
 /-! # Reference computations for the strided one-input fp32 kernels

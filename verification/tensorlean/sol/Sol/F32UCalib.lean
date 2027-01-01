@@ -1,5 +1,4 @@
-import Sol.UnNegF32
-import Sol.UnAbsF32
+import Sol.F32UKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,9 +8,9 @@ and on a kernel paired with the wrong operation. Every `theorem` below must fail
 namespace Sol.F32UCalib
 open Sol.F32U Sol.F32U.N
 
-def mutLane : Stmt := stmt_of% (mutate (include_str "neg_f32.ptx") 97 "[%rd27], {%r33, %r34, %r37, %r38}" "[%rd27], {%r34, %r33, %r37, %r38}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
-def mutWindow : Stmt := stmt_of% (mutate (include_str "neg_f32.ptx") 59 "%r18, %r17, 2" "%r18, %r17, 1") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
-def mutTail : Stmt := stmt_of% (mutate (include_str "neg_f32.ptx") 116 "neg.f32" "abs.f32") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32_Int32_0"
+def mutLane : Stmt := stmt% (mutate (include_str "neg_f32.ptx") 97 "[%rd27], {%r33, %r34, %r37, %r38}" "[%rd27], {%r34, %r33, %r37, %r38}")
+def mutWindow : Stmt := stmt% (mutate (include_str "neg_f32.ptx") 59 "%r18, %r17, 2" "%r18, %r17, 1")
+def mutTail : Stmt := stmt% (mutate (include_str "neg_f32.ptx") 116 "neg.f32" "abs.f32")
 
 #eval (kernel Sol.UnNegF32.ut).runs Sol.UnNegF32.body (kernel Sol.UnNegF32.ut).vec
 #eval (kernel Sol.UnNegF32.ut).runs mutLane (kernel Sol.UnNegF32.ut).vec

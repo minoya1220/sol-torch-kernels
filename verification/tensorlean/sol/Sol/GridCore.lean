@@ -3,6 +3,7 @@ import Sol.PathCheck
 import Sol.NodeEval
 import Sol.WarpEnv
 import Mathlib.Tactic.IntervalCases
+import Mathlib.Tactic.Linarith
 
 /-!
 # From each thread's run to the grid's final memory, for the elementwise kernels
@@ -21,7 +22,7 @@ open PtxSem.Symbolic.Reconstruct.PureCert PtxSem.Symbolic.Reconstruct.StmtCert
 open PtxSem.Symbolic.Reconstruct.StepVal PtxSem.Symbolic.Reconstruct.GridBridge PtxSem.Symbolic.Reconstruct.Summary
 
 namespace Sol
-open Sol.AddConc
+open Sol.AddConc IntEval
 
 variable {𝕜 : Type} [Field 𝕜] [LinearOrder 𝕜] [IsStrictOrderedRing 𝕜] [FloorRing 𝕜]
   [Spec.Transcendental 𝕜]
@@ -392,20 +393,35 @@ def Split.sizes (k : Split) (wb : ℤ) : Prop :=
   (k.vec.w.bytes : ℤ) * k.vec.W.length = wb ∧ wb = k.tail.w.bytes * k.K ∧ k.tail.W.length ≤ k.K ∧
     k.vec.w.bytes ≤ 8 ∧ k.tail.w.bytes ≤ 8 ∧ 0 < k.K
 
+/-- The launch `L` fits the kernel's windows: the parameters `p` are loaded, rows `so` elements apart start at `o`,
+and each thread `t < T` does what `k` records for window `t % W` of row `t / W`. Elements have `es` bytes, windows
+`wb`. -/
+structure Split.Fits (k : Split) (p : Params) (L : Launch 𝕜) (G : ℕ) (M₀ : Mem 𝕜) (o n W T so es wb : ℤ) : Prop where
+  loaded : p.Loaded L G
+  sizes : k.sizes wb
+  elem : es = k.tail.w.bytes
+  specs : p.specs = k.ps
+  pW : (k.offW, .w32, W) ∈ p
+  W1 : 1 ≤ W
+  W2 : W < 2 ^ 31
+  pT : (k.offT, .w32, T) ∈ p
+  T1 : T < 2 ^ 31
+  pS : ∃ S, (k.offS, .w32, S) ∈ p ∧ 1 ≤ S ∧ S < 2 ^ 31
+  so0 : 0 ≤ so
+  o0 : 0 ≤ o
+  rows : n ≤ so ∨ T ≤ W
+  threads : ∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
+    k.Ok (p.env c.val i.val) (gridEnvV L 256 c i) M₀ (o + es * ((256 * (c.val : ℤ) + i.val) / W * so))
+      ((256 * (c.val : ℤ) + i.val) % W) n o (o + es * (T / W * so) + wb * W) wb
+
 /-- **The grid's final memory for a kernel that splits each row into windows.** Thread `t = 256 c + i`
 handles window `r = t % W` of row `q = t / W`; the output row starts at `P = o + es q so`.
 
 1. A full window's cell `j` ends at `P + wb r + w j` with the value that the full path stores there.
 2. In a tail window, element `K r + j < n` ends at `P + wb r + es j` with the tail path's value.
 3. Memory at least 8 bytes away from `[o, o + es (T / W) so + wb W)` is unchanged. -/
-theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜} {o so n T W wb : ℤ}
-    {p : Params} {G : ℕ} (hchk : k.check body = true) (hsz : k.sizes wb) (hp : p.Loaded L G) (hps : p.specs = k.ps)
-    (hW : (k.offW, .w32, W) ∈ p) (hW1 : 1 ≤ W) (hW2 : W < 2 ^ 31) (hT : (k.offT, .w32, T) ∈ p) (hT2 : T < 2 ^ 31)
-    {S : ℤ} (hS : (k.offS, .w32, S) ∈ p) (hS1 : 1 ≤ S) (hS2 : S < 2 ^ 31)
-    (hso : 0 ≤ so) (ho : 0 ≤ o) (hrows : n ≤ so ∨ T ≤ W)
-    (hok : ∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
-      k.Ok (p.env c.val i.val) (gridEnvV L 256 c i) M₀ (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so))
-        ((256 * (c.val : ℤ) + i.val) % W) n o (o + k.tail.w.bytes * (T / W * so) + wb * W) wb)
+theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜} {o so n T W es wb : ℤ}
+    {p : Params} {G : ℕ} (hchk : k.check body = true) (hF : k.Fits p L G M₀ o n W T so es wb)
     (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
     (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
     (regs : Fin L.nctaid.size → Fin 256 → RegFile 𝕜)
@@ -414,16 +430,17 @@ theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜
     (hfin : g_f.Finished) :
     (∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
       k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K ≤ n → ∀ (j : ℕ) (hj : j < k.vec.W.length), ∃ v,
-        g_f.global.rd (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W) +
+        g_f.global.rd (o + es * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W) +
           k.vec.w.bytes * (j : ℤ)).toNat = some ⟨k.vec.w, v⟩ ∧
         ∀ u, k.vec.W[j].val.evalVal (gridEnvV L 256 c i) M₀ = some u → Val.Agree k.vec.w u v) ∧
     (∀ (c : Fin L.nctaid.size) (i : Fin 256), 256 * (c.val : ℤ) + i.val < T →
       n < k.K * ((256 * (c.val : ℤ) + i.val) % W) + k.K → ∀ (j : ℕ) (hj : j < k.tail.W.length),
         k.K * ((256 * (c.val : ℤ) + i.val) % W) + j < n → ∃ v,
-        g_f.global.rd (o + k.tail.w.bytes * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W) +
-          k.tail.w.bytes * (j : ℤ)).toNat = some ⟨k.tail.w, v⟩ ∧
+        g_f.global.rd (o + es * ((256 * (c.val : ℤ) + i.val) / W * so) + wb * ((256 * (c.val : ℤ) + i.val) % W) +
+          es * (j : ℤ)).toNat = some ⟨k.tail.w, v⟩ ∧
         ∀ u, k.tail.W[j].val.evalVal (gridEnvV L 256 c i) M₀ = some u → Val.Agree k.tail.w u v) ∧
-    (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + k.tail.w.bytes * (T / W * so) + wb * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
+    (∀ x : ℕ, (x : ℤ) + 8 ≤ o ∨ o + es * (T / W * so) + wb * W + 8 ≤ x → g_f.global.rd x = M₀.rd x) := by
+  obtain ⟨hp, hsz, rfl, hps, hW, hW1, hW2, hT, hT2, ⟨S, hS, hS1, hS2⟩, hso, ho, hrows, hok⟩ := hF
   obtain ⟨hv, hwb, htl, hv8, ht8, hK⟩ := hsz
   have hes : (0 : ℤ) < k.tail.w.bytes := by exact_mod_cast width_pos _
   have hwb0 : 0 ≤ wb := by rw [hwb]; positivity
@@ -539,6 +556,34 @@ theorem Split.cells {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜
     simp only [h, tailP, List.getElem_take] at this
     exact this
 
+/-- **Every element of every row**: element `k` of row `q` lies in window `r = k / K`, which some thread writes as
+`Split.cells` says. -/
+theorem Split.elements {k : Split} {body : Stmt} {L : Launch 𝕜} {M₀ : Mem 𝕜} {o so n T W es wb : ℤ}
+    {p : Params} {G : ℕ} (hchk : k.check body = true) (hF : k.Fits p L G M₀ o n W T so es wb)
+    (hdisj : MemRead.CellsDisjoint M₀) (hle8 : M₀.CellsLe8)
+    (hfit : ∀ a w v, M₀.load a w = some v → v.IntFits w)
+    (regs : Fin L.nctaid.size → Fin 256 → RegFile 𝕜)
+    {g_f : SGridConfig 𝕜 L.nctaid.size 256}
+    (hsteps : Relation.ReflTransGen (SGridStep L) (SGridConfig.init body L regs M₀) g_f)
+    (hfin : g_f.Finished) {R : ℕ} (hT : T = R * W) (hn : n ≤ k.K * W) (hG : R * W ≤ 256 * G)
+    {q e : ℕ} (hq : q < R) (he : (e : ℤ) < n) :
+    ∃ (c : Fin L.nctaid.size) (i : Fin 256) (r : ℤ), r = (e / k.K : ℕ) ∧ 256 * (c.val : ℤ) + i.val < T ∧
+      (256 * (c.val : ℤ) + i.val) / W = q ∧ (256 * (c.val : ℤ) + i.val) % W = r ∧
+      (k.K * r + k.K ≤ n → ∀ (j : ℕ) (hj : j < k.vec.W.length), ∃ v,
+        g_f.global.rd (o + es * (q * so) + wb * r + k.vec.w.bytes * (j : ℤ)).toNat = some ⟨k.vec.w, v⟩ ∧
+        ∀ u, k.vec.W[j].val.evalVal (gridEnvV L 256 c i) M₀ = some u → Val.Agree k.vec.w u v) ∧
+      (n < k.K * r + k.K → ∀ (j : ℕ) (hj : j < k.tail.W.length), k.K * r + j < n → ∃ v,
+        g_f.global.rd (o + es * (q * so) + wb * r + es * (j : ℤ)).toNat = some ⟨k.tail.w, v⟩ ∧
+        ∀ u, k.tail.W[j].val.evalVal (gridEnvV L 256 c i) M₀ = some u → Val.Agree k.tail.w u v) := by
+  obtain ⟨hvec, htail, -⟩ := Split.cells hchk hF hdisj hle8 hfit regs hsteps hfin
+  have hsize := hF.loaded.size
+  obtain ⟨c, i, hc, hi, ht, hq', hr'⟩ := thread_of_element hF.W1 hF.sizes.2.2.2.2.2 hn hG hq he
+  rw [← hT] at ht
+  have hv := hvec ⟨c, by omega⟩ ⟨i, hi⟩ ht
+  have htl := htail ⟨c, by omega⟩ ⟨i, hi⟩ ht
+  simp only [hq', hr'] at hv htl
+  exact ⟨⟨c, by omega⟩, ⟨i, hi⟩, _, rfl, ht, hq', hr', hv, htl⟩
+
 theorem IsRun.nil {env : Var → Option ℤ} {base : ℤ} {w : Width} : IsRun env [] base w := nofun
 
 theorem IsRun.cons {env : Var → Option ℤ} {x : SymGlobalWrite} {W : List SymGlobalWrite} {base : ℤ} {w : Width}
@@ -591,20 +636,55 @@ macro "path_reads " h:term:max : tactic => `(tactic| (
     | exact all_nil
     | refine all_cons ⟨_, by value $h, by simp only [Width.bytes]; first | omega | (push_cast; omega)⟩ ?_))
 
-/-- `Split.cells` for the file's `kernel` and `params`, applied up to the initial memory's assumptions: `chk` is
-the path check, `hL` the launch and `hok` the file's `ok`. The second divisor is `W` again. -/
-macro "split_cells% " chk:term:max hL:term:max hok:term:max : term => do
-  let ps := Lean.mkIdent `params; let k := Lean.mkIdent `kernel
-  `(Split.cells $chk (by split_sizes) ($hL).loaded rfl (by simp [$k:ident, $ps:ident]) ($hL).W1
-    (by have := ($hL).W2; omega) (by simp [$k:ident, $ps:ident]) ($hL).T1 (by simp [$k:ident, $ps:ident]) ($hL).W1
-    (by have := ($hL).W2; omega) ($hL).so0 ($hL).o0 ($hL).rows $hok)
-
 /-- `Params.Loaded` for the file's `params`, from the launch's hypotheses in the context. -/
 macro "params_loaded" : tactic => `(tactic| (
   refine ⟨‹_›, ‹_›, ‹_›, ‹_›, ?_⟩
   dsimp only [$(Lean.mkIdent `params):ident]
   each_mem
   all_goals first | assumption | ((try simp only [Width.bits]) <;> omega)))
+
+/-- For each local `0 ≤ s`, adds that the row offset `T / W * s` and the step offset `W * s` are not negative. -/
+elab "row_offsets " hW:ident hT:ident : tactic => Lean.Elab.Tactic.withMainContext do
+  for d in ← Lean.getLCtx do
+    let ty ← Lean.instantiateMVars d.type
+    if d.isImplementationDetail || !ty.isAppOfArity ``LE.le 4 then continue
+    unless (ty.getArg! 2).nat? == some 0 || (ty.getArg! 2).int? == some 0 do continue
+    unless (ty.getArg! 3).isFVar do continue
+    let s ← Lean.Elab.Term.exprToSyntax d.toExpr
+    Lean.Elab.Tactic.evalTactic (← `(tactic| (
+      have := qle $hW $hT $s
+      have := mul_nonneg (le_trans zero_le_one $hW) $s)))
+
+/-- `Params.Loaded` for the file's `params`, from the launch `hL`. -/
+macro "launch_loaded " hL:ident : tactic => `(tactic| (
+  have hW := ($hL).W1
+  have hT := ($hL).T0
+  obtain ⟨⟩ := $hL
+  row_offsets hW hT
+  try simp only [mul_assoc] at *
+  params_loaded))
+
+/-- The file's `Facts` for a thread `256 c + i < T`, from the launch `hL`. -/
+macro "launch_facts " hL:ident c:ident i:ident ht:ident : tactic => `(tactic| (
+  have h1 := ($hL).loaded.t_lt $c $i
+  have h0 : 0 ≤ 256 * (($c).val : ℤ) + ($i).val := by omega
+  have hW := ($hL).W1
+  obtain ⟨⟩ := $hL
+  unfold $(Lean.mkIdent `Facts)
+  repeat' with_reducible refine And.intro ?_ ?_
+  all_goals first
+    | with_reducible exact ThreadOk.of (by omega) (by omega) (by omega) h1 ‹_› ‹_› ‹_› ‹_› ‹_› ‹_›
+    | with_reducible exact StepOk.of hW h0 ‹_› ‹_›
+    | (with_reducible refine RowOk.of (k := ?k) hW h0 $ht ‹_› ‹_› ‹_› ‹_› ?hend ?hx ?hs ?h
+       case hs => with_reducible assumption
+       case h => rfl
+       case hx => first | with_reducible assumption | omega
+       case hend => first | with_reducible assumption | linarith)
+    | (with_reducible refine RowOk.of (k := 1) hW h0 $ht ‹_› ‹_› ‹_› ‹_› ?hend ?hx (Int.emod_one _) ?h
+       case h => rfl
+       case hx => first | with_reducible assumption | exact Int.emod_one _
+       case hend => first | with_reducible assumption | linarith)
+    | assumption))
 
 /-- `Split.Ok` for the file's `kernel`, whose windows have `K` elements. `env` is `Params.Loaded.env` for the thread. The
 values of the tail's leftover guards, if it has any, remain to be shown. -/
@@ -623,6 +703,45 @@ macro "split_ok " K:num env:term:max h:term:max : tactic => `(tactic| (refine {
   reads := by dsimp only [$(Lean.mkIdent `kernel):ident]; path_reads $h
   bases := by dsimp only [$(Lean.mkIdent `kernel):ident]; path_reads $h
   tG := ?_ } <;> try exact fun j hj => absurd hj (Nat.not_lt_zero _)))
+
+/-- `Split.Fits` for the file's `kernel` and `params`, from the launch `hL`, up to what each thread does. -/
+macro "launch_fits_threads " hL:ident : tactic => do
+  let ps := Lean.mkIdent `params; let k := Lean.mkIdent `kernel
+  `(tactic| refine {
+    loaded := ($hL).loaded
+    sizes := by split_sizes
+    elem := rfl
+    specs := rfl
+    pW := by simp [$k:ident, $ps:ident]
+    W1 := ($hL).W1
+    W2 := by have := ($hL).W2; omega
+    pT := by simp [$k:ident, $ps:ident]
+    T1 := ($hL).T1
+    pS := by
+      first
+        | (refine ⟨_, ?_, ($hL).S01, ($hL).S02⟩; simp [$k:ident, $ps:ident])
+        | (refine ⟨_, ?_, ($hL).W1, by have := ($hL).W2; omega⟩; simp [$k:ident, $ps:ident])
+    so0 := ($hL).so0
+    o0 := ($hL).o0
+    rows := ($hL).rows
+    threads := ?_ })
+
+/-- `Split.Fits` for the file's `kernel` and `params`, from the launch `hL`. Windows have `K` elements, and the launch's
+fields `[sepA, …]` keep the inputs apart from the output. -/
+macro "launch_fits " K:num hL:ident " [" seps:ident,* "]" : tactic => do
+  let names := seps.getElems
+  let vals ← names.mapM fun s => `(($hL).$s)
+  `(tactic| (
+    launch_fits_threads $hL
+    intro c i ht
+    have h := $(Lean.mkIdent `facts) $hL c i ht
+    have henv := ($hL).loaded.env c i
+    have hf := h; simp only [$(Lean.mkIdent `Facts):ident, ThreadOk, RowOk, StepOk] at hf
+    $[have $names := $vals]*
+    try simp only [mul_assoc] at $names*
+    generalize (256 * (c.val : ℤ) + i.val) / _ = q at *
+    generalize (256 * (c.val : ℤ) + i.val) % _ = r at *
+    split_ok $K henv h))
 
 /-! Equal operands give equal values. -/
 
@@ -676,5 +795,63 @@ macro_rules | `(tactic| int_congr) => `(tactic| first
   | (refine funext fun _ => ?_; int_congr)
   | (refine forall_congr fun _ => ?_; int_congr)
   | (congr 1 <;> int_congr))
+
+/-- Proves a family's `every_element` from `Split.elements`, with the theorem's hypotheses by their usual names. Windows
+have `K` elements and a full window's cells hold `m`. `[vecSpec, …]` are the definitions in which the statement gives
+the stored values, and `[hU, …]` say that a value function depends on its operands' values only. `chk` is the path
+check and `fit` the launch's `Split.Fits`. -/
+macro "every_element " K:num m:num " from " chk:term:max fit:term:max " [" defs:Lean.Parser.Tactic.simpLemma,* "]"
+    " [" hs:term,* "]" : tactic => do
+  let id := Lean.mkIdent
+  `(tactic| (
+    obtain ⟨c, i, r, hr, ht, hq', hr', hvec, htail⟩ := Split.elements $chk $fit
+      $(id `hdisj) $(id `hle8) $(id `hfit) $(id `regs) $(id `hrun) $(id `hfin) $(id `hT) (by first | assumption | (push_cast; omega)) $(id `hG) $(id `hq) $(id `hk)
+    have h := $(id `facts) $(id `hL) c i ht
+    have henv := ($(id `hL)).loaded.env c i
+    rw [hq', hr'] at h
+    have hf := h; simp only [$(id `Facts):ident, ThreadOk, RowOk, StepOk] at hf
+    obtain ⟨e, j, hj, he⟩ : ∃ e j : ℕ, j < $K ∧ $(id `k) = $K * e + j :=
+      ⟨_, _, Nat.mod_lt _ (by decide), (Nat.div_add_mod _ _).symm⟩
+    subst he
+    have hr : r = e := hr.trans (congrArg Nat.cast (by show ($K * e + j) / $K = e; omega))
+    subst hr
+    have d : ($K * e + j) / $K = e ∧ ($K * e + j) % $K = j ∧ ($K * e + j) / 2 = $K / 2 * e + j / 2 ∧
+        ($K * e + j) / 4 = $K / 4 * e + j / 4 ∧ ($K / 2 * e + j / 2) % 2 = j / 2 % 2 := by omega
+    try simp only [d]
+    -- a full window or the tail, in one statement or in two
+    first | refine ⟨fun hn => ?_, fun hn => ?_⟩ | rcases le_or_gt ($K * (e : ℤ) + $K) $(id `n) with hn | hn
+    · obtain ⟨m, hm⟩ : ∃ m, m = j / $m := ⟨_, rfl⟩
+      obtain ⟨v, hrd, hag⟩ := hvec (show (($K : ℕ) : ℤ) * e + (($K : ℕ) : ℤ) ≤ _ by omega) m (show m < $K / $m by omega)
+      dsimp only [$(id `kernel):ident, Width.bytes] at hrd
+      refine ⟨v, Eq.trans (by int_congr) hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
+      interval_cases j <;> (subst hm; (try simp only [Nat.reduceDiv, Nat.reduceMod]); (dsimp only [$defs,*]; if_pos_neg); same_val henv h [$hs,*])
+    · obtain ⟨v, hrd, hag⟩ := htail (show _ < (($K : ℕ) : ℤ) * e + (($K : ℕ) : ℤ) by omega) j hj
+        (show (($K : ℕ) : ℤ) * e + (j : ℤ) < _ by push_cast at *; omega)
+      dsimp only [$(id `kernel):ident, Width.bytes] at hrd
+      refine ⟨v, Eq.trans (by int_congr) hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
+      interval_cases j <;> ((dsimp only [$defs,*]; if_pos_neg); same_val henv h [$hs,*])))
+
+/-- `every_element` with the usual check `hP.check` and launch `hL`. -/
+macro "every_element " K:num m:num " [" defs:Lean.Parser.Tactic.simpLemma,* "]" " [" hs:term,* "]" : tactic =>
+  `(tactic| every_element $K $m from ($(Lean.mkIdent `hP)).check ($(Lean.mkIdent `fits) $(Lean.mkIdent `hL) $(Lean.mkIdent `M₀))
+      [$defs,*] [$hs,*])
+
+/-- `every_element` for a kernel whose windows have one element: there is no tail. -/
+macro "only_element " "[" defs:Lean.Parser.Tactic.simpLemma,* "]" " [" hs:term,* "]" : tactic => do
+  let id := Lean.mkIdent
+  `(tactic| (
+    obtain ⟨c, i, r, hr, ht, hq', hr', hvec, -⟩ := Split.elements ($(id `hP)).check ($(id `fits) $(id `hL) $(id `M₀))
+      $(id `hdisj) $(id `hle8) $(id `hfit) $(id `regs) $(id `hrun) $(id `hfin) $(id `hT)
+      (show _ ≤ ((1 : ℕ) : ℤ) * _ by push_cast; omega) $(id `hG) $(id `hq) $(id `hk)
+    have h := $(id `facts) $(id `hL) c i ht
+    have henv := ($(id `hL)).loaded.env c i
+    rw [hq', hr'] at h
+    have hf := h; simp only [$(id `Facts):ident, ThreadOk, RowOk, StepOk] at hf
+    replace hr : r = ($(id `k) / 1 : ℕ) := hr
+    obtain ⟨v, hrd, hag⟩ := hvec (show ((1 : ℕ) : ℤ) * r + ((1 : ℕ) : ℤ) ≤ _ by omega) 0 Nat.one_pos
+    dsimp only [$(id `kernel):ident, Width.bytes] at hrd
+    refine ⟨v, Eq.trans (by int_congr) hrd, fun u hu => hag u (Eq.trans ?_ hu)⟩
+    (dsimp only [$defs,*]; if_pos_neg)
+    same_val henv h [$hs,*]))
 
 end Sol

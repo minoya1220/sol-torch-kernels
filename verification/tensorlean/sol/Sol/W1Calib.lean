@@ -1,7 +1,5 @@
-import Sol.W1AddF32
-import Sol.W1SubF32
-import Sol.W1Add
-import Sol.W1Sub
+import Sol.V1Kernels
+import Sol.V1HKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -11,10 +9,10 @@ input read one element on) and on the sub kernels paired with add's value functi
 below must fail to build. -/
 namespace Sol.W1Calib
 
-def f32Store : Stmt := stmt_of% (mutate (include_str "add_f32_v1.ptx") 80 "[%rd16], %r22" "[%rd16+4], %r22") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def f32Read : Stmt := stmt_of% (mutate (include_str "add_f32_v1.ptx") 74 "%r20, [%rd10]" "%r20, [%rd10+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def bf16Store : Stmt := stmt_of% (mutate (include_str "add_bf16_v1.ptx") 81 "[%rd16], %rs3" "[%rd16+2], %rs3") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def bf16Read : Stmt := stmt_of% (mutate (include_str "add_bf16_v1.ptx") 75 "%rs1, [%rd10]" "%rs1, [%rd10+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def f32Store : Stmt := stmt% (mutate (include_str "add_f32_v1.ptx") 80 "[%rd16], %r22" "[%rd16+4], %r22")
+def f32Read : Stmt := stmt% (mutate (include_str "add_f32_v1.ptx") 74 "%r20, [%rd10]" "%r20, [%rd10+4]")
+def bf16Store : Stmt := stmt% (mutate (include_str "add_bf16_v1.ptx") 81 "[%rd16], %rs3" "[%rd16+2], %rs3")
+def bf16Read : Stmt := stmt% (mutate (include_str "add_bf16_v1.ptx") 75 "%rs1, [%rd10]" "%rs1, [%rd10+2]")
 
 #eval (V1.kernel Sol.W1AddF32.u).runs Sol.W1AddF32.body (V1.kernel Sol.W1AddF32.u).vec
 #eval (V1.kernel Sol.W1AddF32.u).runs f32Store (V1.kernel Sol.W1AddF32.u).vec

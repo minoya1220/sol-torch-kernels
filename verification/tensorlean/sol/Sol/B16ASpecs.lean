@@ -1,11 +1,4 @@
-import Sol.BaAdd
-import Sol.BaSub
-import Sol.BaMul
-import Sol.BaDiv
-import Sol.BaAddF16
-import Sol.BaSubF16
-import Sol.BaMulF16
-import Sol.BaDivF16
+import Sol.B16AKernels
 import Sol.B16BSpecs
 
 /-! # Reference computations for the bf16 and fp16 kernels with the first input broadcast

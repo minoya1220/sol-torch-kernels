@@ -1,5 +1,4 @@
-import Sol.BcAdd
-import Sol.BcSub
+import Sol.B16BKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -10,8 +9,8 @@ broadcast sub kernel paired with add's value functions. Every `theorem` below mu
 namespace Sol.B16BCalib
 open Sol.B16B Sol.B16B.N
 
-def mutLane : Stmt := stmt_of% (mutate (include_str "add_bf16_bc10.ptx") 123 "[%rd35], {%r21, %r22, %r23, %r24}" "[%rd35], {%r22, %r21, %r23, %r24}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def mutTail : Stmt := stmt_of% (mutate (include_str "add_bf16_bc10.ptx") 133 "%rs2, [%rd2]" "%rs2, [%rd2+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def mutLane : Stmt := stmt% (mutate (include_str "add_bf16_bc10.ptx") 123 "[%rd35], {%r21, %r22, %r23, %r24}" "[%rd35], {%r22, %r21, %r23, %r24}")
+def mutTail : Stmt := stmt% (mutate (include_str "add_bf16_bc10.ptx") 133 "%rs2, [%rd2]" "%rs2, [%rd2+2]")
 
 #eval (kernel Sol.BcAdd.ut Sol.BcAdd.vf).runs Sol.BcAdd.body (kernel Sol.BcAdd.ut Sol.BcAdd.vf).vec
 #eval (kernel Sol.BcAdd.ut Sol.BcAdd.vf).runs mutLane (kernel Sol.BcAdd.ut Sol.BcAdd.vf).vec

@@ -5,8 +5,8 @@ import Sol.CmpSSBody
 # The six fp32 comparison kernels with strided inputs (eq, ne, lt, le, gt, ge; bool output)
 
 Each kernel's paths match the template's records with its own comparison (checked by `decide` in the
-Lean kernel), and each comparison reads no valuation, so `cmp_f32_symbolic` and
-`cmp_f32_every_element` apply. The comparisons are the kernels' own `setp` instructions:
+Lean kernel), and each comparison reads no valuation, so the theorem
+`cmp_f32_every_element` applies. The comparisons are the kernels' own `setp` instructions:
 `setp.eq.f32`, `setp.neu.f32` (true when the inputs differ or either is NaN), `setp.lt.f32`,
 `setp.le.f32`, `setp.gt.f32`, `setp.ge.f32`.
 -/

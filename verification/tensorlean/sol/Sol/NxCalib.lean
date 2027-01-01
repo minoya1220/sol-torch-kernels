@@ -1,5 +1,4 @@
-import Sol.NxAddF32
-import Sol.NxSubF32
+import Sol.F32NKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -10,8 +9,8 @@ one element too far) and on the sub kernel paired with add's value functions. Ev
 must fail to build. -/
 namespace Sol.NxCalib
 
-def addLane : Stmt := stmt_of% (mutate (include_str "add_f32_sc.ptx") 89 "%r3, [%rd47]" "%r3, [%rd47+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def addTail : Stmt := stmt_of% (mutate (include_str "add_f32_sc.ptx") 148 "[%rd8+4], %r31" "[%rd8+8], %r31") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addLane : Stmt := stmt% (mutate (include_str "add_f32_sc.ptx") 89 "%r3, [%rd47]" "%r3, [%rd47+4]")
+def addTail : Stmt := stmt% (mutate (include_str "add_f32_sc.ptx") 148 "[%rd8+4], %r31" "[%rd8+8], %r31")
 
 set_option maxRecDepth 100000
 

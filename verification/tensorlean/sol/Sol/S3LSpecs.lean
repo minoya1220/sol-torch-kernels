@@ -1,4 +1,4 @@
-import Sol.S3LLerpF32
+import Sol.F32S3LKernels
 import Sol.F32XSpecs
 
 /-! # Reference computation for the fp32 lerp kernel with all inputs strided

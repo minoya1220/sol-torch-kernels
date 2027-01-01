@@ -1,11 +1,4 @@
-import Sol.MxAdd
-import Sol.MxSub
-import Sol.MxMul
-import Sol.MxDiv
-import Sol.MxAddF16
-import Sol.MxSubF16
-import Sol.MxMulF16
-import Sol.MxDivF16
+import Sol.B16MKernels
 import Sol.EwSpecs
 import Sol.SpecsF16
 import Sol.F32Comm

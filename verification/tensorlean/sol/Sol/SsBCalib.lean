@@ -1,5 +1,4 @@
-import Sol.SsAdd
-import Sol.SsSub
+import Sol.UsBBKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -9,8 +8,8 @@ full window one element past its strided address; the second tail element stored
 and on the sub kernel paired with add's value functions. Every `theorem` below must fail to build. -/
 namespace Sol.SsBCalib
 
-def addLane : Stmt := stmt_of% (mutate (include_str "add_bf16_ss.ptx") 113 "%rs34, [%rd110]" "%rs34, [%rd110+2]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def addTail : Stmt := stmt_of% (mutate (include_str "add_bf16_ss.ptx") 180 "[%rd6+2], %rs6" "[%rd6+4], %rs6") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrbf16gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def addLane : Stmt := stmt% (mutate (include_str "add_bf16_ss.ptx") 113 "%rs34, [%rd110]" "%rs34, [%rd110+2]")
+def addTail : Stmt := stmt% (mutate (include_str "add_bf16_ss.ptx") 180 "[%rd6+2], %rs6" "[%rd6+4], %rs6")
 
 #eval (UsBB.kernel Sol.SsAdd.bt Sol.SsAdd.qt).runs Sol.SsAdd.body (UsBB.kernel Sol.SsAdd.bt Sol.SsAdd.qt).vec
 #eval (UsBB.kernel Sol.SsAdd.bt Sol.SsAdd.qt).runs addLane (UsBB.kernel Sol.SsAdd.bt Sol.SsAdd.qt).vec

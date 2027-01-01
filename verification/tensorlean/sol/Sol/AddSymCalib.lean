@@ -1,5 +1,4 @@
-import Sol.EwAdd
-import Sol.EwSub
+import Sol.AddSymKernels
 import Sol.AddMut
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert
 

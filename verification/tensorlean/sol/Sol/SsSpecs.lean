@@ -1,11 +1,5 @@
-import Sol.SsAddF32
-import Sol.SsSubF32
-import Sol.SsMulF32
-import Sol.SsDivF32
-import Sol.SsMaximumF32
-import Sol.SsMinimumF32
-import Sol.EwMaximumF32
-import Sol.EwMinimumF32
+import Sol.F32SSKernels
+import Sol.F32Kernels
 import Sol.F32Specs
 
 /-! # Reference computations for the fp32 two-input kernels with both inputs strided

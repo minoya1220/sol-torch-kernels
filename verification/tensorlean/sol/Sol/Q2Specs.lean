@@ -1,24 +1,5 @@
-import Sol.Q2NegF32
-import Sol.Q2AbsF32
-import Sol.Q2CeilF32
-import Sol.Q2Exp2F32
-import Sol.Q2FloorF32
-import Sol.Q2HardsigmoidF32
-import Sol.Q2HardswishF32
-import Sol.Q2LeakyReluF32
-import Sol.Q2ReciprocalF32
-import Sol.Q2ReluF32
-import Sol.Q2RoundF32
-import Sol.Q2RsqrtF32
-import Sol.Q2SqrtF32
-import Sol.Q2SquareF32
-import Sol.Q2TruncF32
-import Sol.UnExp2F32
-import Sol.UnHardsigmoidF32
-import Sol.UnHardswishF32
-import Sol.UnLeakyReluF32
-import Sol.UnReluF32
-import Sol.UnRsqrtF32
+import Sol.F32QKernels
+import Sol.F32UKernels
 import Sol.F32Specs
 
 /-! # Reference computations for the fp32 one-input kernels with two outer dimensions

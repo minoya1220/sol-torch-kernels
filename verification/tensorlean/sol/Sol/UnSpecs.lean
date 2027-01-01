@@ -1,12 +1,4 @@
-import Sol.UnNeg
-import Sol.UnAbs
-import Sol.UnSquare
-import Sol.UnFloor
-import Sol.UnCeil
-import Sol.UnTrunc
-import Sol.UnRound
-import Sol.UnReciprocal
-import Sol.UnSqrt
+import Sol.UnSymKernels
 
 /-! # Reference computations for the one-input ops whose value is checked
 

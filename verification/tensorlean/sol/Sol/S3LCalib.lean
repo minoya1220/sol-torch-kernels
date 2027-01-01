@@ -1,4 +1,4 @@
-import Sol.S3LLerpF32
+import Sol.F32S3LKernels
 import Sol.Mutate
 
 /-!
@@ -17,9 +17,9 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.S3LCalib
 open Sol.F32S3L
 
-def bodyPack : Stmt := stmt_of% (mutate (include_str "lerp_f32_sss.ptx") 166 "[%rd102], {%r89, %r96, %r103, %r110}" "[%rd102], {%r96, %r89, %r103, %r110}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (mutate (include_str "lerp_f32_sss.ptx") 230 "[%rd7+4], %r47" "[%rd7+8], %r47") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
-def bodyRead : Stmt := stmt_of% (mutate (include_str "lerp_f32_sss.ptx") 112 "%r75, [%rd88]" "%r75, [%rd89]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32Int32_Int32Int32Int32_0"
+def bodyPack : Stmt := stmt% (mutate (include_str "lerp_f32_sss.ptx") 166 "[%rd102], {%r89, %r96, %r103, %r110}" "[%rd102], {%r96, %r89, %r103, %r110}")
+def bodyTail : Stmt := stmt% (mutate (include_str "lerp_f32_sss.ptx") 230 "[%rd7+4], %r47" "[%rd7+8], %r47")
+def bodyRead : Stmt := stmt% (mutate (include_str "lerp_f32_sss.ptx") 112 "%r75, [%rd88]" "%r75, [%rd89]")
 
 set_option maxRecDepth 100000
 

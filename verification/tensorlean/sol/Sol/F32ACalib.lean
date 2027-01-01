@@ -1,5 +1,4 @@
-import Sol.BaAddF32
-import Sol.BaSubF32
+import Sol.F32AKernels
 import Sol.Mutate
 open PtxSem.Semantics PtxSem.Symbolic PtxSem.Symbolic.Reconstruct.PureCert Frontend
 
@@ -10,8 +9,8 @@ add's value functions. Every `theorem` below must fail to build. -/
 namespace Sol.F32ACalib
 open Sol.F32A Sol.F32A.N
 
-def mutLane : Stmt := stmt_of% (mutate (include_str "add_f32_bc01.ptx") 105 "[%rd30], {%r40, %r41, %r44, %r45}" "[%rd30], {%r41, %r40, %r44, %r45}") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def mutTail : Stmt := stmt_of% (mutate (include_str "add_f32_bc01.ptx") 114 "%r22, [%rd1]" "%r22, [%rd1+4]") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptrf32gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def mutLane : Stmt := stmt% (mutate (include_str "add_f32_bc01.ptx") 105 "[%rd30], {%r40, %r41, %r44, %r45}" "[%rd30], {%r41, %r40, %r44, %r45}")
+def mutTail : Stmt := stmt% (mutate (include_str "add_f32_bc01.ptx") 114 "%r22, [%rd1]" "%r22, [%rd1+4]")
 
 #eval (kernel Sol.BaAddF32.ut Sol.BaAddF32.vf).runs Sol.BaAddF32.body (kernel Sol.BaAddF32.ut Sol.BaAddF32.vf).vec
 #eval (kernel Sol.BaAddF32.ut Sol.BaAddF32.vf).runs mutLane (kernel Sol.BaAddF32.ut Sol.BaAddF32.vf).vec

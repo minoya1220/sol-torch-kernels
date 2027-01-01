@@ -1,11 +1,4 @@
-import Sol.SsAdd
-import Sol.SsAddF16
-import Sol.SsSub
-import Sol.SsSubF16
-import Sol.SsMul
-import Sol.SsMulF16
-import Sol.SsDiv
-import Sol.SsDivF16
+import Sol.UsBBKernels
 import Sol.EwSpecs
 import Sol.SpecsF16
 

@@ -1,7 +1,4 @@
-import Sol.BaAddF32
-import Sol.BaSubF32
-import Sol.BaMulF32
-import Sol.BaDivF32
+import Sol.F32AKernels
 import Sol.F32BSpecs
 
 /-! # Reference computations for the fp32 kernels with the first input broadcast

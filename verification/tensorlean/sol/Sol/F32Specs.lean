@@ -1,17 +1,6 @@
-import Sol.EwAddF32
-import Sol.EwSubF32
-import Sol.EwMulF32
-import Sol.EwDivF32
-import Sol.UnNegF32
-import Sol.UnAbsF32
-import Sol.UnSquareF32
-import Sol.UnFloorF32
-import Sol.UnCeilF32
-import Sol.UnTruncF32
-import Sol.UnRoundF32
-import Sol.UnReciprocalF32
-import Sol.UnSqrtF32
-import Sol.TernAddcdivF32
+import Sol.F32Kernels
+import Sol.F32UKernels
+import Sol.F32TKernels
 import Sol.UnSpecs
 
 /-! # Reference computations for the fp32 ops whose value is checked

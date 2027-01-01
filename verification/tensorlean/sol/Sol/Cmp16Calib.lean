@@ -15,8 +15,8 @@ open PtxSem.Semantics PtxSem.Symbolic Frontend
 namespace Sol.Cmp16Calib
 open Sol.Cmp16
 
-def bodyPack : Stmt := stmt_of% (mutate (include_str "cmp_eq_bf16.ptx") 143 "%r26, %r22, %r25, 0x5410U" "%r26, %r22, %r25, 0x1054U") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
-def bodyTail : Stmt := stmt_of% (mutate (include_str "cmp_eq_bf16.ptx") 179 "[%rd10+1], %rs14" "[%rd10+2], %rs14") "kernel_cutlass_kernel_cutlasscutecore_Pointerobjectatutlasscutecore_Pointerobjectat_ptri8gmem____Int32_Int32Int32Int32_Int32Int32_0"
+def bodyPack : Stmt := stmt% (mutate (include_str "cmp_eq_bf16.ptx") 143 "%r26, %r22, %r25, 0x5410U" "%r26, %r22, %r25, 0x1054U")
+def bodyTail : Stmt := stmt% (mutate (include_str "cmp_eq_bf16.ptx") 179 "[%rd10+1], %rs14" "[%rd10+2], %rs14")
 
 set_option maxRecDepth 100000
 

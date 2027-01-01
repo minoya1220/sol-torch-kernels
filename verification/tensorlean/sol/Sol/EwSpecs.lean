@@ -1,7 +1,4 @@
-import Sol.EwAdd
-import Sol.EwSub
-import Sol.EwMul
-import Sol.EwDiv
+import Sol.AddSymKernels
 import Sol.UnSpecs
 
 /-! # Reference computations for the two-input ops
