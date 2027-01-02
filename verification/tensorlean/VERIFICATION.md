@@ -1267,6 +1267,12 @@ by one tactic (`every_element` in `Sol/GridCore.lean`). All 387 modules that sho
 modules fail as before. The same script finds the same statement for the 447 `every_element` theorems, the 481
 reference facts and the 18 reductions, and no further axiom.
 
+Re-check (after the launch definitions): the 55 elementwise launch structures are written with the definitions in
+`Sol/Launch.lean`. `Sol/OldLaunch/` proves each one equivalent to its former text, on the three standard axioms.
+All 389 modules that should build do, and the 64 calibration modules fail on the same theorems with the same error
+text as before. With each launch structure taken as a name, the script finds the same statement for the 447
+`every_element` theorems and the 481 reference facts. The reductions' modules and their imports did not change.
+
 ## How it works
 
 TensorLean's release ships the PTX semantics, a PTX structurer (`stmt_of%`), a certified symbolic
