@@ -46,65 +46,19 @@ def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0).spec
 
 /-- The launch: parameter values and preconditions. Shapes are variables. -/
 structure T16SLaunch (L : Launch 𝕜) (G : ℕ) (a b e o n W T p44 sa sb se so ssa ssb sse : ℤ) : Prop where
-  ntid : L.ntid = some block
-  nctaid : L.nctaid = ⟨G, 1, 1⟩
-  cluster : L.cluster = ⟨1, 1, 1⟩
-  pa : MemRead.load L.param 0 .w64 = some (.int a)
-  pb : MemRead.load L.param 8 .w64 = some (.int b)
-  pe : MemRead.load L.param 16 .w64 = some (.int e)
-  po : MemRead.load L.param 24 .w64 = some (.int o)
-  pn : MemRead.load L.param 32 .w32 = some (.int n)
-  pW : MemRead.load L.param 36 .w32 = some (.int W)
-  pT : MemRead.load L.param 40 .w32 = some (.int T)
-  p6 : MemRead.load L.param 44 .w32 = some (.int p44)
-  psa : MemRead.load L.param 48 .w32 = some (.int sa)
-  psb : MemRead.load L.param 52 .w32 = some (.int sb)
-  pse : MemRead.load L.param 56 .w32 = some (.int se)
-  pso : MemRead.load L.param 60 .w32 = some (.int so)
-  pssa : MemRead.load L.param 64 .w32 = some (.int ssa)
-  pssb : MemRead.load L.param 68 .w32 = some (.int ssb)
-  psse : MemRead.load L.param 72 .w32 = some (.int sse)
-  G1 : 256 * G ≤ 2 ^ 31
-  T0 : 0 ≤ T
-  T1 : T < 2 ^ 31
-  W1 : 1 ≤ W
-  W2 : 8 * W < 2 ^ 31
-  n0 : 0 ≤ n
-  n1 : n < 2 ^ 31
-  p440 : 0 ≤ p44
-  p441 : p44 < 2 ^ 32
-  sa0 : 0 ≤ sa
-  sb0 : 0 ≤ sb
-  se0 : 0 ≤ se
-  so0 : 0 ≤ so
-  ssa0 : 0 ≤ ssa
-  ssb0 : 0 ≤ ssb
-  sse0 : 0 ≤ sse
-  sa1 : sa < 2 ^ 31
-  sb1 : sb < 2 ^ 31
-  se1 : se < 2 ^ 31
-  so1 : so < 2 ^ 31
-  ssa1 : ssa < 2 ^ 31
-  ssb1 : ssb < 2 ^ 31
-  sse1 : sse < 2 ^ 31
-  so8 : so % 8 = 0
-  a0 : 0 ≤ a
-  b0 : 0 ≤ b
-  e0 : 0 ≤ e
-  o0 : 0 ≤ o
-  o16 : o % 16 = 0
-  qa : (T / W) * sa < 2 ^ 31
-  qb : (T / W) * sb < 2 ^ 31
-  qe : (T / W) * se < 2 ^ 31
-  qo : (T / W) * so < 2 ^ 31
-  aEnd : a + 2 * ((T / W) * sa) + 2 * ((8 * W) * ssa) + 64 < 2 ^ 62
-  bEnd : b + 2 * ((T / W) * sb) + 2 * ((8 * W) * ssb) + 64 < 2 ^ 62
-  eEnd : e + 2 * ((T / W) * se) + 2 * ((8 * W) * sse) + 64 < 2 ^ 62
-  oEnd : o + 2 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
+  loaded : (params a b e o n W T p44 sa sb se so ssa ssb sse).Loaded L G
+  sizes : Sizes n W T
+  rowsA : Rows a (elem := 2) (stride := sa) (align := 1) (Q := T / W) (span := 16 * (W * ssa))
+  rowsB : Rows b (elem := 2) (stride := sb) (align := 1) (Q := T / W) (span := 16 * (W * ssb))
+  rowsE : Rows e (elem := 2) (stride := se) (align := 1) (Q := T / W) (span := 16 * (W * sse))
+  rowsO : Rows o (elem := 2) (stride := so) (align := 16) (Q := T / W) (span := 16 * W)
+  stepA : 0 ≤ ssa ∧ ssa < 2 ^ 31
+  stepB : 0 ≤ ssb ∧ ssb < 2 ^ 31
+  stepE : 0 ≤ sse ∧ sse < 2 ^ 31
   rows : n ≤ so ∨ T ≤ W
-  sepA : a + 2 * ((T / W) * sa) + 2 * ((8 * W) * ssa) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ a
-  sepB : b + 2 * ((T / W) * sb) + 2 * ((8 * W) * ssb) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ b
-  sepE : e + 2 * ((T / W) * se) + 2 * ((8 * W) * sse) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ e
+  sepA : a + 2 * ((T / W) * sa) + 16 * (W * ssa) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ a
+  sepB : b + 2 * ((T / W) * sb) + 16 * (W * ssb) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ b
+  sepE : e + 2 * ((T / W) * se) + 16 * (W * sse) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ e
 
 /-- The 32-bit store of a full window: `ht` of input elements `2 j` and `2 j + 1` of each input. -/
 def hk (ht : SymTerm → SymTerm → SymTerm → SymTerm → SymTerm → SymTerm → SymTerm)
@@ -113,9 +67,6 @@ def hk (ht : SymTerm → SymTerm → SymTerm → SymTerm → SymTerm → SymTerm
 
 section
 variable {L : Launch 𝕜} {G : ℕ} {a b e o n W T p44 sa sb se so ssa ssb sse : ℤ}
-
-theorem T16SLaunch.loaded (hL : T16SLaunch L G a b e o n W T p44 sa sb se so ssa ssb sse) : (params a b e o n W T p44 sa sb se so ssa ssb sse).Loaded L G := by
-  launch_loaded hL
 
 theorem facts (hL : T16SLaunch L G a b e o n W T p44 sa sb se so ssa ssb sse) (c : Fin L.nctaid.size) (i : Fin 256)
     (ht : 256 * (c.val : ℤ) + i.val < T) :

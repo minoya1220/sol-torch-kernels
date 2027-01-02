@@ -44,58 +44,13 @@ def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0 0 0 0).specs
 per element and row stride `sc` in bytes; the inputs `x` and `y` and the output `o` have 16-bit elements
 and row strides `sx`, `sy`, `so` in elements. -/
 structure T16WLaunch (L : Launch 𝕜) (G : ℕ) (c x y o n W T p44 sc sx sy so : ℤ) : Prop where
-  ntid : L.ntid = some block
-  nctaid : L.nctaid = ⟨G, 1, 1⟩
-  cluster : L.cluster = ⟨1, 1, 1⟩
-  pc : MemRead.load L.param 0 .w64 = some (.int c)
-  px : MemRead.load L.param 8 .w64 = some (.int x)
-  py : MemRead.load L.param 16 .w64 = some (.int y)
-  po : MemRead.load L.param 24 .w64 = some (.int o)
-  pn : MemRead.load L.param 32 .w32 = some (.int n)
-  pW : MemRead.load L.param 36 .w32 = some (.int W)
-  pT : MemRead.load L.param 40 .w32 = some (.int T)
-  p6 : MemRead.load L.param 44 .w32 = some (.int p44)
-  psc : MemRead.load L.param 48 .w32 = some (.int sc)
-  psx : MemRead.load L.param 52 .w32 = some (.int sx)
-  psy : MemRead.load L.param 56 .w32 = some (.int sy)
-  pso : MemRead.load L.param 60 .w32 = some (.int so)
-  G1 : 256 * G ≤ 2 ^ 31
-  T0 : 0 ≤ T
-  T1 : T < 2 ^ 31
-  W1 : 1 ≤ W
-  W2 : 8 * W < 2 ^ 31
-  n0 : 0 ≤ n
-  n1 : n < 2 ^ 31
-  p440 : 0 ≤ p44
-  p441 : p44 < 2 ^ 32
-  sc0 : 0 ≤ sc
-  sx0 : 0 ≤ sx
-  sy0 : 0 ≤ sy
-  so0 : 0 ≤ so
-  sc1 : sc < 2 ^ 31
-  sx1 : sx < 2 ^ 31
-  sy1 : sy < 2 ^ 31
-  so1 : so < 2 ^ 31
-  sc8 : sc % 8 = 0
-  sx8 : sx % 8 = 0
-  sy8 : sy % 8 = 0
-  so8 : so % 8 = 0
-  c0 : 0 ≤ c
-  x0 : 0 ≤ x
-  y0 : 0 ≤ y
-  o0 : 0 ≤ o
+  loaded : (params c x y o n W T p44 sc sx sy so).Loaded L G
+  sizes : Sizes n W T
+  rowsC : Rows c (elem := 1) (stride := sc) (align := 8) (Q := T / W) (span := 16 * W)
+  rowsX : Rows x (elem := 2) (stride := sx) (align := 16) (Q := T / W) (span := 16 * W)
+  rowsY : Rows y (elem := 2) (stride := sy) (align := 16) (Q := T / W) (span := 16 * W)
+  rowsO : Rows o (elem := 2) (stride := so) (align := 16) (Q := T / W) (span := 16 * W)
   c16 : c % 16 = 0
-  x16 : x % 16 = 0
-  y16 : y % 16 = 0
-  o16 : o % 16 = 0
-  qc : (T / W) * sc < 2 ^ 31
-  qx : (T / W) * sx < 2 ^ 31
-  qy : (T / W) * sy < 2 ^ 31
-  qo : (T / W) * so < 2 ^ 31
-  cEnd : c + (T / W) * sc + 16 * W + 64 < 2 ^ 62
-  xEnd : x + 2 * ((T / W) * sx) + 16 * W + 64 < 2 ^ 62
-  yEnd : y + 2 * ((T / W) * sy) + 16 * W + 64 < 2 ^ 62
-  oEnd : o + 2 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
   rows : n ≤ so ∨ T ≤ W
   sepC : c + (T / W) * sc + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ c
   sepX : x + 2 * ((T / W) * sx) + 16 * W + 8 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ x
@@ -106,9 +61,6 @@ def IsBody (b : Stmt) : Prop := b = Sol.T16WBody.whrB ∨ b = Sol.T16WBody.whrH
 
 section
 variable {L : Launch 𝕜} {G : ℕ} {c x y o n W T p44 sc sx sy so : ℤ}
-
-theorem T16WLaunch.loaded (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so) : (params c x y o n W T p44 sc sx sy so).Loaded L G := by
-  launch_loaded hL
 
 theorem facts (hL : T16WLaunch L G c x y o n W T p44 sc sx sy so) (cc : Fin L.nctaid.size) (i : Fin 256)
     (ht : 256 * (cc.val : ℤ) + i.val < T) :
@@ -198,7 +150,7 @@ theorem where16_every_element {b : Stmt} (hb : IsBody b) (hL : T16WLaunch L G c 
       ∀ u, (tailSpec (c + (q : ℤ) * sc + (k : ℤ))
           (x + 2 * ((q : ℤ) * sx) + 2 * (k : ℤ)) (y + 2 * ((q : ℤ) * sy) + 2 * (k : ℤ))).evalVal
           env0 M₀ = some u → Val.Agree .w16 u v) := by
-  have hcond' (q k : ℕ) (h : q * W < T) := hcond q k (by exact_mod_cast lt_of_mul_lt_mul_right (hT ▸ h) (by have := hL.W1; omega))
+  have hcond' (q k : ℕ) (h : q * W < T) := hcond q k (by exact_mod_cast lt_of_mul_lt_mul_right (hT ▸ h) (by have := hL.sizes.windows.1; omega))
   every_element 8 2 from (check hb) (fits hL M₀ hcond') [vecSpec, tailSpec, vtW, F32W.utT, F32W.utV] []
 
 /-- The bf16 kernel's instance of `where16_every_element`. -/

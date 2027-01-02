@@ -38,53 +38,15 @@ def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0 0 0).specs
 
 /-- The launch: parameter values and preconditions. Shapes are variables. -/
 structure Cmp16Launch (L : Launch 𝕜) (G : ℕ) (a b o n W T p36 sa sb so ssa : ℤ) : Prop where
-  ntid : L.ntid = some block
-  nctaid : L.nctaid = ⟨G, 1, 1⟩
-  cluster : L.cluster = ⟨1, 1, 1⟩
-  pa : MemRead.load L.param 0 .w64 = some (.int a)
-  pb : MemRead.load L.param 8 .w64 = some (.int b)
-  po : MemRead.load L.param 16 .w64 = some (.int o)
-  pn : MemRead.load L.param 24 .w32 = some (.int n)
-  pW : MemRead.load L.param 28 .w32 = some (.int W)
-  pT : MemRead.load L.param 32 .w32 = some (.int T)
-  p6 : MemRead.load L.param 36 .w32 = some (.int p36)
-  psa : MemRead.load L.param 40 .w32 = some (.int sa)
-  psb : MemRead.load L.param 44 .w32 = some (.int sb)
-  pso : MemRead.load L.param 48 .w32 = some (.int so)
-  pssa : MemRead.load L.param 52 .w32 = some (.int ssa)
-  G1 : 256 * G ≤ 2 ^ 31
-  T0 : 0 ≤ T
-  T1 : T < 2 ^ 31
-  W1 : 1 ≤ W
-  W2 : 8 * W < 2 ^ 31
-  n0 : 0 ≤ n
-  n1 : n < 2 ^ 31
-  p360 : 0 ≤ p36
-  p361 : p36 < 2 ^ 32
-  sb0 : 0 ≤ sb
-  sa0 : 0 ≤ sa
-  so0 : 0 ≤ so
-  sb1 : sb < 2 ^ 31
-  sa1 : sa < 2 ^ 31
-  so1 : so < 2 ^ 31
-  ssa0 : 0 ≤ ssa
-  ssa1 : ssa < 2 ^ 31
-  sa8 : sb % 8 = 0
-  so8 : so % 8 = 0
-  b0 : 0 ≤ b
-  a0 : 0 ≤ a
-  o0 : 0 ≤ o
-  b16 : b % 16 = 0
-  o8 : o % 8 = 0
-  qb : (T / W) * sb < 2 ^ 31
-  qa : (T / W) * sa < 2 ^ 31
-  qo : (T / W) * so < 2 ^ 31
-  bEnd : b + 2 * ((T / W) * sb) + 16 * W + 64 < 2 ^ 62
-  aEnd : a + 2 * ((T / W) * sa) + 2 * ((8 * W) * ssa) + 64 < 2 ^ 62
-  oEnd : o + (T / W) * so + 8 * W + 64 < 2 ^ 62
+  loaded : (params a b o n W T p36 sa sb so ssa).Loaded L G
+  sizes : Sizes n W T
+  rowsB : Rows b (elem := 2) (stride := sb) (align := 16) (Q := T / W) (span := 16 * W)
+  rowsA : Rows a (elem := 2) (stride := sa) (align := 1) (Q := T / W) (span := 16 * (W * ssa))
+  rowsO : Rows o (elem := 1) (stride := so) (align := 8) (Q := T / W) (span := 8 * W)
+  stepA : 0 ≤ ssa ∧ ssa < 2 ^ 31
   rows : n ≤ so ∨ T ≤ W
   sepB : b + 2 * ((T / W) * sb) + 16 * W + 8 ≤ o ∨ o + (T / W) * so + 8 * W + 8 ≤ b
-  sepA : a + 2 * ((T / W) * sa) + 2 * ((8 * W) * ssa) + 10 ≤ o ∨ o + (T / W) * so + 8 * W + 8 ≤ a
+  sepA : a + 2 * ((T / W) * sa) + 16 * (W * ssa) + 10 ≤ o ∨ o + (T / W) * so + 8 * W + 8 ≤ a
 
 def cell16 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w16) x
 def lo32 (x : SymTerm) : SymTerm := .app1 (Fn1.lo PackTy.b32) (.app1 (Fn1.initCell Width.w32) x)
@@ -92,9 +54,6 @@ def hi32 (x : SymTerm) : SymTerm := .app1 (Fn1.hi PackTy.b32) (.app1 (Fn1.initCe
 
 section
 variable {L : Launch 𝕜} {G : ℕ} {a b o n W T p36 sa sb so ssa : ℤ}
-
-theorem Cmp16Launch.loaded (hL : Cmp16Launch L G a b o n W T p36 sa sb so ssa) : (params a b o n W T p36 sa sb so ssa).Loaded L G := by
-  launch_loaded hL
 
 theorem facts (hL : Cmp16Launch L G a b o n W T p36 sa sb so ssa) (c : Fin L.nctaid.size) (i : Fin 256)
     (ht : 256 * (c.val : ℤ) + i.val < T) :
