@@ -380,6 +380,13 @@ equals them.
   proof simple and can exceed a tight allocation by up to 32 bytes.
 - Initial memory: cells disjoint, at most 8 bytes each, values fit their width.
 
+Every elementwise family states its launch this way, from three shared definitions in `sol/Sol/Launch.lean`:
+`Params.Loaded` (grid and parameter memory), `Sizes` (`n`, `W`, `T`) and `Rows` (one array's alignment, stride and end).
+Four families keep some facts of their own: the two with two outer dimensions (`F32OLaunch`, `F32QLaunch`) and the two
+`where` kernels (`F32WLaunch`, `T16WLaunch`: the condition's address is a multiple of 16, its row stride only of 4 or 8).
+`sol/Sol/OldLaunch/` holds the former structures, one fact a line, and proves for each family that both forms say the same
+(`launch_same`).
+
 ## Coverage of the elementwise ops (contiguous inputs)
 
 The fp16 instances are `Sol.Ew<Op>F16` and `Sol.Un<Op>F16`, the fp32 ones `Sol.Ew<Op>F32` and
@@ -1282,7 +1289,7 @@ ship the proof generator the paper describes. The proof uses the shipped parts a
 4. The template's `Theorem` file first gives the value of each recorded address and test for a symbolic shape. The
    `node_values` command (`Sol/NodeEval.lean`) finds each value from its operands' values and proves it; the row and
    window split is proved once (`ThreadOk.eval` there).
-5. The file goes on with the launch assumptions, the proof that such a launch fits the recorded windows (`fits`: reads
+5. The file goes on with the launch assumptions (built from `Sol/Launch.lean`), the proof that such a launch fits the recorded windows (`fits`: reads
    stay in the input rows, no two threads write overlapping cells, store bases don't wrap), the theorem that memory
    outside the output is unchanged (`unchanged`), and the per-element theorem (`*_every_element`), for any kernel body
    and value functions that satisfy `PathsOk`. The step from the threads' runs to the final memory is shared
