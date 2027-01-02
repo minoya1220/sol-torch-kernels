@@ -1,6 +1,7 @@
 import Sol.PathGrid
 import Sol.PathCheck
 import Sol.NodeEval
+import Sol.Launch
 import Sol.WarpEnv
 import Mathlib.Tactic.IntervalCases
 import Mathlib.Tactic.Linarith
@@ -280,15 +281,6 @@ theorem paramOk {L : Launch 𝕜} {off : Nat} {w : Width} {z : ℤ} (hl : MemRea
   refine ⟨by simp [ParamFits, hi], ?_, ?_⟩ <;> simp only [paramInt, hi, Option.getD_some]
   · exact h0
   · exact h1
-
-/-- The launch that every template here assumes: 256 threads per CTA, `G` CTAs in a row, no clusters, fewer
-than `2^31` threads, and parameter memory that holds `p`, each value nonnegative and fitting its width. -/
-structure Params.Loaded (p : Params) (L : Launch 𝕜) (G : ℕ) : Prop where
-  ntid : L.ntid = some block
-  nctaid : L.nctaid = ⟨G, 1, 1⟩
-  cluster : L.cluster = ⟨1, 1, 1⟩
-  G1 : 256 * G ≤ 2 ^ 31
-  load : ∀ x ∈ p, MemRead.load L.param x.1 x.2.1 = some (.int x.2.2) ∧ 0 ≤ x.2.2 ∧ x.2.2 < 2 ^ x.2.1.bits
 
 section
 variable {p : Params} {L : Launch 𝕜} {G : ℕ}
@@ -636,55 +628,35 @@ macro "path_reads " h:term:max : tactic => `(tactic| (
     | exact all_nil
     | refine all_cons ⟨_, by value $h, by simp only [Width.bytes]; first | omega | (push_cast; omega)⟩ ?_))
 
-/-- `Params.Loaded` for the file's `params`, from the launch's hypotheses in the context. -/
-macro "params_loaded" : tactic => `(tactic| (
-  refine ⟨‹_›, ‹_›, ‹_›, ‹_›, ?_⟩
-  dsimp only [$(Lean.mkIdent `params):ident]
-  each_mem
-  all_goals first | assumption | ((try simp only [Width.bits]) <;> omega)))
+theorem Sizes.thread {p : Params} {L : Launch 𝕜} {G : ℕ} {n W T : ℤ} (h : Sizes n W T) (hp : p.Loaded L G)
+    (c : Fin L.nctaid.size) (i : Fin 256) (ht : 256 * (c.val : ℤ) + i.val < T) :
+    ThreadOk c.val i.val ((256 * (c.val : ℤ) + i.val) / W) ((256 * (c.val : ℤ) + i.val) % W) n W T :=
+  .of (by omega) (by omega) (by omega) (hp.t_lt c i) ht h.threads.2 h.windows.1 h.windows.2 h.elements.1 h.elements.2
 
-/-- For each local `0 ≤ s`, adds that the row offset `T / W * s` and the step offset `W * s` are not negative. -/
-elab "row_offsets " hW:ident hT:ident : tactic => Lean.Elab.Tactic.withMainContext do
-  for d in ← Lean.getLCtx do
-    let ty ← Lean.instantiateMVars d.type
-    if d.isImplementationDetail || !ty.isAppOfArity ``LE.le 4 then continue
-    unless (ty.getArg! 2).nat? == some 0 || (ty.getArg! 2).int? == some 0 do continue
-    unless (ty.getArg! 3).isFVar do continue
-    let s ← Lean.Elab.Term.exprToSyntax d.toExpr
-    Lean.Elab.Tactic.evalTactic (← `(tactic| (
-      have := qle $hW $hT $s
-      have := mul_nonneg (le_trans zero_le_one $hW) $s)))
+/-- The row of thread `t`. -/
+theorem Rows.at {t x e T W s al span : ℤ} (h : Rows x e s al (T / W) span) (hW : 1 ≤ W) (h0 : 0 ≤ t) (ht : t < T) :
+    RowOk x e (t / W) (T / W) s span al := by
+  obtain ⟨u, hu⟩ := Int.dvd_of_emod_eq_zero h.start.2
+  obtain ⟨v, hv⟩ := Int.dvd_of_emod_eq_zero h.step.2.2
+  exact ⟨h.start.1, h.step.1, h.step.2.1, mul_nonneg (Int.ediv_nonneg h0 (by omega)) h.step.1,
+    mul_le_mul_of_nonneg_right (Int.ediv_le_ediv (by omega) ht.le) h.step.1, h.offset, h.last,
+    Int.emod_eq_zero_of_dvd ⟨u + t / W * v, by linear_combination hu + t / W * hv⟩⟩
 
-/-- `Params.Loaded` for the file's `params`, from the launch `hL`. -/
-macro "launch_loaded " hL:ident : tactic => `(tactic| (
-  have hW := ($hL).W1
-  have hT := ($hL).T0
-  obtain ⟨⟩ := $hL
-  row_offsets hW hT
-  try simp only [mul_assoc] at *
-  params_loaded))
+theorem StepOk.at {t W s : ℤ} (h : 0 ≤ s ∧ s < 2 ^ 31) (hW : 1 ≤ W) (h0 : 0 ≤ t) : StepOk (t % W) W s :=
+  .of hW h0 h.1 h.2
 
 /-- The file's `Facts` for a thread `256 c + i < T`, from the launch `hL`. -/
 macro "launch_facts " hL:ident c:ident i:ident ht:ident : tactic => `(tactic| (
-  have h1 := ($hL).loaded.t_lt $c $i
   have h0 : 0 ≤ 256 * (($c).val : ℤ) + ($i).val := by omega
-  have hW := ($hL).W1
+  have hT := ($hL).sizes.thread ($hL).loaded $c $i $ht
+  have hW := ($hL).sizes.windows.1
   obtain ⟨⟩ := $hL
   unfold $(Lean.mkIdent `Facts)
   repeat' with_reducible refine And.intro ?_ ?_
-  all_goals first
-    | with_reducible exact ThreadOk.of (by omega) (by omega) (by omega) h1 ‹_› ‹_› ‹_› ‹_› ‹_› ‹_›
-    | with_reducible exact StepOk.of hW h0 ‹_› ‹_›
-    | (with_reducible refine RowOk.of (k := ?k) hW h0 $ht ‹_› ‹_› ‹_› ‹_› ?hend ?hx ?hs ?h
-       case hs => with_reducible assumption
-       case h => rfl
-       case hx => first | with_reducible assumption | omega
-       case hend => first | with_reducible assumption | linarith)
-    | (with_reducible refine RowOk.of (k := 1) hW h0 $ht ‹_› ‹_› ‹_› ‹_› ?hend ?hx (Int.emod_one _) ?h
-       case h => rfl
-       case hx => first | with_reducible assumption | exact Int.emod_one _
-       case hend => first | with_reducible assumption | linarith)
-    | assumption))
+  all_goals with_reducible first
+    | exact hT
+    | exact Rows.at (by assumption) hW h0 $ht
+    | exact StepOk.at (by assumption) hW h0))
 
 /-- `Split.Ok` for the file's `kernel`, whose windows have `K` elements. `env` is `Params.Loaded.env` for the thread. The
 values of the tail's leftover guards, if it has any, remain to be shown. -/
@@ -713,16 +685,16 @@ macro "launch_fits_threads " hL:ident : tactic => do
     elem := rfl
     specs := rfl
     pW := by simp [$k:ident, $ps:ident]
-    W1 := ($hL).W1
-    W2 := by have := ($hL).W2; omega
+    W1 := ($hL).sizes.windows.1
+    W2 := by have := ($hL).sizes.windows.2; omega
     pT := by simp [$k:ident, $ps:ident]
-    T1 := ($hL).T1
+    T1 := ($hL).sizes.threads.2
     pS := by
       first
         | (refine ⟨_, ?_, ($hL).S01, ($hL).S02⟩; simp [$k:ident, $ps:ident])
-        | (refine ⟨_, ?_, ($hL).W1, by have := ($hL).W2; omega⟩; simp [$k:ident, $ps:ident])
-    so0 := ($hL).so0
-    o0 := ($hL).o0
+        | (refine ⟨_, ?_, ($hL).sizes.windows.1, by have := ($hL).sizes.windows.2; omega⟩; simp [$k:ident, $ps:ident])
+    so0 := ($hL).rowsO.step.1
+    o0 := ($hL).rowsO.start.1
     rows := ($hL).rows
     threads := ?_ })
 

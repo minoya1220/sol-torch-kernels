@@ -41,51 +41,18 @@ def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0).specs
 
 /-- The launch: parameter values and preconditions. Shapes are variables. -/
 structure UsLaunch (L : Launch 𝕜) (G : ℕ) (a o n W T p28 sa so ss : ℤ) : Prop where
-  ntid : L.ntid = some block
-  nctaid : L.nctaid = ⟨G, 1, 1⟩
-  cluster : L.cluster = ⟨1, 1, 1⟩
-  pa : MemRead.load L.param 0 .w64 = some (.int a)
-  po : MemRead.load L.param 8 .w64 = some (.int o)
-  pn : MemRead.load L.param 16 .w32 = some (.int n)
-  pW : MemRead.load L.param 20 .w32 = some (.int W)
-  pT : MemRead.load L.param 24 .w32 = some (.int T)
-  p6 : MemRead.load L.param 28 .w32 = some (.int p28)
-  psa : MemRead.load L.param 32 .w32 = some (.int sa)
-  pso : MemRead.load L.param 36 .w32 = some (.int so)
-  pss : MemRead.load L.param 40 .w32 = some (.int ss)
-  G1 : 256 * G ≤ 2 ^ 31
-  T0 : 0 ≤ T
-  T1 : T < 2 ^ 31
-  W1 : 1 ≤ W
-  W2 : 8 * W < 2 ^ 31
-  n0 : 0 ≤ n
-  n1 : n < 2 ^ 31
-  p280 : 0 ≤ p28
-  p281 : p28 < 2 ^ 32
-  sa0 : 0 ≤ sa
-  so0 : 0 ≤ so
-  ss0 : 0 ≤ ss
-  sa1 : sa < 2 ^ 31
-  so1 : so < 2 ^ 31
-  ss1 : ss < 2 ^ 31
-  so8 : so % 8 = 0
-  a0 : 0 ≤ a
-  o0 : 0 ≤ o
-  o16 : o % 16 = 0
-  qa : (T / W) * sa < 2 ^ 31
-  qo : (T / W) * so < 2 ^ 31
-  aEnd : a + 2 * ((T / W) * sa) + 2 * ((8 * W) * ss) + 64 < 2 ^ 62
-  oEnd : o + 2 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
+  loaded : (params a o n W T p28 sa so ss).Loaded L G
+  sizes : Sizes n W T
+  rowsA : Rows a (elem := 2) (stride := sa) (align := 1) (Q := T / W) (span := 16 * (W * ss))
+  rowsO : Rows o (elem := 2) (stride := so) (align := 16) (Q := T / W) (span := 16 * W)
+  stepA : 0 ≤ ss ∧ ss < 2 ^ 31
   rows : n ≤ so ∨ T ≤ W
-  sepA : a + 2 * ((T / W) * sa) + 2 * ((8 * W) * ss) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ a
+  sepA : a + 2 * ((T / W) * sa) + 16 * (W * ss) + 10 ≤ o ∨ o + 2 * ((T / W) * so) + 16 * W + 8 ≤ a
 
 def cell16 (x : SymTerm) : SymTerm := .app1 (Fn1.initCell Width.w16) x
 
 section
 variable {L : Launch 𝕜} {G : ℕ} {a o n W T p28 sa so ss : ℤ}
-
-theorem UsLaunch.loaded (hL : UsLaunch L G a o n W T p28 sa so ss) : (params a o n W T p28 sa so ss).Loaded L G := by
-  launch_loaded hL
 
 theorem facts (hL : UsLaunch L G a o n W T p28 sa so ss) (c : Fin L.nctaid.size) (i : Fin 256)
     (ht : 256 * (c.val : ℤ) + i.val < T) :

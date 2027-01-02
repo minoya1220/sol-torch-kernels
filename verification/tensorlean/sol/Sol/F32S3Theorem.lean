@@ -42,71 +42,22 @@ def E : KernelSummary := elemSummary (params 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0).spec
 
 /-- The launch: parameter values and preconditions. Shapes are variables. -/
 structure F32S3Launch (L : Launch 𝕜) (G : ℕ) (a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ) : Prop where
-  ntid : L.ntid = some block
-  nctaid : L.nctaid = ⟨G, 1, 1⟩
-  cluster : L.cluster = ⟨1, 1, 1⟩
-  pa : MemRead.load L.param 0 .w64 = some (.int a)
-  pb : MemRead.load L.param 8 .w64 = some (.int b)
-  pc : MemRead.load L.param 16 .w64 = some (.int d)
-  po : MemRead.load L.param 24 .w64 = some (.int o)
-  pn : MemRead.load L.param 32 .w32 = some (.int n)
-  pW : MemRead.load L.param 36 .w32 = some (.int W)
-  pT : MemRead.load L.param 40 .w32 = some (.int T)
-  p7 : MemRead.load L.param 44 .w32 = some (.int p44)
-  psa : MemRead.load L.param 48 .w32 = some (.int sa)
-  psb : MemRead.load L.param 52 .w32 = some (.int sb)
-  psc : MemRead.load L.param 56 .w32 = some (.int sd)
-  pso : MemRead.load L.param 60 .w32 = some (.int so)
-  pssa : MemRead.load L.param 64 .w32 = some (.int ssa)
-  pssb : MemRead.load L.param 68 .w32 = some (.int ssb)
-  pssc : MemRead.load L.param 72 .w32 = some (.int ssd)
-  G1 : 256 * G ≤ 2 ^ 31
-  T0 : 0 ≤ T
-  T1 : T < 2 ^ 31
-  W1 : 1 ≤ W
-  W2 : 8 * W < 2 ^ 31
-  n0 : 0 ≤ n
-  n1 : n < 2 ^ 31
-  p440 : 0 ≤ p44
-  p441 : p44 < 2 ^ 32
-  sa0 : 0 ≤ sa
-  sb0 : 0 ≤ sb
-  sc0 : 0 ≤ sd
-  so0 : 0 ≤ so
-  ssa0 : 0 ≤ ssa
-  ssb0 : 0 ≤ ssb
-  ssc0 : 0 ≤ ssd
-  sa1 : sa < 2 ^ 31
-  sb1 : sb < 2 ^ 31
-  sc1 : sd < 2 ^ 31
-  so1 : so < 2 ^ 31
-  ssa1 : ssa < 2 ^ 31
-  ssb1 : ssb < 2 ^ 31
-  ssc1 : ssd < 2 ^ 31
-  so4 : so % 4 = 0
-  a0 : 0 ≤ a
-  b0 : 0 ≤ b
-  c0 : 0 ≤ d
-  o0 : 0 ≤ o
-  o16 : o % 16 = 0
-  qa : (T / W) * sa < 2 ^ 31
-  qb : (T / W) * sb < 2 ^ 31
-  qc : (T / W) * sd < 2 ^ 31
-  qo : (T / W) * so < 2 ^ 31
-  aEnd : a + 4 * ((T / W) * sa) + 4 * ((4 * W) * ssa) + 64 < 2 ^ 62
-  bEnd : b + 4 * ((T / W) * sb) + 4 * ((4 * W) * ssb) + 64 < 2 ^ 62
-  cEnd : d + 4 * ((T / W) * sd) + 4 * ((4 * W) * ssd) + 64 < 2 ^ 62
-  oEnd : o + 4 * ((T / W) * so) + 16 * W + 64 < 2 ^ 62
+  loaded : (params a b d o n W T p44 sa sb sd so ssa ssb ssd).Loaded L G
+  sizes : Sizes n W T
+  rowsA : Rows a (elem := 4) (stride := sa) (align := 1) (Q := T / W) (span := 16 * (W * ssa))
+  rowsB : Rows b (elem := 4) (stride := sb) (align := 1) (Q := T / W) (span := 16 * (W * ssb))
+  rowsC : Rows d (elem := 4) (stride := sd) (align := 1) (Q := T / W) (span := 16 * (W * ssd))
+  rowsO : Rows o (elem := 4) (stride := so) (align := 16) (Q := T / W) (span := 16 * W)
+  stepA : 0 ≤ ssa ∧ ssa < 2 ^ 31
+  stepB : 0 ≤ ssb ∧ ssb < 2 ^ 31
+  stepC : 0 ≤ ssd ∧ ssd < 2 ^ 31
   rows : n ≤ so ∨ T ≤ W
-  sepA : a + 4 * ((T / W) * sa) + 4 * ((4 * W) * ssa) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ a
-  sepB : b + 4 * ((T / W) * sb) + 4 * ((4 * W) * ssb) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ b
-  sepC : d + 4 * ((T / W) * sd) + 4 * ((4 * W) * ssd) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ d
+  sepA : a + 4 * ((T / W) * sa) + 16 * (W * ssa) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ a
+  sepB : b + 4 * ((T / W) * sb) + 16 * (W * ssb) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ b
+  sepC : d + 4 * ((T / W) * sd) + 16 * (W * ssd) + 12 ≤ o ∨ o + 4 * ((T / W) * so) + 16 * W + 8 ≤ d
 
 section
 variable {L : Launch 𝕜} {G : ℕ} {a b d o n W T p44 sa sb sd so ssa ssb ssd : ℤ}
-
-theorem F32S3Launch.loaded (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) : (params a b d o n W T p44 sa sb sd so ssa ssb ssd).Loaded L G := by
-  launch_loaded hL
 
 theorem facts (hL : F32S3Launch L G a b d o n W T p44 sa sb sd so ssa ssb ssd) (c : Fin L.nctaid.size) (i : Fin 256)
     (ht : 256 * (c.val : ℤ) + i.val < T) :
